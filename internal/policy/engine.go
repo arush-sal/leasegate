@@ -1,0 +1,330 @@
+// Package policy evaluates the embedded LeaseGate Rego bundle (ADR-0002) and
+// composes the decision with the independent Go hard guards.
+//
+// Every failure mode (load, compile, undefined, conflicting or mistyped
+// result, unknown field or enum, timeout, panic) is a DENY_POLICY_ERROR.
+package policy
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/open-policy-agent/opa/v1/ast"
+	"github.com/open-policy-agent/opa/v1/loader"
+	"github.com/open-policy-agent/opa/v1/rego"
+	"github.com/open-policy-agent/opa/v1/storage/inmem"
+
+	"github.com/arush-sal/leasegate/internal/guard"
+)
+
+// Entrypoint is a Rego decision document (spec 7.2).
+type Entrypoint string
+
+// Entrypoints prepared at load. Every one must be defined by the bundle.
+const (
+	EntrypointRequest   Entrypoint = "data.leasegate.request.decision"
+	EntrypointEmergency Entrypoint = "data.leasegate.emergency.decision"
+	EntrypointAdmin     Entrypoint = "data.leasegate.admin.decision"
+)
+
+var entrypoints = []Entrypoint{EntrypointRequest, EntrypointEmergency, EntrypointAdmin}
+
+// Code is the decision outcome recorded in audit.
+type Code string
+
+// Decision codes.
+const (
+	CodeAllow       Code = "ALLOW"
+	CodeDeny        Code = "DENY"
+	CodePolicyError Code = "DENY_POLICY_ERROR"
+)
+
+// ErrPolicyError wraps every policy evaluation failure.
+var ErrPolicyError = errors.New("policy: DENY_POLICY_ERROR")
+
+// Input is policy input (schemas/policy-input.json). The server builds it;
+// trusted fields (actor, ownership, context) never come from the caller.
+type Input struct {
+	SchemaVersion   string      `json:"schema_version"`
+	Action          Action      `json:"action"`
+	Actor           Actor       `json:"actor"`
+	Beneficiary     Principal   `json:"beneficiary"`
+	Resource        Resource    `json:"resource"`
+	Entitlement     Entitlement `json:"entitlement"`
+	DurationSeconds int64       `json:"duration_seconds"`
+	Reason          string      `json:"reason"`
+	Ownership       Ownership   `json:"ownership"`
+	Context         EvalContext `json:"context"`
+}
+
+// Actor is the authenticated session principal.
+type Actor struct {
+	GoogleSub        string    `json:"google_sub"`
+	Roles            []string  `json:"roles"`
+	GroupsVerifiedAt time.Time `json:"groups_verified_at"`
+}
+
+// Principal identifies a beneficiary.
+type Principal struct {
+	GoogleSub string `json:"google_sub"`
+}
+
+// Resource names the target by canonical keys (docs/terraform-ownership.md section 3).
+type Resource struct {
+	Provider     string   `json:"provider"`
+	ResourceKeys []string `json:"resource_keys"`
+	EdgeKey      string   `json:"edge_key"`
+}
+
+// Entitlement is the requested access.
+type Entitlement struct {
+	Kind       string `json:"kind"`
+	Permission string `json:"permission"`
+}
+
+// Ownership is the trusted guard snapshot passed to policy.
+type Ownership struct {
+	Terraform      guard.TerraformStatus `json:"terraform"`
+	ProviderEdge   guard.EdgeState       `json:"provider_edge"`
+	EvidenceDigest string                `json:"evidence_digest"`
+}
+
+// EvalContext carries server-generated evaluation metadata.
+type EvalContext struct {
+	DecisionID  string    `json:"decision_id"`
+	EvaluatedAt time.Time `json:"evaluated_at"`
+}
+
+// Constraints are policy-imposed limits on an allowed grant.
+type Constraints struct {
+	AllowedGitHubPermissions []string `json:"allowed_github_permissions,omitempty"`
+}
+
+// Decision is the validated policy result plus audit metadata.
+type Decision struct {
+	ID                 string      `json:"decision_id"`
+	Entrypoint         Entrypoint  `json:"entrypoint"`
+	PolicyRevision     string      `json:"policy_revision"` // bundle digest, set by Go
+	Code               Code        `json:"code"`
+	Allow              bool        `json:"allow"`
+	RequiresApproval   bool        `json:"requires_approval"`
+	RequiredApprovers  []string    `json:"required_approvers"`
+	MaxDurationSeconds int64       `json:"max_duration_seconds"`
+	Constraints        Constraints `json:"constraints"`
+	Reasons            []string    `json:"reasons"`
+	Err                error       `json:"-"`
+}
+
+// rawDecision is the Rego output contract (schemas/policy-decision.json).
+// Pointers detect absent fields.
+type rawDecision struct {
+	Allow              *bool        `json:"allow"`
+	RequiresApproval   *bool        `json:"requires_approval"`
+	RequiredApprovers  *[]string    `json:"required_approvers"`
+	MaxDurationSeconds *int64       `json:"max_duration_seconds"`
+	Constraints        *Constraints `json:"constraints"`
+	Reasons            *[]string    `json:"reasons"`
+}
+
+var githubPermissions = []string{"read", "triage", "write", "maintain", "admin"}
+
+// Engine holds prepared queries for one immutable bundle. Safe for concurrent use.
+type Engine struct {
+	queries map[Entrypoint]rego.PreparedEvalQuery
+	digest  string
+	timeout time.Duration
+}
+
+// Load compiles fsys in strict mode, prepares every entrypoint and records the
+// bundle digest. Any problem is an error; callers must not fall back to a
+// permissive policy (a nil *Engine denies everything).
+func Load(ctx context.Context, fsys fs.FS, timeout time.Duration) (*Engine, error) {
+	if timeout <= 0 {
+		return nil, errors.New("policy: evaluation timeout must be positive")
+	}
+	digest, err := Digest(fsys)
+	if err != nil {
+		return nil, err
+	}
+	res, err := loader.NewFileLoader().WithFS(fsys).WithRegoVersion(ast.RegoV1).All([]string{"."})
+	if err != nil {
+		return nil, fmt.Errorf("policy: load bundle: %w", err)
+	}
+	compiler := ast.NewCompiler().WithStrict(true)
+	compiler.Compile(res.ParsedModules())
+	if compiler.Failed() {
+		return nil, fmt.Errorf("policy: compile bundle: %w", compiler.Errors)
+	}
+	store := inmem.NewFromObject(res.Documents)
+
+	e := &Engine{queries: map[Entrypoint]rego.PreparedEvalQuery{}, digest: digest, timeout: timeout}
+	for _, ep := range entrypoints {
+		ref, err := ast.ParseRef(string(ep))
+		if err != nil {
+			return nil, fmt.Errorf("policy: entrypoint %s: %w", ep, err)
+		}
+		if len(compiler.GetRulesExact(ref)) == 0 {
+			return nil, fmt.Errorf("policy: entrypoint %s not defined by bundle", ep)
+		}
+		pq, err := rego.New(
+			rego.Query(string(ep)),
+			rego.Compiler(compiler),
+			rego.Store(store),
+			rego.Strict(true),
+			rego.StrictBuiltinErrors(true),
+		).PrepareForEval(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("policy: prepare %s: %w", ep, err)
+		}
+		e.queries[ep] = pq
+	}
+	return e, nil
+}
+
+// Digest is the bundle sha256: for every regular file, sorted by path in byte
+// order, a line "<hex sha256(content)>  <path>\n" (sha256sum format); the
+// digest is "sha256:" + hex sha256 of those lines. Shell equivalent, run in the
+// bundle root:  find . -type f | sed 's|^\./||' | LC_ALL=C sort | xargs sha256sum | sha256sum
+func Digest(fsys fs.FS) (string, error) {
+	var paths []string
+	err := fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.Type().IsRegular() {
+			if strings.ContainsAny(p, "\n\\") {
+				return fmt.Errorf("policy: unsupported file name %q", p)
+			}
+			paths = append(paths, p)
+		}
+		return nil
+	})
+	if err != nil {
+		return "", fmt.Errorf("policy: digest: %w", err)
+	}
+	slices.Sort(paths)
+	manifest := sha256.New()
+	for _, p := range paths {
+		f, err := fsys.Open(p)
+		if err != nil {
+			return "", fmt.Errorf("policy: digest: %w", err)
+		}
+		h := sha256.New()
+		_, err = io.Copy(h, f)
+		f.Close()
+		if err != nil {
+			return "", fmt.Errorf("policy: digest %s: %w", p, err)
+		}
+		fmt.Fprintf(manifest, "%x  %s\n", h.Sum(nil), p)
+	}
+	return fmt.Sprintf("sha256:%x", manifest.Sum(nil)), nil
+}
+
+// Digest returns the bundle digest recorded in every decision.
+func (e *Engine) Digest() string {
+	if e == nil {
+		return ""
+	}
+	return e.digest
+}
+
+// Evaluate runs one entrypoint. It never returns an error and never panics:
+// failures come back as a deny with Code DENY_POLICY_ERROR and Err set.
+func (e *Engine) Evaluate(ctx context.Context, ep Entrypoint, in Input) (d Decision) {
+	d = Decision{ID: rand.Text(), Entrypoint: ep, PolicyRevision: e.Digest()}
+	defer func() {
+		if r := recover(); r != nil {
+			d = policyError(d, fmt.Errorf("panic: %v", r))
+		}
+	}()
+	if e == nil {
+		return policyError(d, errors.New("policy engine not loaded"))
+	}
+	pq, ok := e.queries[ep]
+	if !ok {
+		return policyError(d, fmt.Errorf("unknown entrypoint %s", ep))
+	}
+	in.Context.DecisionID = d.ID
+
+	ctx, cancel := context.WithTimeout(ctx, e.timeout)
+	defer cancel()
+	rs, err := pq.Eval(ctx, rego.EvalInput(in))
+	// OPA only polls cancellation in long evaluations; check explicitly.
+	if ctxErr := ctx.Err(); err == nil && ctxErr != nil {
+		err = ctxErr
+	}
+	switch {
+	case err != nil:
+		return policyError(d, err)
+	case len(rs) == 0:
+		return policyError(d, errors.New("undefined decision"))
+	case len(rs) > 1 || len(rs[0].Expressions) != 1:
+		return policyError(d, fmt.Errorf("%d results, want exactly one", len(rs)))
+	}
+
+	raw, err := decodeDecision(rs[0].Expressions[0].Value)
+	if err != nil {
+		return policyError(d, err)
+	}
+	d.Allow, d.RequiresApproval = *raw.Allow, *raw.RequiresApproval
+	d.RequiredApprovers, d.MaxDurationSeconds = *raw.RequiredApprovers, *raw.MaxDurationSeconds
+	d.Constraints, d.Reasons = *raw.Constraints, *raw.Reasons
+	d.Code = CodeDeny
+	if d.Allow {
+		d.Code = CodeAllow
+	}
+	return d
+}
+
+func decodeDecision(v any) (rawDecision, error) {
+	var raw rawDecision
+	b, err := json.Marshal(v)
+	if err != nil {
+		return raw, err
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&raw); err != nil {
+		return raw, fmt.Errorf("decision does not match contract: %w", err)
+	}
+	if raw.Allow == nil || raw.RequiresApproval == nil || raw.RequiredApprovers == nil ||
+		raw.MaxDurationSeconds == nil || raw.Constraints == nil || raw.Reasons == nil {
+		return raw, errors.New("decision missing required field")
+	}
+	if *raw.MaxDurationSeconds < 0 {
+		return raw, errors.New("negative max_duration_seconds")
+	}
+	for _, a := range *raw.RequiredApprovers {
+		if !strings.HasPrefix(a, "group:") && !strings.HasPrefix(a, "user:") {
+			return raw, fmt.Errorf("invalid approver %q", a)
+		}
+	}
+	if *raw.RequiresApproval && len(*raw.RequiredApprovers) == 0 {
+		return raw, errors.New("requires_approval without required_approvers")
+	}
+	for _, p := range raw.Constraints.AllowedGitHubPermissions {
+		if !slices.Contains(githubPermissions, p) {
+			return raw, fmt.Errorf("unknown github permission %q", p)
+		}
+	}
+	return raw, nil
+}
+
+func policyError(d Decision, err error) Decision {
+	d.Code, d.Allow = CodePolicyError, false
+	d.RequiresApproval, d.RequiredApprovers, d.MaxDurationSeconds = false, nil, 0
+	d.Constraints = Constraints{}
+	d.Err = fmt.Errorf("%w: %w", ErrPolicyError, err)
+	d.Reasons = []string{d.Err.Error()}
+	return d
+}

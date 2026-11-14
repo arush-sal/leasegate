@@ -1,0 +1,247 @@
+package policy_test
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/arush-sal/leasegate/internal/guard"
+	"github.com/arush-sal/leasegate/internal/policy"
+	"github.com/arush-sal/leasegate/policies"
+)
+
+var now = time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)
+
+const (
+	repo = "github/1234/repo/5678"
+	edge = "github/1234/repo/5678/collab/42"
+)
+
+type memStore struct {
+	evidence map[string]guard.Evidence
+	edges    map[string]guard.Edge
+}
+
+func (s memStore) TerraformEvidence(_ context.Context, k string) (guard.Evidence, bool, error) {
+	e, ok := s.evidence[k]
+	return e, ok, nil
+}
+
+func (s memStore) Edge(_ context.Context, k string) (guard.Edge, bool, error) {
+	e, ok := s.edges[k]
+	return e, ok, nil
+}
+
+func ev(st guard.TerraformStatus, age time.Duration) guard.Evidence {
+	return guard.Evidence{Status: st, VerifiedAt: now.Add(-age), Digest: "sha256:e"}
+}
+
+func safeStore() memStore {
+	return memStore{
+		evidence: map[string]guard.Evidence{repo: ev(guard.ConfirmedNonTerraform, time.Hour), edge: ev(guard.ConfirmedNonTerraform, time.Hour)},
+		edges:    map[string]guard.Edge{},
+	}
+}
+
+func authorizer(t *testing.T, e *policy.Engine, s guard.Store) *policy.Authorizer {
+	t.Helper()
+	g, err := guard.New(s, 24*time.Hour, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &policy.Authorizer{Engine: e, Guard: g, Now: func() time.Time { return now }}
+}
+
+var (
+	requester = policy.Actor{GoogleSub: "sub-requester-1", Roles: []string{"requester"}, GroupsVerifiedAt: now}
+	admin     = policy.Actor{GoogleSub: "sub-admin-1", Roles: []string{"admin"}, GroupsVerifiedAt: now}
+)
+
+func githubRead() policy.Request {
+	return policy.Request{
+		Action: policy.ActionRequestCreate, Provider: "github",
+		ResourceKeys: []string{repo}, EdgeKey: edge,
+		Entitlement:     policy.Entitlement{Kind: "repository_collaborator", Permission: "read"},
+		DurationSeconds: 21600, Reason: "debug ci",
+	}
+}
+
+func emergency(seconds int64) policy.Request {
+	r := githubRead()
+	r.Action, r.DurationSeconds, r.Reason, r.Entitlement.Permission = policy.ActionEmergencyCreate, seconds, "INC-1", "write"
+	return r
+}
+
+func revoke() policy.Request {
+	r := githubRead()
+	r.Action, r.DurationSeconds, r.Reason = policy.ActionAdminRevoke, 0, "offboarding"
+	return r
+}
+
+// TestAllowAllPolicyStillBlocked is the spec 7.5 adversarial acceptance:
+// with a deliberately allow-all policy, the Go guards still deny (T-01, T-02, T-29).
+func TestAllowAllPolicyStillBlocked(t *testing.T) {
+	allowAllEngine := load(t, bundle(allowAll))
+	tests := []struct {
+		name   string
+		mutate func(memStore)
+		actor  policy.Actor
+		req    policy.Request
+		want   error
+	}{
+		{name: "control: safe request allowed", actor: requester, req: githubRead()},
+		{
+			name: "T-01 Terraform-protected target", actor: requester, req: githubRead(), want: guard.ErrProtectedTerraform,
+			mutate: func(s memStore) { s.evidence[repo] = ev(guard.ProtectedTerraform, time.Hour) },
+		},
+		{
+			name: "T-01 Terraform-protected edge via emergency", actor: admin, req: emergency(3600), want: guard.ErrProtectedTerraform,
+			mutate: func(s memStore) { s.evidence[edge] = ev(guard.ProtectedTerraform, time.Hour) },
+		},
+		{
+			name: "T-02 unknown ownership", actor: requester, req: githubRead(), want: guard.ErrOwnershipUnknown,
+			mutate: func(s memStore) { delete(s.evidence, edge) },
+		},
+		{
+			name: "T-02 stale evidence", actor: requester, req: githubRead(), want: guard.ErrEvidenceStale,
+			mutate: func(s memStore) { s.evidence[repo] = ev(guard.ConfirmedNonTerraform, 25*time.Hour) },
+		},
+		{
+			name: "preexisting edge revoke", actor: admin, req: revoke(), want: guard.ErrUnsafeRevocation,
+			mutate: func(s memStore) { s.edges[edge] = guard.Edge{BrokerCreated: false, Removable: true} },
+		},
+		{name: "unknown edge revoke", actor: admin, req: revoke(), want: guard.ErrUnsafeRevocation},
+		{name: "T-29 emergency 7200s", actor: admin, req: emergency(7200), want: guard.ErrEmergencyCap},
+		{
+			name: "T-29 emergency on TF target", actor: admin, req: emergency(3600), want: guard.ErrProtectedTerraform,
+			mutate: func(s memStore) { s.evidence[repo] = ev(guard.ProtectedTerraform, time.Hour) },
+		},
+		{name: "duration above policy ceiling", actor: requester, req: func() policy.Request { r := githubRead(); r.DurationSeconds = 86401; return r }(), want: policy.ErrDurationExceedsPolicy},
+		{name: "unknown action", actor: admin, req: func() policy.Request { r := githubRead(); r.Action = "grant.everything"; return r }(), want: policy.ErrInvalidRequest},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := safeStore()
+			if tt.mutate != nil {
+				tt.mutate(s)
+			}
+			d, err := authorizer(t, allowAllEngine, s).Authorize(context.Background(), tt.actor, tt.req)
+			if !errors.Is(err, tt.want) || (tt.want == nil) != (err == nil) {
+				t.Fatalf("err = %v, want %v (decision %+v)", err, tt.want, d)
+			}
+			if tt.want != nil && tt.want != policy.ErrInvalidRequest && !d.Allow {
+				t.Fatalf("test setup: allow-all policy should have allowed, got %+v", d)
+			}
+		})
+	}
+}
+
+// TestRealPolicyAndGuard runs the embedded bundle; T-29 must be denied in both OPA and Go.
+func TestRealPolicyAndGuard(t *testing.T) {
+	e := load(t, policies.Bundle)
+
+	d, err := authorizer(t, e, safeStore()).Authorize(context.Background(), requester, githubRead())
+	if err != nil || !d.Allow || !d.RequiresApproval {
+		t.Fatalf("safe request: %+v, %v", d, err)
+	}
+
+	d, err = authorizer(t, e, safeStore()).Authorize(context.Background(), admin, emergency(7200))
+	if !errors.Is(err, policy.ErrPolicyDenied) || !errors.Is(err, guard.ErrEmergencyCap) || d.Allow {
+		t.Fatalf("T-29 not denied by both layers: %+v, %v", d, err)
+	}
+
+	s := safeStore()
+	s.evidence[repo] = ev(guard.ProtectedTerraform, time.Hour)
+	_, err = authorizer(t, e, s).Authorize(context.Background(), admin, emergency(3600))
+	if !errors.Is(err, policy.ErrPolicyDenied) || !errors.Is(err, guard.ErrProtectedTerraform) {
+		t.Fatalf("T-29 TF target not denied by both layers: %v", err)
+	}
+
+	s = safeStore()
+	s.edges[edge] = guard.Edge{BrokerCreated: true, Removable: true}
+	if _, err := authorizer(t, e, s).Authorize(context.Background(), admin, revoke()); err != nil {
+		t.Fatalf("owned admin revoke: %v", err)
+	}
+}
+
+// T-31: callers cannot supply ownership or actor claims; the policy sees server values.
+func TestTamperedClaimsIgnored(t *testing.T) {
+	for _, body := range []string{
+		`{"action":"request.create","ownership":{"terraform":"CONFIRMED_NON_TF"}}`,
+		`{"action":"request.create","actor":{"google_sub":"x","roles":["admin"]}}`,
+		`{"action":"request.create","roles":["admin"]}`,
+		`{"action":"request.create","duration_seconds":"60"}`,
+		`{"action":"request.create"} {"action":"admin.revoke"}`,
+	} {
+		if _, err := policy.DecodeRequest(strings.NewReader(body)); !errors.Is(err, policy.ErrInvalidRequest) {
+			t.Errorf("tampered body accepted: %s (%v)", body, err)
+		}
+	}
+	if _, err := policy.DecodeRequest(strings.NewReader(`{"action":"request.create","edge_key":"k"}`)); err != nil {
+		t.Errorf("valid body rejected: %v", err)
+	}
+
+	// echo policy reports exactly what input it was given.
+	echo := load(t, bundle(`decision := {"allow": true, "requires_approval": false, "required_approvers": [], "max_duration_seconds": 86400, "constraints": {},
+	"reasons": [input.ownership.terraform, input.ownership.provider_edge, input.actor.google_sub, concat(",", input.actor.roles)]}`))
+	s := safeStore()
+	s.evidence[repo] = ev(guard.ProtectedTerraform, time.Hour)
+	d, err := authorizer(t, echo, s).Authorize(context.Background(), requester, githubRead())
+	if !errors.Is(err, guard.ErrProtectedTerraform) {
+		t.Fatalf("err = %v", err)
+	}
+	want := []string{"PROTECTED_TF", "ABSENT", "sub-requester-1", "requester"}
+	if strings.Join(d.Reasons, "|") != strings.Join(want, "|") {
+		t.Fatalf("policy saw %v, want trusted %v", d.Reasons, want)
+	}
+}
+
+// T-24: OPA invalid/unavailable => new grants denied, owned revocation proceeds.
+func TestOPAUnavailableDuringExpiry(t *testing.T) {
+	broken, loadErr := policy.Load(context.Background(), bundle("decision := {"), evalTimeout)
+	if loadErr == nil {
+		t.Fatal("broken bundle loaded")
+	}
+	for name, e := range map[string]*policy.Engine{"invalid bundle (nil engine)": broken} {
+		t.Run(name, func(t *testing.T) {
+			s := safeStore()
+			s.edges[edge] = guard.Edge{BrokerCreated: true, Removable: true}
+			a := authorizer(t, e, s)
+			d, err := a.Authorize(context.Background(), requester, githubRead())
+			if !errors.Is(err, policy.ErrPolicyError) || d.Allow || d.Code != policy.CodePolicyError {
+				t.Fatalf("new grant during outage: %+v, %v", d, err)
+			}
+			if err := a.Guard.AuthorizeOwnedRevocation(context.Background(), []string{repo}, edge); err != nil {
+				t.Fatalf("owned revocation blocked during outage: %v", err)
+			}
+			s.evidence[edge] = ev(guard.ProtectedTerraform, time.Hour)
+			if err := a.Guard.AuthorizeOwnedRevocation(context.Background(), []string{repo}, edge); !errors.Is(err, guard.ErrProtectedTerraform) {
+				t.Fatalf("outage path removed TF edge: %v", err)
+			}
+		})
+	}
+
+	t.Run("evaluation timeout", func(t *testing.T) {
+		e, err := policy.Load(context.Background(), bundle(`decision := {"allow": true, "requires_approval": false, "required_approvers": [], "max_duration_seconds": 86400, "constraints": {}, "reasons": []} if { not slow }
+
+slow if {
+	some i in numbers.range(1, 100000)
+	some j in numbers.range(1, 100000)
+	i == j + 1000000
+}`), 50*time.Millisecond)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := safeStore()
+		s.edges[edge] = guard.Edge{BrokerCreated: true, Removable: true}
+		a := authorizer(t, e, s)
+		if _, err := a.Authorize(context.Background(), requester, githubRead()); !errors.Is(err, policy.ErrPolicyError) {
+			t.Fatalf("new grant on timeout: %v", err)
+		}
+		if err := a.Guard.AuthorizeOwnedRevocation(context.Background(), []string{repo}, edge); err != nil {
+			t.Fatalf("owned revocation blocked: %v", err)
+		}
+	})
+}
