@@ -1,0 +1,179 @@
+// Package jobs is the Phase 0 spike of LeaseGate durable jobs on River OSS
+// (MPL-2.0) + PostgreSQL. It fills the OSS gaps (durable periodic trigger,
+// overdue detection, dead-letter surfacing) with plain SQL. Spike code only:
+// the spike_* tables are not the production schema.
+package jobs
+
+import (
+	"context"
+	"errors"
+	"math/rand/v2"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/riverdriver/riverpgxv5"
+	"github.com/riverqueue/river/rivertype"
+)
+
+// Grant states used by the spike (subset of spec 8.2).
+const (
+	StateActive  = "ACTIVE"
+	StateExpired = "EXPIRED"
+	StateRevoked = "REVOKED"
+	StateOverdue = "REVOKE_OVERDUE"
+	StateBlocked = "BLOCKED"
+)
+
+// SchemaSQL is the spike domain schema, applied after River's own migrations.
+const SchemaSQL = `
+CREATE TABLE IF NOT EXISTS spike_grants (
+  id         text PRIMARY KEY,
+  state      text NOT NULL,
+  expires_at timestamptz NOT NULL,
+  revoked_at timestamptz,
+  overdue_at timestamptz
+);
+CREATE INDEX IF NOT EXISTS spike_grants_expires_state ON spike_grants (expires_at, state);
+CREATE TABLE IF NOT EXISTS spike_outbox (
+  id         bigserial PRIMARY KEY,
+  grant_id   text NOT NULL,
+  event      text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS spike_provider_calls (
+  id       bigserial PRIMARY KEY,
+  grant_id text NOT NULL,
+  kind     text NOT NULL,
+  at       timestamptz NOT NULL DEFAULT clock_timestamp()
+);`
+
+// ErrPermanent marks non-retryable failures (auth denied, protected resource,
+// missing prerequisite, policy error): spec 8.3 "retry only transient".
+var ErrPermanent = errors.New("permanent provider error")
+
+// Provider is the (fake in the spike) provider revoke operation. It must be
+// idempotent: River is at-least-once, never exactly-once (spec 6.2, T-25).
+type Provider interface {
+	Revoke(ctx context.Context, grantID string) error
+}
+
+// RevokeArgs: unique by (grant_id, op) so duplicate events dedupe. Priority 1
+// is River's highest. Default unique states include completed, so a duplicate
+// event after success is still skipped (until River's cleaner removes the row).
+type RevokeArgs struct {
+	GrantID string `json:"grant_id" river:"unique"`
+	Op      string `json:"op" river:"unique"`
+}
+
+func (RevokeArgs) Kind() string { return "revoke_grant" }
+func (RevokeArgs) InsertOpts() river.InsertOpts {
+	return river.InsertOpts{Priority: 1, MaxAttempts: 5, UniqueOpts: river.UniqueOpts{ByArgs: true}}
+}
+
+// ExpBackoff returns base*2^(attempt-1) capped at max, with +-20% jitter.
+func ExpBackoff(base, max time.Duration) func(attempt int) time.Duration {
+	return func(attempt int) time.Duration {
+		d := max
+		if attempt >= 1 && attempt < 40 {
+			if x := base << (attempt - 1); x > 0 && x < max {
+				d = x
+			}
+		}
+		return time.Duration(float64(d) * (0.8 + 0.4*rand.Float64()))
+	}
+}
+
+type RevokeWorker struct {
+	river.WorkerDefaults[RevokeArgs]
+	DB       *pgxpool.Pool
+	Provider Provider
+	Backoff  func(attempt int) time.Duration
+}
+
+func (w *RevokeWorker) NextRetry(j *river.Job[RevokeArgs]) time.Time {
+	return time.Now().Add(w.Backoff(j.Attempt))
+}
+
+func (w *RevokeWorker) Work(ctx context.Context, j *river.Job[RevokeArgs]) error {
+	if err := w.Provider.Revoke(ctx, j.Args.GrantID); err != nil {
+		if errors.Is(err, ErrPermanent) {
+			// Blocked/review state, not an endless retry loop.
+			if _, e := w.DB.Exec(ctx, `UPDATE spike_grants SET state=$2 WHERE id=$1`, j.Args.GrantID, StateBlocked); e != nil {
+				return e
+			}
+			return river.JobCancel(err)
+		}
+		return err // transient: River retries via NextRetry, discards after MaxAttempts
+	}
+	_, err := w.DB.Exec(ctx, `UPDATE spike_grants SET state=$2, revoked_at=now() WHERE id=$1`, j.Args.GrantID, StateRevoked)
+	return err
+}
+
+// DeadLetterHook is a river.ErrorHandler that fires OnDeadLetter when the
+// failing attempt is the last one (the job moves to `discarded`).
+type DeadLetterHook struct {
+	OnDeadLetter func(*rivertype.JobRow, error)
+}
+
+func (h DeadLetterHook) HandleError(_ context.Context, j *rivertype.JobRow, err error) *river.ErrorHandlerResult {
+	if j.Attempt >= j.MaxAttempts && h.OnDeadLetter != nil {
+		h.OnDeadLetter(j, err)
+	}
+	return nil
+}
+func (h DeadLetterHook) HandlePanic(ctx context.Context, j *rivertype.JobRow, v any, _ string) *river.ErrorHandlerResult {
+	return h.HandleError(ctx, j, errors.New("panic"))
+}
+
+// DeadLettered counts discarded (retries exhausted) jobs: metric jobs_deadlettered.
+// Pure SQL on river_job; River OSS has no DLQ, `discarded` is the closest state.
+func DeadLettered(ctx context.Context, db *pgxpool.Pool) (n int, err error) {
+	err = db.QueryRow(ctx, `SELECT count(*) FROM river_job WHERE state='discarded'`).Scan(&n)
+	return
+}
+
+type Options struct {
+	Provider       Provider
+	Backoff        func(attempt int) time.Duration // default ExpBackoff(5s, 10m)
+	ReconcileEvery time.Duration                   // 0 = no periodic reconciler
+	Grace          time.Duration                   // overdue = expires_at + Grace
+	JobTimeout     time.Duration                   // 0 = river default (1m); -1 = none
+	RescueAfter    time.Duration                   // 0 = river default (1h)
+	OnDeadLetter   func(*rivertype.JobRow, error)
+	InsertOnly     bool // no queues/workers: enqueue only
+	MaxWorkers     int  // default 10
+}
+
+func NewClient(db *pgxpool.Pool, o Options) (*river.Client[pgx.Tx], error) {
+	if o.Backoff == nil {
+		o.Backoff = ExpBackoff(5*time.Second, 10*time.Minute)
+	}
+	if o.MaxWorkers == 0 {
+		o.MaxWorkers = 10
+	}
+	workers := river.NewWorkers()
+	river.AddWorker(workers, &RevokeWorker{DB: db, Provider: o.Provider, Backoff: o.Backoff})
+	river.AddWorker(workers, &ReconcileWorker{DB: db, Grace: o.Grace})
+	cfg := &river.Config{
+		Workers:              workers,
+		JobTimeout:           o.JobTimeout,
+		RescueStuckJobsAfter: o.RescueAfter,
+		FetchPollInterval:    100 * time.Millisecond,
+		ErrorHandler:         DeadLetterHook{OnDeadLetter: o.OnDeadLetter},
+	}
+	if !o.InsertOnly {
+		cfg.Queues = map[string]river.QueueConfig{river.QueueDefault: {MaxWorkers: o.MaxWorkers}}
+	}
+	if o.ReconcileEvery > 0 {
+		// In-memory, leader-elected, NOT durable: lost ticks are not replayed.
+		// RunOnStart + Startup() cover restarts; the SQL detector covers stalls.
+		cfg.PeriodicJobs = []*river.PeriodicJob{river.NewPeriodicJob(
+			river.PeriodicInterval(o.ReconcileEvery),
+			func() (river.JobArgs, *river.InsertOpts) { return ReconcileArgs{}, nil },
+			&river.PeriodicJobOpts{RunOnStart: true},
+		)}
+	}
+	return river.NewClient(riverpgxv5.New(db), cfg)
+}
