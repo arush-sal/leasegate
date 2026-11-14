@@ -1,4 +1,6 @@
 package main
 
-// uiMode is overridden by the webui workstream (embedded_ui build tag); placeholder for Phase 0 skeleton.
-const uiMode = "headless"
+import "github.com/arush-sal/leasegate/internal/webui"
+
+// uiMode is "embedded" or "headless", fixed at compile time by the embedded_ui build tag.
+const uiMode = webui.Mode
