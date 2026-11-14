@@ -1,0 +1,22 @@
+# Local-only Dex for the Phase 0 OIDC smoke test. Dev fixture, no real secrets.
+# Run: docker run -d -p 127.0.0.1:5556:5556 -v $PWD/tests/fixtures/dex/config.yaml:/etc/dex/config.yaml:ro ghcr.io/dexidp/dex:v2.46.1 dex serve /etc/dex/config.yaml
+issuer: http://127.0.0.1:5556/dex
+storage:
+  type: memory
+web:
+  http: 0.0.0.0:5556   # published only on host 127.0.0.1 by docker -p 127.0.0.1:5556:5556
+oauth2:
+  skipApprovalScreen: true
+enablePasswordDB: true
+staticClients:
+  - id: leasegate
+    name: LeaseGate (dev)
+    secret: dev-only-not-a-secret
+    redirectURIs:
+      - http://127.0.0.1:8080/auth/callback
+staticPasswords:
+  # password is "password" (bcrypt cost 10); fixture user only
+  - email: alice@example.com
+    hash: "$2a$10$2b2cU8CPhOTaGrs1HRQuAueS7JTT5ZHsHSzYiFPm1leZck7Mc8T4W"
+    username: alice
+    userID: 08a8684b-db88-4b73-90a9-3cd1661f5466

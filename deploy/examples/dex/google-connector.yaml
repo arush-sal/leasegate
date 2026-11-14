@@ -1,0 +1,34 @@
+# EXAMPLE ONLY. Placeholders, no real values. Merge into Dex's config.yaml.
+# Dex Google connector status upstream: "alpha" (https://dexidp.io/docs/connectors/).
+issuer: https://dex.example.com/dex
+storage:
+  type: memory            # use postgres/kubernetes in real deployments
+web:
+  https: 0.0.0.0:5554
+  tlsCert: /etc/dex/tls/tls.crt
+  tlsKey: /etc/dex/tls/tls.key
+connectors:
+  - type: google
+    # Connector id is baked into every user's Dex "sub". NEVER rename it later.
+    id: google
+    name: Google Workspace
+    config:
+      clientID: REPLACE_ME.apps.googleusercontent.com   # owner-registered OAuth client
+      clientSecret: $GOOGLE_CLIENT_SECRET               # from env/secret store, not this file
+      redirectURI: https://dex.example.com/dex/callback
+      # Restrict sign-in to the Workspace domain(s). Dex checks Google's hd claim.
+      hostedDomains:
+        - example.com
+      # Optional. Makes Dex fetch groups into its "groups" claim. LeaseGate does
+      # NOT trust that claim; it verifies groups itself via the Admin SDK.
+      # Leave unset unless something else needs groups: if unset, groups are
+      # silently empty.
+      # serviceAccountFilePath: /etc/dex/google-sa.json
+      # domainToAdminEmail:
+      #   example.com: dex-groups-reader@example.com
+staticClients:
+  - id: leasegate
+    name: LeaseGate
+    secretEnv: LEASEGATE_OIDC_CLIENT_SECRET
+    redirectURIs:
+      - https://leasegate.example.com/auth/callback
