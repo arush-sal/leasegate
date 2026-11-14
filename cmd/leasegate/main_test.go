@@ -15,7 +15,8 @@ func TestRun(t *testing.T) {
 		{[]string{"version"}, 0, "leasegate dev commit=none policy=none ui="},
 		{nil, 2, ""},
 		{[]string{"bogus"}, 2, ""},
-		{[]string{"serve"}, 1, ""},
+		{[]string{"serve", "-bogus"}, 2, ""},
+		{[]string{"worker"}, 1, ""},
 	} {
 		var o, e bytes.Buffer
 		if got := run(tc.args, &o, &e); got != tc.code {

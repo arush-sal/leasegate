@@ -28,7 +28,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "version":
 		fmt.Fprintf(stdout, "leasegate %s commit=%s policy=%s ui=%s\n", version, commit, policyDigest, uiMode)
 		return 0
-	case "serve", "worker", "migrate", "doctor":
+	case "serve":
+		return serve(args[1:], stdout, stderr)
+	case "worker", "migrate", "doctor":
 		fmt.Fprintf(stderr, "leasegate %s: not implemented in Phase 0\n", args[0])
 		return 1
 	default:
