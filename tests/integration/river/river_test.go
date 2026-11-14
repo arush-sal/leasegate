@@ -1,0 +1,466 @@
+//go:build integration
+
+// Package riverit proves the River OSS + PostgreSQL durable-job spike
+// (spec S8, CORE-006, OPS-001, T-25). Each test gets its own database.
+package riverit
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"os/exec"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/riverdriver/riverpgxv5"
+	"github.com/riverqueue/river/rivermigrate"
+	"github.com/riverqueue/river/rivertype"
+
+	"github.com/arush-sal/leasegate/internal/jobs"
+)
+
+const envDSN = "LEASEGATE_TEST_DATABASE_URL"
+
+var seq int
+
+// newDB creates an isolated database, installs River + spike schema, returns pool and DSN.
+func newDB(t *testing.T) (*pgxpool.Pool, string) {
+	t.Helper()
+	dsn := os.Getenv(envDSN)
+	if dsn == "" {
+		t.Skip(envDSN + " not set")
+	}
+	ctx := context.Background()
+	admin, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seq++
+	name := fmt.Sprintf("lgt_%d_%d", os.Getpid(), seq)
+	if _, err := admin.Exec(ctx, "CREATE DATABASE "+name); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _ := pgxpool.ParseConfig(dsn)
+	cfg.ConnConfig.Database = name
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		pool.Close()
+		admin.Exec(ctx, "DROP DATABASE IF EXISTS "+name+" WITH (FORCE)") //nolint:errcheck
+		admin.Close(ctx)
+	})
+	m, err := rivermigrate.New(riverpgxv5.New(pool), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Migrate(ctx, rivermigrate.DirectionUp, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, jobs.SchemaSQL); err != nil {
+		t.Fatal(err)
+	}
+	u, _ := url.Parse(dsn)
+	u.Path = "/" + name
+	return pool, u.String()
+}
+
+// fakeProvider records calls in the DB (survives process death). Idempotent via readback.
+type fakeProvider struct {
+	db      *pgxpool.Pool
+	mu      sync.Mutex
+	failFor map[string]int   // transient failures before success
+	perm    map[string]error // permanent error per grant
+	always  map[string]bool  // always transient-fail
+	order   []string
+	hang    bool // write then block forever (crash simulation)
+}
+
+func (p *fakeProvider) Revoke(ctx context.Context, id string) error {
+	p.mu.Lock()
+	p.order = append(p.order, id)
+	if err := p.perm[id]; err != nil {
+		p.mu.Unlock()
+		return err
+	}
+	if p.always[id] {
+		p.mu.Unlock()
+		return errors.New("503 provider unavailable")
+	}
+	if p.failFor[id] > 0 {
+		p.failFor[id]--
+		p.mu.Unlock()
+		return errors.New("429 throttled")
+	}
+	p.mu.Unlock()
+	var n int
+	p.db.QueryRow(ctx, `SELECT count(*) FROM spike_provider_calls WHERE grant_id=$1 AND kind='write'`, id).Scan(&n)
+	if n > 0 { // readback says already removed: no second mutation
+		_, err := p.db.Exec(ctx, `INSERT INTO spike_provider_calls(grant_id,kind) VALUES($1,'readback')`, id)
+		return err
+	}
+	if _, err := p.db.Exec(ctx, `INSERT INTO spike_provider_calls(grant_id,kind) VALUES($1,'write')`, id); err != nil {
+		return err
+	}
+	if p.hang {
+		select {} // remote write done, process dies before DB success
+	}
+	return nil
+}
+
+func (p *fakeProvider) calls(t *testing.T, id, kind string) (n int) {
+	t.Helper()
+	if err := p.db.QueryRow(context.Background(), `SELECT count(*) FROM spike_provider_calls WHERE grant_id=$1 AND kind=$2`, id, kind).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return
+}
+
+func start(t *testing.T, c *river.Client[pgx.Tx]) {
+	t.Helper()
+	if err := c.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		c.Stop(ctx) //nolint:errcheck
+	})
+}
+
+func eventually(t *testing.T, d time.Duration, what string, f func() bool) time.Duration {
+	t.Helper()
+	t0 := time.Now()
+	for time.Since(t0) < d {
+		if f() {
+			return time.Since(t0)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("timeout %v waiting for %s", d, what)
+	return 0
+}
+
+func str(t *testing.T, db *pgxpool.Pool, q string, args ...any) string {
+	t.Helper()
+	var s string
+	if err := db.QueryRow(context.Background(), q, args...).Scan(&s); err != nil {
+		return ""
+	}
+	return s
+}
+
+func addGrant(t *testing.T, db *pgxpool.Pool, id, state string, expires time.Duration) {
+	t.Helper()
+	if _, err := db.Exec(context.Background(), `INSERT INTO spike_grants(id,state,expires_at) VALUES($1,$2,now()+$3::interval)`, id, state, expires.String()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func jobCount(t *testing.T, db *pgxpool.Pool) (n int) {
+	t.Helper()
+	db.QueryRow(context.Background(), `SELECT count(*) FROM river_job WHERE kind='revoke_grant'`).Scan(&n)
+	return
+}
+
+// 1. Transactional enqueue: job and domain row commit or roll back together.
+func TestTransactionalEnqueue(t *testing.T) {
+	db, _ := newDB(t)
+	ctx := context.Background()
+	c, err := jobs.NewClient(db, jobs.Options{InsertOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	enqueue := func(id string, commit bool) {
+		tx, _ := db.Begin(ctx)
+		tx.Exec(ctx, `INSERT INTO spike_grants(id,state,expires_at) VALUES($1,'ACTIVE',now())`, id)
+		tx.Exec(ctx, `INSERT INTO spike_outbox(grant_id,event) VALUES($1,'revoke')`, id)
+		if _, err := c.InsertTx(ctx, tx, jobs.RevokeArgs{GrantID: id, Op: "revoke"}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if commit {
+			err = tx.Commit(ctx)
+		} else {
+			err = tx.Rollback(ctx)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	enqueue("g-rollback", false)
+	if n := jobCount(t, db); n != 0 {
+		t.Fatalf("rollback left %d jobs", n)
+	}
+	if s := str(t, db, `SELECT id FROM spike_grants WHERE id='g-rollback'`); s != "" {
+		t.Fatal("rollback left domain row")
+	}
+	enqueue("g-commit", true)
+	if n := jobCount(t, db); n != 1 {
+		t.Fatalf("commit: %d jobs", n)
+	}
+	// The committed job is durable and runs once a worker exists.
+	p := &fakeProvider{db: db}
+	w, _ := jobs.NewClient(db, jobs.Options{Provider: p})
+	start(t, w)
+	eventually(t, 10*time.Second, "grant revoked", func() bool {
+		return str(t, db, `SELECT state FROM spike_grants WHERE id='g-commit'`) == jobs.StateRevoked
+	})
+}
+
+// 2. Crash/restart: worker process is SIGKILLed mid-work (after the remote write,
+// before DB success, T-25); a new client rescues the job and completes it without
+// a second remote mutation.
+func TestCrashRestartRescue(t *testing.T) {
+	db, dsn := newDB(t)
+	ctx := context.Background()
+	addGrant(t, db, "g-crash", jobs.StateActive, -time.Minute)
+	ins, _ := jobs.NewClient(db, jobs.Options{InsertOnly: true})
+	if _, err := ins.Insert(ctx, jobs.RevokeArgs{GrantID: "g-crash", Op: "revoke"}, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := exec.Command(os.Args[0], "-test.run=^TestHelperCrashWorker$", "-test.v")
+	cmd.Env = append(os.Environ(), "LG_HELPER=1", envDSN+"="+dsn)
+	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() }) //nolint:errcheck
+	p := &fakeProvider{db: db}
+	eventually(t, 20*time.Second, "A picked job and wrote remotely", func() bool {
+		return p.calls(t, "g-crash", "write") == 1 &&
+			str(t, db, `SELECT state FROM river_job WHERE kind='revoke_grant'`) == "running"
+	})
+	tKill := time.Now()
+	if err := cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	cmd.Wait() //nolint:errcheck
+
+	b, err := jobs.NewClient(db, jobs.Options{Provider: p, JobTimeout: 2 * time.Second, RescueAfter: 3 * time.Second, Backoff: jobs.ExpBackoff(100*time.Millisecond, time.Second)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start(t, b)
+	d := eventually(t, 90*time.Second, "B completes rescued job", func() bool {
+		return str(t, db, `SELECT state FROM spike_grants WHERE id='g-crash'`) == jobs.StateRevoked
+	})
+	t.Logf("TIMING kill->completed by client B: %v (RescueStuckJobsAfter=3s, rescuer interval fixed 30s, leader TTL ~15s)", time.Since(tKill).Round(time.Millisecond))
+	_ = d
+	if w, r := p.calls(t, "g-crash", "write"), p.calls(t, "g-crash", "readback"); w != 1 || r != 1 {
+		t.Fatalf("writes=%d readbacks=%d, want 1/1 (no duplicate mutation)", w, r)
+	}
+	if a := str(t, db, `SELECT attempt::text FROM river_job WHERE kind='revoke_grant'`); a != "2" {
+		t.Fatalf("attempt=%s want 2", a)
+	}
+}
+
+// Helper process for TestCrashRestartRescue: client A that blocks after the remote write.
+func TestHelperCrashWorker(t *testing.T) {
+	if os.Getenv("LG_HELPER") != "1" {
+		t.Skip("helper process")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, os.Getenv(envDSN))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := jobs.NewClient(pool, jobs.Options{Provider: &fakeProvider{db: pool, hang: true}, JobTimeout: -1, RescueAfter: 3 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {}
+}
+
+// 3a. Transient failures retry with custom backoff, then succeed.
+func TestRetryTransientThenSuccess(t *testing.T) {
+	db, _ := newDB(t)
+	addGrant(t, db, "g-retry", jobs.StateActive, -time.Minute)
+	p := &fakeProvider{db: db, failFor: map[string]int{"g-retry": 2}}
+	c, _ := jobs.NewClient(db, jobs.Options{Provider: p, Backoff: jobs.ExpBackoff(2*time.Second, 10*time.Second)})
+	if _, err := c.Insert(context.Background(), jobs.RevokeArgs{GrantID: "g-retry", Op: "revoke"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	start(t, c)
+	d := eventually(t, 60*time.Second, "revoked after retries", func() bool {
+		return str(t, db, `SELECT state FROM river_job`) == "completed"
+	})
+	// backoff 2s then 4s (+-20%) => at least ~4.8s total
+	if d < 4*time.Second {
+		t.Fatalf("finished in %v, backoff not honoured", d)
+	}
+	t.Logf("TIMING 2 transient failures (backoff ~2s,~4s) -> success: %v", d.Round(time.Millisecond))
+	if a := str(t, db, `SELECT attempt::text||'/'||state FROM river_job`); a != "3/completed" {
+		t.Fatalf("job %s want 3/completed", a)
+	}
+}
+
+// 3b. Permanent errors are cancelled immediately: one attempt, grant BLOCKED.
+func TestPermanentErrorCancels(t *testing.T) {
+	db, _ := newDB(t)
+	addGrant(t, db, "g-denied", jobs.StateActive, -time.Minute)
+	p := &fakeProvider{db: db, perm: map[string]error{"g-denied": fmt.Errorf("AccessDenied: %w", jobs.ErrPermanent)}}
+	c, _ := jobs.NewClient(db, jobs.Options{Provider: p})
+	c.Insert(context.Background(), jobs.RevokeArgs{GrantID: "g-denied", Op: "revoke"}, nil) //nolint:errcheck
+	start(t, c)
+	eventually(t, 10*time.Second, "job cancelled", func() bool {
+		return str(t, db, `SELECT state FROM river_job`) == "cancelled"
+	})
+	if a := str(t, db, `SELECT attempt::text FROM river_job`); a != "1" {
+		t.Fatalf("attempt=%s want 1 (no retries)", a)
+	}
+	if s := str(t, db, `SELECT state FROM spike_grants WHERE id='g-denied'`); s != jobs.StateBlocked {
+		t.Fatalf("grant state %s", s)
+	}
+}
+
+// 4. Duplicate events dedupe by (grant_id, op); different op or grant does not.
+func TestUniqueDedupe(t *testing.T) {
+	db, _ := newDB(t)
+	ctx := context.Background()
+	c, _ := jobs.NewClient(db, jobs.Options{InsertOnly: true})
+	ins := func(id, op string) bool {
+		r, err := c.Insert(ctx, jobs.RevokeArgs{GrantID: id, Op: op}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.UniqueSkippedAsDuplicate
+	}
+	if ins("g1", "revoke") || !ins("g1", "revoke") || !ins("g1", "revoke") {
+		t.Fatal("duplicate not skipped")
+	}
+	if ins("g1", "verify") || ins("g2", "revoke") {
+		t.Fatal("distinct args wrongly deduped")
+	}
+	if n := jobCount(t, db); n != 3 {
+		t.Fatalf("%d jobs want 3", n)
+	}
+	// Completed jobs still dedupe (default unique states include completed).
+	p := &fakeProvider{db: db}
+	addGrant(t, db, "g1", jobs.StateActive, -time.Minute)
+	w, _ := jobs.NewClient(db, jobs.Options{Provider: p})
+	start(t, w)
+	eventually(t, 10*time.Second, "g1 revoked", func() bool { return str(t, db, `SELECT state FROM spike_grants WHERE id='g1'`) == jobs.StateRevoked })
+	if !ins("g1", "revoke") {
+		t.Fatal("duplicate after completion created a job")
+	}
+	if n := jobCount(t, db); n != 3 {
+		t.Fatalf("%d jobs want 3", n)
+	}
+}
+
+// 5a. Overdue detection is pure SQL: works with no River client alive at all.
+func TestOverdueDetectorWithoutRiver(t *testing.T) {
+	db, _ := newDB(t)
+	ctx := context.Background()
+	addGrant(t, db, "g-future", jobs.StateActive, time.Hour)
+	addGrant(t, db, "g-in-grace", jobs.StateActive, -time.Second)
+	addGrant(t, db, "g-overdue", jobs.StateActive, -time.Minute)
+	ids, err := jobs.MarkOverdue(ctx, db, 30*time.Second)
+	if err != nil || len(ids) != 1 || ids[0] != "g-overdue" {
+		t.Fatalf("ids=%v err=%v", ids, err)
+	}
+	for id, want := range map[string]string{"g-future": jobs.StateActive, "g-in-grace": jobs.StateActive, "g-overdue": jobs.StateOverdue} {
+		if got := str(t, db, `SELECT state FROM spike_grants WHERE id=$1`, id); got != want {
+			t.Fatalf("%s=%s want %s", id, got, want)
+		}
+	}
+	if jobCount(t, db) != 0 {
+		t.Fatal("detector must not need the queue")
+	}
+}
+
+// 5b. Full restart: no client alive while the deadline (+grace) passes. On startup
+// overdue is flagged and the revoke job outranks an older low-priority job.
+func TestRestartPrioritizesOverdue(t *testing.T) {
+	db, _ := newDB(t)
+	ctx := context.Background()
+	addGrant(t, db, "g-low", jobs.StateActive, time.Hour)
+	addGrant(t, db, "g-due", jobs.StateActive, 1*time.Second)
+	ins, _ := jobs.NewClient(db, jobs.Options{InsertOnly: true})
+	// Older, low-priority (4) job sitting in the queue.
+	if _, err := ins.Insert(ctx, jobs.RevokeArgs{GrantID: "g-low", Op: "revoke"}, &river.InsertOpts{Priority: 4}); err != nil {
+		t.Fatal(err)
+	}
+	// "All clients down": nothing runs while the deadline and grace pass.
+	time.Sleep(3 * time.Second)
+
+	overdue, n, err := jobs.Reconcile(ctx, db, ins, time.Second)
+	if err != nil || len(overdue) != 1 || n != 1 {
+		t.Fatalf("overdue=%v enq=%d err=%v", overdue, n, err)
+	}
+	if s := str(t, db, `SELECT state FROM spike_grants WHERE id='g-due'`); s != jobs.StateOverdue {
+		t.Fatalf("g-due %s", s)
+	}
+	if pr := str(t, db, `SELECT priority::text FROM river_job WHERE args->>'grant_id'='g-due'`); pr != "1" {
+		t.Fatalf("priority %s", pr)
+	}
+	p := &fakeProvider{db: db}
+	w, _ := jobs.NewClient(db, jobs.Options{Provider: p, MaxWorkers: 1})
+	start(t, w)
+	eventually(t, 10*time.Second, "both done", func() bool {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return len(p.order) >= 2
+	})
+	if p.order[0] != "g-due" {
+		t.Fatalf("order %v: overdue revoke not first", p.order)
+	}
+}
+
+// 5c. Periodic reconciler (River OSS PeriodicJobs, RunOnStart) revokes an expired
+// grant after a restart with no manual trigger.
+func TestPeriodicReconcilerRevokes(t *testing.T) {
+	db, _ := newDB(t)
+	addGrant(t, db, "g-exp", jobs.StateActive, -time.Minute)
+	p := &fakeProvider{db: db}
+	c, _ := jobs.NewClient(db, jobs.Options{Provider: p, ReconcileEvery: time.Second, Grace: time.Hour})
+	start(t, c)
+	d := eventually(t, 30*time.Second, "expired grant revoked by periodic job", func() bool {
+		return str(t, db, `SELECT state FROM spike_grants WHERE id='g-exp'`) == jobs.StateRevoked
+	})
+	t.Logf("TIMING client start -> expired grant revoked via periodic reconciler: %v", d.Round(time.Millisecond))
+}
+
+// 6. Dead letter: retries exhausted => `discarded`; hook + SQL metric surface it.
+func TestDeadLetter(t *testing.T) {
+	db, _ := newDB(t)
+	addGrant(t, db, "g-dead", jobs.StateActive, -time.Minute)
+	p := &fakeProvider{db: db, always: map[string]bool{"g-dead": true}}
+	var mu sync.Mutex
+	var hooked []rivertype.JobRow
+	c, _ := jobs.NewClient(db, jobs.Options{Provider: p, Backoff: jobs.ExpBackoff(10*time.Millisecond, 20*time.Millisecond),
+		OnDeadLetter: func(j *rivertype.JobRow, _ error) { mu.Lock(); hooked = append(hooked, *j); mu.Unlock() }})
+	if _, err := c.Insert(context.Background(), jobs.RevokeArgs{GrantID: "g-dead", Op: "revoke"}, &river.InsertOpts{MaxAttempts: 3}); err != nil {
+		t.Fatal(err)
+	}
+	start(t, c)
+	d := eventually(t, 60*time.Second, "job discarded", func() bool {
+		n, _ := jobs.DeadLettered(context.Background(), db)
+		return n == 1
+	})
+	t.Logf("TIMING 3 failing attempts -> discarded: %v", d.Round(time.Millisecond))
+	mu.Lock()
+	defer mu.Unlock()
+	if len(hooked) != 1 || hooked[0].Attempt != 3 {
+		t.Fatalf("hook calls %+v", hooked)
+	}
+	if s := str(t, db, `SELECT state FROM river_job`); s != "discarded" {
+		t.Fatal(s)
+	}
+	// Grant is NOT silently marked revoked; the pure-SQL detector still escalates it.
+	if s := str(t, db, `SELECT state FROM spike_grants WHERE id='g-dead'`); !strings.EqualFold(s, jobs.StateActive) {
+		t.Fatalf("grant state %s", s)
+	}
+}
