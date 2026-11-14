@@ -1,0 +1,8 @@
+rules:
+  imports:
+    unresolved-reference:
+      # Regal does not scan data files. These documents come from JSON files:
+      # data.data.* from policies/data/, data.fixtures.* from policies/fixtures/.
+      except-paths:
+        - data.data.*
+        - data.fixtures.**

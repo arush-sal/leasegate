@@ -1,0 +1,64 @@
+package tests.request_test
+
+import data.leasegate.request
+
+test_empty_input_denied if {
+	not request.decision.allow with input as {}
+}
+
+test_default_decision_shape if {
+	d := request.decision with input as {}
+	d == {
+		"allow": false,
+		"requires_approval": false,
+		"required_approvers": [],
+		"max_duration_seconds": 0,
+		"constraints": {},
+		"reasons": ["denied by default"],
+	}
+}
+
+test_allow_fixtures if {
+	count(data.fixtures.allow.request) > 0
+	every f in data.fixtures.allow.request {
+		request.decision.allow with input as f
+	}
+}
+
+test_allow_decision_contract if {
+	d := request.decision with input as data.fixtures.allow.request.github_read
+	d.requires_approval == true
+	d.required_approvers == ["group:platform-approvers"]
+	d.max_duration_seconds == 86400
+	d.constraints == {"allowed_github_permissions": ["read", "triage", "write"]}
+}
+
+test_deny_fixtures if {
+	count(data.fixtures.deny.request) > 0
+	every f in data.fixtures.deny.request {
+		not request.decision.allow with input as f
+	}
+}
+
+test_malformed_fixtures if {
+	count(data.fixtures.malformed.request) > 0
+	every f in data.fixtures.malformed.request {
+		not request.decision.allow with input as f
+	}
+}
+
+test_other_entrypoint_inputs_denied if {
+	every f in data.fixtures.allow.emergency {
+		not request.decision.allow with input as f
+	}
+}
+
+test_other_schema_version_denied if {
+	f := object.union(data.fixtures.allow.request.github_read, {"schema_version": "2"})
+	not request.decision.allow with input as f
+}
+
+test_unknown_top_level_key_denied if {
+	f := object.union(data.fixtures.allow.request.github_read, {"override": true})
+	not request.decision.allow with input as f
+}

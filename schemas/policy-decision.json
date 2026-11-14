@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/arush-sal/leasegate/schemas/policy-decision.json",
+  "title": "LeaseGate policy decision",
+  "description": "Value every data.leasegate.<entrypoint>.decision rule must produce (spec 7.3). Anything else is DENY_POLICY_ERROR. policy_revision, decision_id, entrypoint and code are added by Go (internal/policy.Decision) from the verified bundle digest; Rego cannot set them.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["allow", "requires_approval", "required_approvers", "max_duration_seconds", "constraints", "reasons"],
+  "properties": {
+    "allow": {"type": "boolean"},
+    "requires_approval": {"type": "boolean"},
+    "required_approvers": {"type": "array", "items": {"type": "string", "pattern": "^(group|user):.+"}},
+    "max_duration_seconds": {"type": "integer", "minimum": 0},
+    "constraints": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "allowed_github_permissions": {
+          "type": "array",
+          "items": {"enum": ["read", "triage", "write", "maintain", "admin"]}
+        }
+      }
+    },
+    "reasons": {"type": "array", "items": {"type": "string"}}
+  }
+}
