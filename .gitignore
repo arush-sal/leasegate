@@ -1,0 +1,14 @@
+/dist/
+/internal/webui/dist/
+node_modules/
+/apps/web/dist/
+/apps/web/dist-*/
+*.test
+*.out
+coverage.*
+.worktrees/
+/docs/public/
+/docs/resources/
+.hugo_build.lock
+.env
+.env.*
