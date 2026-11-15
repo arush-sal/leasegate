@@ -1,0 +1,149 @@
+# LeaseGate API (OpenAPI 3.1). Phase 1 skeleton written by F; W1 owns the
+# schemas and the route contract test (every mux route is here and vice versa).
+openapi: 3.1.0
+info:
+  title: LeaseGate API
+  version: 0.1.0
+  license:
+    name: BUSL-1.1
+    identifier: BUSL-1.1
+servers:
+  - url: /
+security:
+  - session: []
+components:
+  securitySchemes:
+    session:
+      type: apiKey
+      in: cookie
+      name: __Host-leasegate_session
+  parameters:
+    id:
+      name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+  responses:
+    Error:
+      description: Error (spec 10 taxonomy)
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+  schemas:
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code: {type: string}
+        message: {type: string}
+paths:
+  /health/live:
+    get:
+      operationId: healthLive
+      security: []
+      responses:
+        "200": {description: Process is serving}
+  /health/ready:
+    get:
+      operationId: healthReady
+      security: []
+      responses:
+        "200": {description: Ready}
+        "503": {description: Not ready}
+  /api/v1/me:
+    get:
+      operationId: getMe
+      responses:
+        "200": {description: OK}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/version:
+    get:
+      operationId: getVersion
+      responses:
+        "200": {description: OK}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/requests:
+    get:
+      operationId: listRequests
+      responses:
+        "200": {description: OK}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      operationId: createRequest
+      responses:
+        "202": {description: Accepted; follow the operation status URL}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/requests/{id}:
+    get:
+      operationId: getRequest
+      parameters: [{$ref: '#/components/parameters/id'}]
+      responses:
+        "200": {description: OK}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/requests/{id}/cancel:
+    post:
+      operationId: cancelRequest
+      parameters: [{$ref: '#/components/parameters/id'}]
+      responses:
+        "202": {description: Accepted; follow the operation status URL}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/requests/{id}/approve:
+    post:
+      operationId: approveRequest
+      parameters: [{$ref: '#/components/parameters/id'}]
+      responses:
+        "202": {description: Accepted; follow the operation status URL}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/requests/{id}/reject:
+    post:
+      operationId: rejectRequest
+      parameters: [{$ref: '#/components/parameters/id'}]
+      responses:
+        "202": {description: Accepted; follow the operation status URL}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/grants:
+    get:
+      operationId: listGrants
+      responses:
+        "200": {description: OK}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/grants/{id}:
+    get:
+      operationId: getGrant
+      parameters: [{$ref: '#/components/parameters/id'}]
+      responses:
+        "200": {description: OK}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/grants/{id}/surrender:
+    post:
+      operationId: surrenderGrant
+      parameters: [{$ref: '#/components/parameters/id'}]
+      responses:
+        "202": {description: Accepted; follow the operation status URL}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/admin/grants/{id}/revoke:
+    post:
+      operationId: adminRevokeGrant
+      parameters: [{$ref: '#/components/parameters/id'}]
+      responses:
+        "202": {description: Accepted; follow the operation status URL}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/admin/emergency-grants:
+    post:
+      operationId: createEmergencyGrant
+      responses:
+        "202": {description: Accepted; follow the operation status URL}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/audit:
+    get:
+      operationId: listAudit
+      responses:
+        "200": {description: OK}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/operations/{id}:
+    get:
+      operationId: getOperation
+      parameters: [{$ref: '#/components/parameters/id'}]
+      responses:
+        "200": {description: OK}
+        default: {$ref: '#/components/responses/Error'}
