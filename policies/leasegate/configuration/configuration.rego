@@ -60,3 +60,16 @@ setting_allowed if {
 	input.action == "config.identity_unmap"
 	input.entitlement.permission == "revoked"
 }
+
+setting_allowed if {
+	input.action == "config.scope_register"
+	input.resource.provider == "github"
+	regex.match(`^github/[1-9][0-9]*$`, input.resource.edge_key)
+	input.entitlement.permission == "approved"
+}
+
+setting_allowed if {
+	input.action == "config.drift_review"
+	input.resource.provider in {"aws", "eks", "github", "mock"}
+	input.entitlement.permission in {"REVIEWED", "RESOLVED"}
+}

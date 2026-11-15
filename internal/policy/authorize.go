@@ -18,6 +18,7 @@ import (
 	"github.com/arush-sal/leasegate/internal/domain"
 	"github.com/arush-sal/leasegate/internal/guard"
 	"github.com/arush-sal/leasegate/internal/providers/eks"
+	"github.com/arush-sal/leasegate/internal/providers/github"
 )
 
 // Action is a policy-governed transition.
@@ -37,6 +38,7 @@ const (
 	ActionResourceSelect Action = "config.resource_select"
 	ActionIdentityMap    Action = "config.identity_map"
 	ActionIdentityUnmap  Action = "config.identity_unmap"
+	ActionDriftReview    Action = "config.drift_review"
 	ActionEKSAllowlist   Action = "config.eks_allowlist" // replace a registered EKS cluster's allowlist (Phase 3)
 )
 
@@ -251,7 +253,7 @@ func (a *Authorizer) Authorize(ctx context.Context, actor Actor, req Request) (D
 		hardErr = errors.Join(hardErr, ErrOnBehalfRequiresAdmin)
 	}
 	if !op.Destructive {
-		hardErr = errors.Join(hardErr, iamCheck(req.Provider, req.IAM, false), eksCheck(req.Provider, req.Entitlement))
+		hardErr = errors.Join(hardErr, iamCheck(req.Provider, req.IAM, false), eksCheck(req.Provider, req.Entitlement), githubCheck(req.Provider, req.EdgeKey, req.Entitlement))
 	}
 
 	info := RequestInfo{RequesterSub: actor.GoogleSub, BeneficiarySub: beneficiary.GoogleSub,
@@ -286,7 +288,7 @@ func (a *Authorizer) AuthorizeApproval(ctx context.Context, actor Actor, ap Appr
 		if duration > ap.RequestedDurationSeconds {
 			hardErr = fmt.Errorf("%w: approved %ds > requested %ds", ErrDurationExceedsPolicy, duration, ap.RequestedDurationSeconds)
 		}
-		hardErr = errors.Join(hardErr, iamCheck(ap.Provider, ap.IAM, true), eksCheck(ap.Provider, ap.Entitlement))
+		hardErr = errors.Join(hardErr, iamCheck(ap.Provider, ap.IAM, true), eksCheck(ap.Provider, ap.Entitlement), githubCheck(ap.Provider, ap.EdgeKey, ap.Entitlement))
 	case ActionApprovalReject:
 		duration = ap.RequestedDurationSeconds
 		if strings.TrimSpace(ap.Reason) == "" {
@@ -342,7 +344,7 @@ func (a *Authorizer) AuthorizeProvision(ctx context.Context, requester Actor, p 
 	snap, guardErr := a.Guard.Check(ctx, op)
 	d, err := a.evaluate(ctx, EntrypointProvision, in, snap, a.now(), true)
 	d.guard = guardResult(guardErr)
-	return d, snap, errors.Join(guardErr, iamCheck(p.Provider, p.IAM, true), eksCheck(p.Provider, p.Entitlement), err)
+	return d, snap, errors.Join(guardErr, iamCheck(p.Provider, p.IAM, true), eksCheck(p.Provider, p.Entitlement), githubCheck(p.Provider, p.EdgeKey, p.Entitlement), err)
 }
 
 // Configuration is an admin configuration change (spec 15 Phase 2: scope
@@ -367,7 +369,7 @@ func (a *Authorizer) AuthorizeConfiguration(ctx context.Context, actor Actor, c 
 		return d, fmt.Errorf("%w: authorizer not configured", ErrPolicyError)
 	}
 	switch c.Action {
-	case ActionScopeRegister, ActionResourceSelect, ActionIdentityMap, ActionIdentityUnmap, ActionEKSAllowlist:
+	case ActionScopeRegister, ActionResourceSelect, ActionIdentityMap, ActionIdentityUnmap, ActionEKSAllowlist, ActionDriftReview:
 	default:
 		return denied(EntrypointConfiguration, c.Action, fmt.Errorf("%w: unknown action %q", ErrInvalidRequest, c.Action))
 	}
@@ -476,4 +478,22 @@ func (d Decision) Record(actorID *uuid.UUID, authzErr error) audit.DecisionRecor
 		r.GuardError = authzErr.Error()
 	}
 	return r
+}
+
+// githubCheck enforces the frozen key and entitlement contract independently of Rego.
+func githubCheck(provider, key string, ent Entitlement) error {
+	if provider != "github" {
+		if ent.GitHub != nil {
+			return fmt.Errorf("%w: github detail on another provider", ErrInvalidRequest)
+		}
+		return nil
+	}
+	e, err := github.ParseEdgeKey(key)
+	if err == nil {
+		err = github.CheckEntitlement(e, domain.Entitlement(ent))
+	}
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidRequest, err)
+	}
+	return nil
 }

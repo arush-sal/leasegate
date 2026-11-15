@@ -16,7 +16,7 @@ edge_absent if input.ownership.provider_edge == "ABSENT"
 
 # input_schema_version must equal internal/policy.SchemaVersion: policy.Load
 # rejects a bundle that declares any other value (spec 7.4 schema compatibility).
-input_schema_version := "4"
+input_schema_version := "5"
 
 input_keys := {
 	"schema_version", "action", "actor", "beneficiary", "request", "resource", "entitlement",
@@ -64,7 +64,7 @@ provider_max_seconds := limits.max_duration_seconds[input.resource.provider]
 # review (input.iam) must pass iam_review_allowed. For eks the kind is the
 # access policy association with an exact, bounded scope (eks_scope_allowed).
 permission_allowed if {
-	not input.resource.provider in {"aws", "eks"}
+	input.resource.provider == "mock"
 	input.entitlement.permission in limits.allowed_github_permissions
 }
 
@@ -77,10 +77,39 @@ permission_allowed if {
 permission_allowed if {
 	input.resource.provider == "eks"
 	input.entitlement.kind == limits.eks.entitlement_kind
-	not "iam" in object.keys(input.entitlement)
+	not "iam" in entitlement_keys
 	eks_scope_allowed
 	not eks_policy_denied
 }
+
+# GitHub memberships have a member role; repository permissions are bounded
+# by discovery and the org configuration before policy. No admin role exists.
+permission_allowed if {
+	input.resource.provider == "github"
+	input.entitlement.kind in {"repository_collaborator", "github_temp_team_member"}
+	input.entitlement.permission in {"read", "triage", "write", "maintain"}
+	input.entitlement.permission in limits.allowed_github_permissions
+	not "iam" in entitlement_keys
+	not "eks" in entitlement_keys
+	not "github" in entitlement_keys
+}
+
+permission_allowed if {
+	input.resource.provider == "github"
+	input.entitlement.kind == "github_team_member"
+	input.entitlement.permission == "member"
+	not "iam" in entitlement_keys
+	not "eks" in entitlement_keys
+	repos := input.entitlement.github.repos
+	is_array(repos)
+	count(repos) > 0
+	count(repos) <= 25
+	count(repos) == count({r | some r in repos})
+	every r in repos { regex.match(`^github/[1-9][0-9]*/repo/[1-9][0-9]*$`, r) }
+}
+
+# Cached entitlement keys are shared by provider checks.
+entitlement_keys := object.keys(input.entitlement)
 
 eks_namespaces := object.get(input.entitlement, ["eks", "namespaces"], [])
 
