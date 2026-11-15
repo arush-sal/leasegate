@@ -1,7 +1,7 @@
 // Package mock is the Phase 1 provider: in-memory, or backed by a JSON file
 // (atomic rename) so a killed worker process and the test share state (T-25).
 // It returns observations only, like a real adapter. Test hooks: AfterApply,
-// FailNext, ReadbackLag, Outcome, AttrDrift, Accept, Seed, Delay and call
+// AfterPreflight, FailNext, ReadbackLag, Outcome, AttrDrift, Accept, Seed, Delay and call
 // counters.
 package mock
 
@@ -36,7 +36,7 @@ type state struct {
 	Calls     map[string]int                  `json:"calls"`
 	Lag       int                             `json:"readback_lag"`
 	Invite    bool                            `json:"invite"`
-	Delay     map[string]int64                `json:"delay_ns"` // sleep after the mutation (crash window)
+	Delay     map[string]int64                `json:"delay_ns"` // sleep after the mutation or read (race window)
 }
 
 // Provider is the mock adapter. Safe for concurrent use within a process;
@@ -46,6 +46,9 @@ type Provider struct {
 	// AfterApply runs after Apply mutated the edge and saved, before it
 	// returns (a test helper process calls os.Exit here).
 	AfterApply func(providers.Operation)
+	// AfterPreflight runs after Preflight returned its evidence (an
+	// out-of-band write between preflight and Apply).
+	AfterPreflight func()
 
 	path string
 	mu   sync.Mutex
@@ -167,13 +170,17 @@ func (p *Provider) Discover(_ context.Context, scope providers.Scope) (out []pro
 	return
 }
 
-// Inspect implements providers.Provider.
+// Inspect implements providers.Provider. A Delay("Inspect") returns the
+// observation that late, so concurrent callers act on the same stale read.
 func (p *Provider) Inspect(_ context.Context, t providers.Target) (o providers.ObservedState, err error) {
+	var delay time.Duration
 	err = p.do("Inspect", func(s *state) error {
 		e := edgeOf(s, t.EdgeKey)
 		o = observe(t, e.Present, e.Attributes)
+		delay = time.Duration(s.Delay["Inspect"])
 		return nil
 	})
+	time.Sleep(delay)
 	return
 }
 
@@ -204,6 +211,9 @@ func (p *Provider) Preflight(_ context.Context, pl providers.Plan) (ev providers
 		ev.Digest = hash(map[string]string{"edge": t.EdgeKey, "present": fmt.Sprint(e.Present), "hash": ev.Observed.Hash})
 		return nil
 	})
+	if err == nil && p.AfterPreflight != nil {
+		p.AfterPreflight()
+	}
 	return
 }
 
@@ -358,8 +368,9 @@ func (p *Provider) AddResource(scopeKey string, r providers.Resource) {
 	p.set(func(s *state) { s.Resources[scopeKey] = append(s.Resources[scopeKey], r) })
 }
 
-// Delay makes method kind ("Apply" or "Revoke") sleep d after mutating (a
-// crash window for kill tests); persisted, so it reaches a worker process.
+// Delay makes method kind ("Apply", "Revoke" or "Inspect") sleep d after
+// mutating or reading (a crash or race window); persisted, so it reaches a
+// worker process.
 func (p *Provider) Delay(kind string, d time.Duration) {
 	p.set(func(s *state) { s.Delay[kind] = int64(d) })
 }
