@@ -3,6 +3,7 @@ package mock_test
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -140,5 +141,27 @@ func TestPlanCarriesApprovedHash(t *testing.T) {
 	ev, err := p.Preflight(context.Background(), pl)
 	if err != nil || ev.Digest == "" || ev.Observed.Present {
 		t.Fatalf("preflight %+v %v", ev, err)
+	}
+}
+
+// Calls is read-only on the shared state file: a test polling it while a
+// worker process writes must never save back a stale copy (lost update).
+func TestCallsDoesNotRewriteSharedState(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mock.json")
+	p := mock.New(path)
+	p.Delay("Revoke", time.Second)
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := p.Calls("Revoke"); n != 0 {
+		t.Fatalf("Calls = %d", n)
+	}
+	after, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(before, after) {
+		t.Fatal("Calls rewrote the state file")
 	}
 }

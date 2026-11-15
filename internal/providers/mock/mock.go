@@ -298,10 +298,17 @@ func (p *Provider) set(f func(s *state)) {
 	}
 }
 
-// Calls returns how many times method kind ("Apply", "Revoke", ...) ran.
-func (p *Provider) Calls(kind string) (n int) {
-	p.set(func(s *state) { n = s.Calls[kind] })
-	return
+// Calls returns how many times method kind ("Apply", "Revoke", ...) ran. It
+// only reads: saving here could overwrite a concurrent write by another
+// process sharing the state file.
+func (p *Provider) Calls(kind string) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	s, err := p.load()
+	if err != nil {
+		panic(fmt.Sprintf("mock: %v", err))
+	}
+	return s.Calls[kind]
 }
 
 // FailNext makes the next call of kind return err (wrap providers.ErrPermanent
