@@ -1,7 +1,7 @@
 # ADR-0004: Background jobs on River OSS + PostgreSQL
 
 - Status: Proposed (Phase 0 spike passed; owner approval pending)
-- Requirements: CORE-006, CORE-007, OPS-001, spec S8, T-25
+- Requirements: CORE-005, CORE-006, CORE-007, OPS-001, spec S8, T-24, T-25, T-26
 - Evidence: `docs/river-oss-vs-pro.md`, `tests/integration/river/`, `internal/jobs/`
 
 ## Decision
@@ -26,6 +26,17 @@ as the job runner. Do **not** depend on River Pro. Fill the gaps with LeaseGate 
    River's cleaner deletes discarded rows (retention default 7 days, verified `DiscardedJobRetentionPeriodDefault`).
 7. Config for production: `JobTimeout` below `RescueStuckJobsAfter`; both well above the longest
    provider call but short enough for the 5-minute target (see timings below).
+8. **Guarded, verified revoke** (`RevokeWorker.Work`): reads the grant's `edge_key` and
+   `resource_keys` server-side, then calls `guard.AuthorizeOwnedRevocation` (the narrow Go
+   path, no OPA, T-24) before any provider call. A deny (Terraform-protected, unknown or stale
+   evidence, not a proven broker-owned removable edge, missing keys, or no guard configured)
+   makes no provider call, records reason `REVOKE_GUARD_DENIED`, leaves state alone (still
+   detector-visible; never `BLOCKED` or `REVOKED`) and cancels the job; reconcile does not
+   re-enqueue it. After `Provider.Revoke` returns nil the worker calls
+   `Provider.VerifyRevoke(edgeKey) (absent bool, err)` (spec 9.1 readback): only `absent=true`
+   sets `REVOKED` (CORE-005). Still present returns retryable `ErrStillPresent`; a readback
+   error is retried too; after `MaxAttempts` the job is `discarded` and the grant stays
+   detector-visible (T-26). Ownership store errors also deny (fail closed).
 
 ## Evidence (Postgres 18.7, commands in Reproduce below)
 
@@ -36,6 +47,8 @@ as the job runner. Do **not** depend on River Pro. Fill the gaps with LeaseGate 
 - 3 duplicate events produce 1 job; completed duplicates also skipped.
 - Full restart: overdue grant flagged `REVOKE_OVERDUE` by SQL, revoke job priority 1 runs before an older priority-4 job.
 - Exhausted retries: `discarded`, hook fired once, `DeadLettered()` = 1.
+- Revoke returns nil but readback shows the edge: 3 attempts, `discarded`, grant never `REVOKED`, detector flags it (T-26).
+- Guard deny (TF-protected key, observed non-owned edge, missing edge keys, nil guard): provider `Revoke` never called, job `cancelled`, reason `REVOKE_GUARD_DENIED`, not re-enqueued.
 
 ## Consequences / risks
 

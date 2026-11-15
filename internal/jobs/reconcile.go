@@ -81,7 +81,7 @@ func RunOverdueDetector(ctx context.Context, db *pgxpool.Pool, grace, every time
 // EnqueueExpired moves ACTIVE-and-expired grants to EXPIRED and enqueues one
 // priority-1 revoke job per unrevoked expired/overdue grant, in one tx. Unique
 // args make it safe to run repeatedly and from several nodes. Grants whose revoke
-// failed permanently or was discarded are not re-enqueued every tick: they stay
+// failed permanently, was guard-denied or was discarded are not re-enqueued every tick: they stay
 // REVOKE_OVERDUE (detector/alert) until an operator acts. Returns new jobs only.
 func EnqueueExpired(ctx context.Context, db *pgxpool.Pool, c *river.Client[pgx.Tx]) (int, error) {
 	tx, err := db.Begin(ctx)
@@ -91,7 +91,7 @@ func EnqueueExpired(ctx context.Context, db *pgxpool.Pool, c *river.Client[pgx.T
 	defer tx.Rollback(ctx) //nolint:errcheck
 	rows, err := tx.Query(ctx, `SELECT id FROM spike_grants
 		WHERE state IN ('ACTIVE','EXPIRED','REVOKE_OVERDUE') AND expires_at <= now()
-		  AND reason IS DISTINCT FROM 'REVOKE_PERMANENT_FAILURE'
+		  AND (reason IS NULL OR reason NOT IN ('REVOKE_PERMANENT_FAILURE','REVOKE_GUARD_DENIED'))
 		  AND NOT EXISTS (SELECT 1 FROM river_job j WHERE j.kind='revoke_grant'
 		      AND j.state='discarded' AND j.args->>'grant_id'=spike_grants.id)
 		ORDER BY expires_at FOR UPDATE SKIP LOCKED`)
