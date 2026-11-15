@@ -16,11 +16,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/arush-sal/leasegate/internal/api"
 	"github.com/arush-sal/leasegate/internal/auth"
 	"github.com/arush-sal/leasegate/internal/auth/oidc"
 	authpolicy "github.com/arush-sal/leasegate/internal/auth/policy"
 	"github.com/arush-sal/leasegate/internal/auth/session"
 	"github.com/arush-sal/leasegate/internal/config"
+	"github.com/arush-sal/leasegate/internal/httpserver"
 	"github.com/arush-sal/leasegate/internal/storage/postgres"
 	"github.com/arush-sal/leasegate/internal/storage/postgres/pgtest"
 )
@@ -47,19 +49,20 @@ func TestDexSessionSmoke(t *testing.T) {
 		base := "http://127.0.0.1:" + port
 		pub, _ := url.Parse(base)
 		oc, err := oidc.New(context.Background(), oidc.Config{Issuer: issuer, ClientID: "leasegate",
-			ClientSecret: "dev-only-not-a-secret", RedirectURL: base + "/auth/callback"})
+			ClientSecret: "dev-only-not-a-secret", RedirectURL: base + "/auth/callback",
+			// groups is requested so Dex really emits bob's claim; LeaseGate must still ignore it.
+			Scopes: []string{"email", "profile", "federated:id", "groups"}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		pol := authpolicy.New(authpolicy.Config{AllowedDomains: []string{"example.com"}, AllowedConnectors: connectors,
 			AllowedGroups: []string{"eng@example.com"}}, gv)
 		m := session.NewManager(store, oc, pol, session.Config{IdleTTL: 30 * time.Minute, AbsoluteTTL: time.Hour, InsecureDevCookies: true}, pub, nil)
-		mux := http.NewServeMux()
-		m.Routes(mux)
-		mux.Handle("GET /api/v1/me", m.RequireSession(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			p, _ := session.FromContext(r.Context())
-			_ = json.NewEncoder(w).Encode(map[string]any{"email": p.Email, "roles": p.Roles, "groups": p.Groups})
-		})))
+		authMux := http.NewServeMux()
+		m.Routes(authMux)
+		// The real public handler: GET /api/v1/me is internal/api behind the session.
+		mux := httpserver.New(httpserver.Config{Version: "smoke", UIMode: "headless", Auth: authMux,
+			API: api.New(api.Deps{Store: store, Sessions: m, UIMode: "headless"})})
 		ln, err := net.Listen("tcp", "127.0.0.1:"+port)
 		if err != nil {
 			t.Fatal(err)
