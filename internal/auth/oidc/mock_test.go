@@ -48,8 +48,8 @@ func newMockIssuer(t *testing.T) *mockIssuer {
 	}
 	m := &mockIssuer{t: t, key: key, codes: map[string]codeRec{}}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(map[string]any{
+	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
 			"issuer":                                m.srv.URL,
 			"authorization_endpoint":                m.srv.URL + "/auth",
 			"token_endpoint":                        m.srv.URL + "/token",
@@ -60,8 +60,8 @@ func newMockIssuer(t *testing.T) *mockIssuer {
 			"code_challenge_methods_supported":      []string{"S256"},
 		})
 	})
-	mux.HandleFunc("/keys", func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(map[string]any{"keys": []map[string]any{{
+	mux.HandleFunc("/keys", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"keys": []map[string]any{{
 			"kty": "RSA", "alg": "RS256", "use": "sig", "kid": mockKID,
 			"n": b64(key.N.Bytes()), "e": b64(big.NewInt(int64(key.E)).Bytes()),
 		}}})
@@ -93,13 +93,16 @@ func (m *mockIssuer) Approve(authURL string) string {
 }
 
 func (m *mockIssuer) token(w http.ResponseWriter, r *http.Request) {
-	r.ParseForm()
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, `{"error":"invalid_request"}`, 400)
+		return
+	}
 	m.mu.Lock()
 	m.LastForm = r.PostForm
 	rec, ok := m.codes[r.PostForm.Get("code")]
 	m.mu.Unlock()
 	user, pass, basic := r.BasicAuth()
-	if !ok || (r.PostForm.Get("client_secret") == "" && !(basic && user != "" && pass != "")) {
+	if !ok || (r.PostForm.Get("client_secret") == "" && (!basic || user == "" || pass == "")) {
 		http.Error(w, `{"error":"invalid_grant"}`, 400)
 		return
 	}
@@ -140,7 +143,7 @@ func (m *mockIssuer) token(w http.ResponseWriter, r *http.Request) {
 		k = m.SignKey
 	}
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]any{
+	_ = json.NewEncoder(w).Encode(map[string]any{
 		"access_token": "at", "token_type": "Bearer", "expires_in": 300,
 		"id_token": signRS256(m.t, k, claims),
 	})

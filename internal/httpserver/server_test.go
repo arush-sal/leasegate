@@ -40,9 +40,9 @@ func TestParityAPIAndHealth(t *testing.T) {
 	}
 	// Same through the real webui package, whichever tag is active.
 	ui, _ := webui.FS()
-	real := New(Config{Version: "v", Commit: "c", UIMode: "X", UI: ui})
+	uiH := New(Config{Version: "v", Commit: "c", UIMode: "X", UI: ui})
 	for _, p := range []string{"/api/v1/version", "/health/live", "/health/ready", "/api/v1/nope"} {
-		if body(get(real, "GET", p)) != body(get(h, "GET", p)) {
+		if body(get(uiH, "GET", p)) != body(get(h, "GET", p)) {
 			t.Errorf("%s differs between UI and no-UI handlers", p)
 		}
 	}

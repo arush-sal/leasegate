@@ -35,6 +35,7 @@ type GroupVerifier interface {
 	IsMember(ctx context.Context, group, email string) (bool, error)
 }
 
+// Config holds the allow-lists and cache settings for Policy.
 type Config struct {
 	AllowedDomains []string // required: email domain (and hd, if present) must match
 	RequireHD      bool     // deny when the issuer did not forward a Google hd claim
@@ -49,6 +50,7 @@ type Config struct {
 	Now            func() time.Time
 }
 
+// Decision is the outcome of evaluating an identity against the policy.
 type Decision struct {
 	Allowed  bool
 	Admin    bool
@@ -56,6 +58,7 @@ type Decision struct {
 	Reason   string // for audit logs; not for end users
 }
 
+// Policy decides whether an authenticated identity may log in and with which roles.
 type Policy struct {
 	cfg Config
 	gv  GroupVerifier
@@ -68,6 +71,7 @@ type entry struct {
 	at     time.Time
 }
 
+// New returns a Policy, defaulting CacheTTL to one minute and Now to time.Now.
 func New(cfg Config, gv GroupVerifier) *Policy {
 	if cfg.CacheTTL <= 0 {
 		cfg.CacheTTL = time.Minute
@@ -78,6 +82,7 @@ func New(cfg Config, gv GroupVerifier) *Policy {
 	return &Policy{cfg: cfg, gv: gv, c: map[string]entry{}}
 }
 
+// Evaluate applies the domain, hosted-domain and user/group rules to id.
 func (p *Policy) Evaluate(ctx context.Context, id *oidc.Identity) Decision {
 	email := strings.ToLower(strings.TrimSpace(id.Email))
 	at := strings.LastIndexByte(email, '@')

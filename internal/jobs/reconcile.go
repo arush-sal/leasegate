@@ -15,7 +15,10 @@ import (
 // every later tick).
 type ReconcileArgs struct{}
 
+// Kind returns the River job kind.
 func (ReconcileArgs) Kind() string { return "reconcile_expired" }
+
+// InsertOpts sets priority 1, three attempts and uniqueness while a tick is pending.
 func (ReconcileArgs) InsertOpts() river.InsertOpts {
 	return river.InsertOpts{Priority: 1, MaxAttempts: 3, UniqueOpts: river.UniqueOpts{
 		ByArgs: true,
@@ -24,12 +27,14 @@ func (ReconcileArgs) InsertOpts() river.InsertOpts {
 	}}
 }
 
+// ReconcileWorker runs Reconcile on each periodic tick.
 type ReconcileWorker struct {
 	river.WorkerDefaults[ReconcileArgs]
 	DB    *pgxpool.Pool
 	Grace time.Duration
 }
 
+// Work reconciles expired grants.
 func (w *ReconcileWorker) Work(ctx context.Context, _ *river.Job[ReconcileArgs]) error {
 	_, _, err := Reconcile(ctx, w.DB, river.ClientFromContext[pgx.Tx](ctx), w.Grace)
 	return err

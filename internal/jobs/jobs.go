@@ -59,7 +59,7 @@ type Provider interface {
 	Revoke(ctx context.Context, grantID string) error
 }
 
-// RevokeArgs: unique by (grant_id, op) so duplicate events dedupe. Priority 1
+// RevokeArgs is the revoke_grant job payload: unique by (grant_id, op) so duplicate events dedupe. Priority 1
 // is River's highest. Default unique states include completed, so a duplicate
 // event after success is still skipped (until River's cleaner removes the row).
 type RevokeArgs struct {
@@ -67,24 +67,28 @@ type RevokeArgs struct {
 	Op      string `json:"op" river:"unique"`
 }
 
+// Kind returns the River job kind.
 func (RevokeArgs) Kind() string { return "revoke_grant" }
+
+// InsertOpts sets priority 1, five attempts and uniqueness by args.
 func (RevokeArgs) InsertOpts() river.InsertOpts {
 	return river.InsertOpts{Priority: 1, MaxAttempts: 5, UniqueOpts: river.UniqueOpts{ByArgs: true}}
 }
 
-// ExpBackoff returns base*2^(attempt-1) capped at max, with +-20% jitter.
-func ExpBackoff(base, max time.Duration) func(attempt int) time.Duration {
+// ExpBackoff returns base*2^(attempt-1) capped at maxD (the maximum), with +-20% jitter.
+func ExpBackoff(base, maxD time.Duration) func(attempt int) time.Duration {
 	return func(attempt int) time.Duration {
-		d := max
+		d := maxD
 		if attempt >= 1 && attempt < 40 {
-			if x := base << (attempt - 1); x > 0 && x < max {
+			if x := base << (attempt - 1); x > 0 && x < maxD {
 				d = x
 			}
 		}
-		return time.Duration(float64(d) * (0.8 + 0.4*rand.Float64()))
+		return time.Duration(float64(d) * (0.8 + 0.4*rand.Float64())) //nolint:gosec // G404: non-security backoff jitter
 	}
 }
 
+// RevokeWorker revokes a grant at the provider and records the resulting state.
 type RevokeWorker struct {
 	river.WorkerDefaults[RevokeArgs]
 	DB       *pgxpool.Pool
@@ -92,10 +96,12 @@ type RevokeWorker struct {
 	Backoff  func(attempt int) time.Duration
 }
 
+// NextRetry schedules the next attempt using the configured backoff.
 func (w *RevokeWorker) NextRetry(j *river.Job[RevokeArgs]) time.Time {
 	return time.Now().Add(w.Backoff(j.Attempt))
 }
 
+// Work revokes the grant; permanent failures mark it blocked and cancel the job.
 func (w *RevokeWorker) Work(ctx context.Context, j *river.Job[RevokeArgs]) error {
 	if err := w.Provider.Revoke(ctx, j.Args.GrantID); err != nil {
 		if errors.Is(err, ErrPermanent) {
@@ -117,13 +123,16 @@ type DeadLetterHook struct {
 	OnDeadLetter func(*rivertype.JobRow, error)
 }
 
+// HandleError calls OnDeadLetter when the failed attempt was the last one.
 func (h DeadLetterHook) HandleError(_ context.Context, j *rivertype.JobRow, err error) *river.ErrorHandlerResult {
 	if j.Attempt >= j.MaxAttempts && h.OnDeadLetter != nil {
 		h.OnDeadLetter(j, err)
 	}
 	return nil
 }
-func (h DeadLetterHook) HandlePanic(ctx context.Context, j *rivertype.JobRow, v any, _ string) *river.ErrorHandlerResult {
+
+// HandlePanic treats a panic as an ordinary error for dead-letter purposes.
+func (h DeadLetterHook) HandlePanic(ctx context.Context, j *rivertype.JobRow, _ any, _ string) *river.ErrorHandlerResult {
 	return h.HandleError(ctx, j, errors.New("panic"))
 }
 
@@ -134,6 +143,7 @@ func DeadLettered(ctx context.Context, db *pgxpool.Pool) (n int, err error) {
 	return
 }
 
+// Options configures NewClient.
 type Options struct {
 	Provider       Provider
 	Backoff        func(attempt int) time.Duration // default ExpBackoff(5s, 10m)
@@ -146,6 +156,7 @@ type Options struct {
 	MaxWorkers     int  // default 10
 }
 
+// NewClient builds a River client with the revoke and reconcile workers registered.
 func NewClient(db *pgxpool.Pool, o Options) (*river.Client[pgx.Tx], error) {
 	if o.Backoff == nil {
 		o.Backoff = ExpBackoff(5*time.Second, 10*time.Minute)

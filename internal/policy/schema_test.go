@@ -19,7 +19,7 @@ import (
 // use keywords whose meaning is identical in draft 2020-12.
 func matchSchema(t *testing.T, schemaFile string, doc any) (bool, any) {
 	t.Helper()
-	b, err := os.ReadFile("../../schemas/" + schemaFile)
+	b, err := os.ReadFile("../../schemas/" + schemaFile) //nolint:gosec // G304: test fixture path from constant callers
 	if err != nil {
 		t.Fatal(err)
 	}

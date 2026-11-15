@@ -22,6 +22,7 @@ import (
 	"golang.org/x/oauth2"
 )
 
+// Config configures the OIDC client for a single issuer.
 type Config struct {
 	Issuer       string // must match the provider's discovery "issuer" exactly
 	ClientID     string
@@ -30,6 +31,7 @@ type Config struct {
 	Scopes       []string // "openid" is always included; default adds email, profile, federated:id
 }
 
+// Client starts authorization-code flows and verifies ID tokens for one issuer.
 type Client struct {
 	oauth    oauth2.Config
 	verifier *gooidc.IDTokenVerifier
@@ -53,6 +55,7 @@ type Identity struct {
 	UpstreamSubject string // federated_claims.user_id
 }
 
+// New performs OIDC discovery against cfg.Issuer and returns a ready Client.
 func New(ctx context.Context, cfg Config) (*Client, error) {
 	p, err := gooidc.NewProvider(ctx, cfg.Issuer)
 	if err != nil {
@@ -72,6 +75,8 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 	}, nil
 }
 
+// AuthStart generates fresh state, nonce and PKCE verifier and returns the
+// authorization request to redirect the user to.
 func (c *Client) AuthStart() (AuthRequest, error) {
 	state, nonce := oauth2.GenerateVerifier(), oauth2.GenerateVerifier()
 	if state == "" || nonce == "" {

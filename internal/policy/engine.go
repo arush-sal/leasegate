@@ -221,7 +221,7 @@ func Digest(fsys fs.FS) (string, error) {
 		}
 		h := sha256.New()
 		_, err = io.Copy(h, f)
-		f.Close()
+		_ = f.Close() // read-only; io.Copy error above is what matters
 		if err != nil {
 			return "", fmt.Errorf("policy: digest %s: %w", p, err)
 		}

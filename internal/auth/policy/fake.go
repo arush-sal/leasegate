@@ -14,6 +14,7 @@ type FakeGroupVerifier struct {
 	Calls   map[string]int
 }
 
+// IsMember records the call and returns the configured membership or error.
 func (f *FakeGroupVerifier) IsMember(_ context.Context, group, email string) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
