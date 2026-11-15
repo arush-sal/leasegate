@@ -1,0 +1,675 @@
+# LeaseGate API (OpenAPI 3.1, ADR-0009). W1 owns this file and the contract
+# tests in internal/api: every mux route is here and vice versa, every
+# operation without `security: []` answers 401 without a session, and every
+# write documents its body, CSRF/idempotency headers and 202 shape.
+openapi: 3.1.0
+info:
+  title: LeaseGate API
+  version: 0.1.0
+  description: |
+    Same-origin session API. Writes are asynchronous: a 202 Accepted only
+    means the change was recorded and any provider work was enqueued; follow
+    `status_url` for the current state. A grant is access only once its state
+    is ACTIVE (verified).
+  license:
+    name: BUSL-1.1
+    identifier: BUSL-1.1
+servers:
+  - url: /
+security:
+  - session: []
+tags:
+  - {name: probes, description: Unauthenticated liveness and readiness.}
+  - {name: session, description: "The caller's session, build identity and write status."}
+  - {name: requests, description: Access requests and their approval.}
+  - {name: grants, description: Grants and early surrender.}
+  - {name: admin, description: Admin-only emergency grants and early revocation.}
+  - {name: audit, description: Role-scoped audit log.}
+components:
+  securitySchemes:
+    session:
+      type: apiKey
+      in: cookie
+      name: __Host-leasegate_session
+  parameters:
+    id:
+      name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Per actor and operation. A replay returns the identical 202; another body with the same key is 409 IDEMPOTENCY_CONFLICT.
+      schema: {type: string, minLength: 1, maxLength: 200, pattern: '^[!-~]+$'}
+    CSRFToken:
+      name: X-CSRF-Token
+      in: header
+      required: true
+      description: The session's token from GET /api/v1/me. Cross-origin writes are also refused.
+      schema: {type: string}
+    CorrelationID:
+      name: X-Correlation-ID
+      in: header
+      required: false
+      description: Echoed when it matches the pattern, otherwise replaced by a server value.
+      schema: {type: string, pattern: '^[A-Za-z0-9._:-]{1,64}$'}
+    limit:
+      name: limit
+      in: query
+      schema: {type: integer, minimum: 1, maximum: 200, default: 50}
+    before:
+      name: before
+      in: query
+      description: Cursor; the next_cursor of the previous page.
+      schema: {type: string, format: uuid}
+  headers:
+    CorrelationID:
+      description: Correlation ID recorded in audit events for this call.
+      schema: {type: string}
+  responses:
+    Accepted:
+      description: Recorded; follow status_url for the current state.
+      headers:
+        X-Correlation-ID: {$ref: '#/components/headers/CorrelationID'}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Accepted'}
+    BadRequest:
+      description: INVALID_REQUEST (unknown, miscased or duplicate fields, wrong types, missing reason or header)
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    Unauthorized:
+      description: NOT_AUTHORIZED (no valid session)
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    Forbidden:
+      description: NOT_AUTHORIZED, POLICY_DENIED, PROTECTED_TERRAFORM or OWNERSHIP_UNKNOWN; denials are audited
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    NotFound:
+      description: NOT_FOUND (absent or not visible to the caller)
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    Conflict:
+      description: CONCURRENT_STATE_CHANGED, IDEMPOTENCY_CONFLICT, ALREADY_HAS_ACCESS or REVOKE_UNSAFE
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    TooLarge:
+      description: Body over 64 KiB
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    RateLimited:
+      description: RATE_LIMITED (per-actor write budget)
+      headers:
+        Retry-After:
+          schema: {type: integer}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    Unavailable:
+      description: POLICY_EVALUATION_ERROR (policy failed closed)
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    Error:
+      description: Error (spec 10 taxonomy)
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+  schemas:
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          enum: [NOT_AUTHORIZED, POLICY_DENIED, PROTECTED_TERRAFORM, OWNERSHIP_UNKNOWN, ALREADY_HAS_ACCESS,
+                 BROADER_SCOPE_REQUIRES_ACK, APPROVAL_PENDING, EXTERNAL_PREREQUISITE, INVITATION_PENDING,
+                 PROVIDER_UNAVAILABLE, CONCURRENT_STATE_CHANGED, REVOKE_UNSAFE, REVOKE_OVERDUE,
+                 POLICY_EVALUATION_ERROR, OUT_OF_SCOPE, INVALID_REQUEST, NOT_FOUND, RATE_LIMITED,
+                 IDEMPOTENCY_CONFLICT, INTERNAL_ERROR]
+        message: {type: string}
+        correlation_id: {type: string}
+    Accepted:
+      type: object
+      required: [operation_id, status_url, status]
+      properties:
+        operation_id: {type: string, format: uuid}
+        status_url: {type: string, examples: [/api/v1/operations/0193f000-0000-7000-8000-000000000001]}
+        status:
+          type: string
+          description: Request status or grant state right after the write; never implies verified access.
+        request_id: {type: string, format: uuid}
+        grant_id: {type: string, format: uuid}
+    Operation:
+      type: object
+      required: [operation_id, operation_type, created_at, state]
+      properties:
+        operation_id: {type: string, format: uuid}
+        operation_type:
+          type: string
+          enum: [request.create, emergency.create, request.approve, request.reject, request.cancel, grant.surrender,
+                 grant.admin_revoke]
+        created_at: {type: string, format: date-time}
+        response_status: {type: integer}
+        request_id: {type: string, format: uuid}
+        grant_id: {type: string, format: uuid}
+        state: {type: string, description: 'Current grant state when a grant exists, else the request status.'}
+    Me:
+      type: object
+      required: [identity_id, issuer, subject, email, roles, groups, groups_verified_at, csrf_token]
+      properties:
+        identity_id: {type: string, format: uuid}
+        issuer: {type: string}
+        subject: {type: string}
+        email: {type: string}
+        roles:
+          type: array
+          items: {type: string, enum: [requester, approver, admin, auditor, self_approver]}
+        groups: {type: array, items: {type: string}}
+        groups_verified_at: {type: string, format: date-time}
+        csrf_token: {type: string}
+    Version:
+      type: object
+      required: [version, commit, ui]
+      properties:
+        version: {type: string}
+        commit: {type: string}
+        ui: {type: string}
+        policy: {type: string, description: Embedded policy bundle digest.}
+    Entitlement:
+      type: object
+      additionalProperties: false
+      required: [kind, permission]
+      properties:
+        kind: {type: string, minLength: 1, maxLength: 128}
+        permission: {type: string, minLength: 1, maxLength: 128}
+    CreateRequest:
+      type: object
+      additionalProperties: false
+      description: Resource keys, ownership, actor and status are derived by the server; sending them is 400.
+      required: [provider, edge_key, entitlement, reason]
+      properties:
+        provider: {type: string, enum: [aws, eks, github, mock]}
+        edge_key: {type: string, minLength: 1, maxLength: 512}
+        entitlement: {$ref: '#/components/schemas/Entitlement'}
+        duration_seconds:
+          type: integer
+          minimum: 1
+          description: Requests default to 21600 (6 h); emergency grants default to and are capped at 3600.
+        reason: {type: string, maxLength: 2000}
+        beneficiary_id:
+          type: string
+          format: uuid
+          description: Another identity; admin only (ID-004).
+    Decision:
+      type: object
+      additionalProperties: false
+      required: [version]
+      properties:
+        version: {type: integer, description: The request version being decided (409 when stale).}
+        approved_duration_seconds:
+          type: integer
+          minimum: 1
+          description: Approve only; may shorten, never lengthen, the requested duration.
+        reason: {type: string, description: Required (non-blank) to reject; shown to the requester.}
+    Cancel:
+      type: object
+      additionalProperties: false
+      required: [version]
+      properties:
+        version: {type: integer}
+        reason: {type: string}
+    Surrender:
+      type: object
+      additionalProperties: false
+      required: [version]
+      properties:
+        version: {type: integer}
+    AdminRevoke:
+      type: object
+      additionalProperties: false
+      required: [version, reason]
+      properties:
+        version: {type: integer}
+        reason: {type: string, minLength: 1}
+    Approval:
+      type: object
+      required: [decision, approver_id, policy_revision, decided_at]
+      properties:
+        decision: {type: string, enum: [APPROVE, REJECT]}
+        approver_id: {type: string, format: uuid}
+        approved_duration_seconds: {type: integer}
+        rejection_reason: {type: string}
+        policy_revision: {type: string}
+        decided_at: {type: string, format: date-time}
+    Request:
+      type: object
+      required: [id, version, requester_id, beneficiary_id, source_channel, provider, edge_key, entitlement,
+                 duration_seconds, reason, emergency, status, required_approvers, created_at, updated_at]
+      properties:
+        id: {type: string, format: uuid}
+        version: {type: integer}
+        requester_id: {type: string, format: uuid}
+        beneficiary_id: {type: string, format: uuid}
+        source_channel: {type: string, enum: [web, api, slack, jira]}
+        provider: {type: string}
+        edge_key: {type: string}
+        entitlement: {$ref: '#/components/schemas/Entitlement'}
+        duration_seconds: {type: integer}
+        reason: {type: string}
+        emergency: {type: boolean}
+        status:
+          type: string
+          enum: [DRAFT, PENDING_APPROVAL, APPROVED, REJECTED, TIMED_OUT, CANCELLED, BLOCKED]
+        status_reason: {type: string}
+        required_approvers: {type: array, items: {type: string}}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+        approval: {$ref: '#/components/schemas/Approval'}
+        grant_id: {type: string, format: uuid}
+    Grant:
+      type: object
+      description: |
+        ACTIVE means the provider edge was verified present. EXPIRED means the deadline passed and the edge may
+        still be assigned. REVOKED means the broker's edge was verified removed (existing sessions may persist).
+        RELEASED means this grant's share of an edge other grants still hold was released (naming PROPOSED).
+      required: [id, request_id, version, state, provider, edge_key, entitlement, approved_duration_seconds, emergency,
+                 created_at, updated_at]
+      properties:
+        id: {type: string, format: uuid}
+        request_id: {type: string, format: uuid}
+        version: {type: integer}
+        state:
+          type: string
+          enum: [PLANNED, PREFLIGHT, PROVISIONING, INVITED, VERIFYING, ACTIVE, BLOCKED, CANCELLED, EXPIRED, REVOKING,
+                 VERIFY_REVOKE, REVOKED, REVOKE_OVERDUE, RELEASED]
+        reason_code: {type: string}
+        provider: {type: string}
+        edge_key: {type: string}
+        entitlement: {$ref: '#/components/schemas/Entitlement'}
+        approved_duration_seconds: {type: integer}
+        emergency: {type: boolean}
+        activated_at: {type: string, format: date-time}
+        expires_at: {type: string, format: date-time}
+        early_revoked_at: {type: string, format: date-time}
+        early_revoked_by: {type: string, format: uuid}
+        early_revoke_reason: {type: string}
+        revoke_verified_at: {type: string, format: date-time}
+        overdue_at: {type: string, format: date-time}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+    AuditEvent:
+      type: object
+      required: [id, entity_type, entity_id, seq, actor_kind, origin, action, reason, payload, correlation_id,
+                 prev_hash, hash, occurred_at]
+      properties:
+        id: {type: string, format: uuid}
+        entity_type: {type: string}
+        entity_id: {type: string, format: uuid}
+        seq: {type: integer}
+        actor_id: {type: string, format: uuid}
+        actor_kind: {type: string, enum: [user, admin, worker, system]}
+        origin: {type: string, enum: [web, api, worker, reconciler, detector]}
+        action: {type: string}
+        reason: {type: string}
+        payload: {type: object}
+        decision_id: {type: string, format: uuid}
+        correlation_id: {type: string}
+        prev_hash: {type: string}
+        hash: {type: string}
+        occurred_at: {type: string, format: date-time}
+    RequestPage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/Request'}}
+        next_cursor: {type: [string, 'null'], format: uuid}
+    GrantPage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/Grant'}}
+        next_cursor: {type: [string, 'null'], format: uuid}
+    AuditPage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/AuditEvent'}}
+        next_cursor: {type: [string, 'null'], format: uuid}
+paths:
+  /health/live:
+    get:
+      operationId: healthLive
+      tags: [probes]
+      summary: Liveness probe
+      security: []
+      responses:
+        "200": {description: Process is serving}
+  /health/ready:
+    get:
+      operationId: healthReady
+      tags: [probes]
+      summary: Readiness probe (database, policy)
+      security: []
+      responses:
+        "200": {description: Ready}
+        "503": {description: Not ready}
+  /api/v1/me:
+    get:
+      operationId: getMe
+      tags: [session]
+      summary: The session principal and its CSRF token
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Me'}
+        "401": {$ref: '#/components/responses/Unauthorized'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/version:
+    get:
+      operationId: getVersion
+      tags: [session]
+      summary: Build identity and policy digest
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Version'}
+        "401": {$ref: '#/components/responses/Unauthorized'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/requests:
+    get:
+      operationId: listRequests
+      tags: [requests]
+      summary: Requests visible to the caller (own; approvers, admins and auditors see all)
+      parameters:
+        - {$ref: '#/components/parameters/limit'}
+        - {$ref: '#/components/parameters/before'}
+        - name: status
+          in: query
+          schema: {type: string, enum: [DRAFT, PENDING_APPROVAL, APPROVED, REJECTED, TIMED_OUT, CANCELLED, BLOCKED]}
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RequestPage'}
+        "400": {$ref: '#/components/responses/BadRequest'}
+        "401": {$ref: '#/components/responses/Unauthorized'}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      operationId: createRequest
+      tags: [requests]
+      summary: Request time-bound access (requester; admin for another beneficiary)
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/CSRFToken'}
+        - {$ref: '#/components/parameters/CorrelationID'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CreateRequest'}
+      responses:
+        "202": {$ref: '#/components/responses/Accepted'}
+        "400": {$ref: '#/components/responses/BadRequest'}
+        "401": {$ref: '#/components/responses/Unauthorized'}
+        "403": {$ref: '#/components/responses/Forbidden'}
+        "409": {$ref: '#/components/responses/Conflict'}
+        "413": {$ref: '#/components/responses/TooLarge'}
+        "429": {$ref: '#/components/responses/RateLimited'}
+        "503": {$ref: '#/components/responses/Unavailable'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/requests/{id}:
+    get:
+      operationId: getRequest
+      tags: [requests]
+      summary: One request with its approval and grant
+      parameters: [{$ref: '#/components/parameters/id'}]
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Request'}
+        "400": {$ref: '#/components/responses/BadRequest'}
+        "401": {$ref: '#/components/responses/Unauthorized'}
+        "404": {$ref: '#/components/responses/NotFound'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/requests/{id}/cancel:
+    post:
+      operationId: cancelRequest
+      tags: [requests]
+      summary: Cancel a pending or approved request (requester or admin)
+      parameters:
+        - {$ref: '#/components/parameters/id'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/CSRFToken'}
+        - {$ref: '#/components/parameters/CorrelationID'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Cancel'}
+      responses:
+        "202": {$ref: '#/components/responses/Accepted'}
+        "400": {$ref: '#/components/responses/BadRequest'}
+        "401": {$ref: '#/components/responses/Unauthorized'}
+        "403": {$ref: '#/components/responses/Forbidden'}
+        "404": {$ref: '#/components/responses/NotFound'}
+        "409": {$ref: '#/components/responses/Conflict'}
+        "413": {$ref: '#/components/responses/TooLarge'}
+        "429": {$ref: '#/components/responses/RateLimited'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/requests/{id}/approve:
+    post:
+      operationId: approveRequest
+      tags: [requests]
+      summary: Approve at the given version (approver in the required group; self approval only with self_approver)
+      parameters:
+        - {$ref: '#/components/parameters/id'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/CSRFToken'}
+        - {$ref: '#/components/parameters/CorrelationID'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Decision'}
+      responses:
+        "202": {$ref: '#/components/responses/Accepted'}
+        "400": {$ref: '#/components/responses/BadRequest'}
+        "401": {$ref: '#/components/responses/Unauthorized'}
+        "403": {$ref: '#/components/responses/Forbidden'}
+        "404": {$ref: '#/components/responses/NotFound'}
+        "409": {$ref: '#/components/responses/Conflict'}
+        "413": {$ref: '#/components/responses/TooLarge'}
+        "429": {$ref: '#/components/responses/RateLimited'}
+        "503": {$ref: '#/components/responses/Unavailable'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/requests/{id}/reject:
+    post:
+      operationId: rejectRequest
+      tags: [requests]
+      summary: Reject with a mandatory reason the requester can see
+      parameters:
+        - {$ref: '#/components/parameters/id'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/CSRFToken'}
+        - {$ref: '#/components/parameters/CorrelationID'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Decision'}
+      responses:
+        "202": {$ref: '#/components/responses/Accepted'}
+        "400": {$ref: '#/components/responses/BadRequest'}
+        "401": {$ref: '#/components/responses/Unauthorized'}
+        "403": {$ref: '#/components/responses/Forbidden'}
+        "404": {$ref: '#/components/responses/NotFound'}
+        "409": {$ref: '#/components/responses/Conflict'}
+        "413": {$ref: '#/components/responses/TooLarge'}
+        "429": {$ref: '#/components/responses/RateLimited'}
+        "503": {$ref: '#/components/responses/Unavailable'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/grants:
+    get:
+      operationId: listGrants
+      tags: [grants]
+      summary: Grants visible to the caller
+      parameters:
+        - {$ref: '#/components/parameters/limit'}
+        - {$ref: '#/components/parameters/before'}
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/GrantPage'}
+        "400": {$ref: '#/components/responses/BadRequest'}
+        "401": {$ref: '#/components/responses/Unauthorized'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/grants/{id}:
+    get:
+      operationId: getGrant
+      tags: [grants]
+      summary: One grant
+      parameters: [{$ref: '#/components/parameters/id'}]
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Grant'}
+        "400": {$ref: '#/components/responses/BadRequest'}
+        "401": {$ref: '#/components/responses/Unauthorized'}
+        "404": {$ref: '#/components/responses/NotFound'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/grants/{id}/surrender:
+    post:
+      operationId: surrenderGrant
+      tags: [grants]
+      summary: Give up an active or expired grant early (requester or beneficiary)
+      parameters:
+        - {$ref: '#/components/parameters/id'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/CSRFToken'}
+        - {$ref: '#/components/parameters/CorrelationID'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Surrender'}
+      responses:
+        "202": {$ref: '#/components/responses/Accepted'}
+        "400": {$ref: '#/components/responses/BadRequest'}
+        "401": {$ref: '#/components/responses/Unauthorized'}
+        "403": {$ref: '#/components/responses/Forbidden'}
+        "404": {$ref: '#/components/responses/NotFound'}
+        "409": {$ref: '#/components/responses/Conflict'}
+        "413": {$ref: '#/components/responses/TooLarge'}
+        "429": {$ref: '#/components/responses/RateLimited'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/admin/grants/{id}/revoke:
+    post:
+      operationId: adminRevokeGrant
+      tags: [admin]
+      summary: Admin early revoke with a reason (broker-owned edge only)
+      parameters:
+        - {$ref: '#/components/parameters/id'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/CSRFToken'}
+        - {$ref: '#/components/parameters/CorrelationID'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AdminRevoke'}
+      responses:
+        "202": {$ref: '#/components/responses/Accepted'}
+        "400": {$ref: '#/components/responses/BadRequest'}
+        "401": {$ref: '#/components/responses/Unauthorized'}
+        "403": {$ref: '#/components/responses/Forbidden'}
+        "404": {$ref: '#/components/responses/NotFound'}
+        "409": {$ref: '#/components/responses/Conflict'}
+        "413": {$ref: '#/components/responses/TooLarge'}
+        "429": {$ref: '#/components/responses/RateLimited'}
+        "503": {$ref: '#/components/responses/Unavailable'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/admin/emergency-grants:
+    post:
+      operationId: createEmergencyGrant
+      tags: [admin]
+      summary: Emergency admin grant, reason required, hard cap 3600 s
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/CSRFToken'}
+        - {$ref: '#/components/parameters/CorrelationID'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CreateRequest'}
+      responses:
+        "202": {$ref: '#/components/responses/Accepted'}
+        "400": {$ref: '#/components/responses/BadRequest'}
+        "401": {$ref: '#/components/responses/Unauthorized'}
+        "403": {$ref: '#/components/responses/Forbidden'}
+        "409": {$ref: '#/components/responses/Conflict'}
+        "413": {$ref: '#/components/responses/TooLarge'}
+        "429": {$ref: '#/components/responses/RateLimited'}
+        "503": {$ref: '#/components/responses/Unavailable'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/audit:
+    get:
+      operationId: listAudit
+      tags: [audit]
+      summary: Audit events, newest first (auditor or admin)
+      parameters:
+        - {$ref: '#/components/parameters/limit'}
+        - {$ref: '#/components/parameters/before'}
+        - name: entity_type
+          in: query
+          schema: {type: string, maxLength: 64}
+        - name: entity_id
+          in: query
+          schema: {type: string, format: uuid}
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AuditPage'}
+        "400": {$ref: '#/components/responses/BadRequest'}
+        "401": {$ref: '#/components/responses/Unauthorized'}
+        "403": {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/operations/{id}:
+    get:
+      operationId: getOperation
+      tags: [session]
+      summary: Current state of an accepted write (the actor, admins and auditors)
+      parameters: [{$ref: '#/components/parameters/id'}]
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Operation'}
+        "400": {$ref: '#/components/responses/BadRequest'}
+        "401": {$ref: '#/components/responses/Unauthorized'}
+        "404": {$ref: '#/components/responses/NotFound'}
+        default: {$ref: '#/components/responses/Error'}

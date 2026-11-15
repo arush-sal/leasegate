@@ -33,7 +33,11 @@
      `ErrScopeMismatch`. Policy input `resource.resource_keys` is the canonical set;
    - grants and emergency grants only onto an `ABSENT` edge. A write onto any existing edge
      (`OBSERVED` or `BROKER_OWNED`) is a provider upsert (GH-011/H5b, EKS K6b: the association
-     key has no scope, so an incompatible scope is the same edge) and fails with `ErrEdgeExists`;
+     key has no scope, so an incompatible scope is the same edge) and fails with `ErrEdgeExists`.
+     Phase 1 sharing (T-05) is the one exception and writes nothing: `Operation.Share` adds a grant
+     reference to a broker-owned `PRESENT_VERIFIED` assignment with no open drift, reported to policy
+     as `BROKER_OWNED_VERIFIED` (the worker also requires the provider readback to equal the
+     recorded post-state); every other guard still applies;
    - duration > 0 and the 3600 s emergency cap. `Authorize` range-checks the raw
      `duration_seconds` (`0 < s <= MaxInt64/1e9`) before converting, so a large negative value
      cannot wrap to a small positive `time.Duration`;
@@ -111,7 +115,8 @@ Account/org/cluster allowlists, exact-approved-diff check, live provider re-read
 catalog-driven resource resolution, schema validation of `policies/data` at load (hence the
 hard-coded caps above), entrypoints for approval/provision/extension/configuration, bundle
 signing. Also deferred to Phase 1: a reuse/extension path onto a `BROKER_OWNED` edge with an
-exact-attribute match (until then it is refused like any existing edge); refreshing
+exact-attribute match (Phase 1 added sharing as `BROKER_OWNED_VERIFIED`; extension is still
+refused like any existing edge); refreshing
 `groups_verified_at` per session (the session layer is not built, so Phase 0 only checks the
 value it is given); a Go-side check of the
 requested entitlement against the decision's `constraints` (enforced in Rego only today);

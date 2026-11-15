@@ -1,4 +1,4 @@
-# Local-only Dex for the Phase 0 OIDC smoke test. Dev fixture, no real secrets.
+# Local-only Dex for the OIDC and session smoke tests (scripts/test-dex.sh renders ports). Dev fixture, no real secrets.
 # Run: docker run -d -p 127.0.0.1:5556:5556 -v $PWD/tests/fixtures/dex/config.yaml:/etc/dex/config.yaml:ro ghcr.io/dexidp/dex:v2.46.1@sha256:65b72ca0f4b0bf6d4ada84ec21da8851782563404ac7b8f926923d27ceced9ab dex serve /etc/dex/config.yaml
 issuer: http://127.0.0.1:5556/dex
 storage:
@@ -14,9 +14,17 @@ staticClients:
     secret: dev-only-not-a-secret
     redirectURIs:
       - http://127.0.0.1:8080/auth/callback
+      - http://127.0.0.1:18080/auth/callback   # session smoke (scripts/test-dex.sh rewrites the port)
 staticPasswords:
   # password is "password" (bcrypt cost 10); fixture user only
   - email: alice@example.com
     hash: "$2a$10$2b2cU8CPhOTaGrs1HRQuAueS7JTT5ZHsHSzYiFPm1leZck7Mc8T4W"
     username: alice
     userID: 08a8684b-db88-4b73-90a9-3cd1661f5466
+  # bob is NOT in any LeaseGate allow-list; his Dex "groups" claim must be ignored (403)
+  - email: bob@example.com
+    hash: "$2a$10$2b2cU8CPhOTaGrs1HRQuAueS7JTT5ZHsHSzYiFPm1leZck7Mc8T4W"
+    username: bob
+    userID: 3d1c3a5e-8f4b-4c0e-9a57-5b6c1d2e7f90
+    groups:
+      - eng@example.com

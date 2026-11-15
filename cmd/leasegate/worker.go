@@ -1,0 +1,131 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/arush-sal/leasegate/internal/config"
+	"github.com/arush-sal/leasegate/internal/domain"
+	"github.com/arush-sal/leasegate/internal/guard"
+	"github.com/arush-sal/leasegate/internal/jobs"
+	"github.com/arush-sal/leasegate/internal/observability"
+	"github.com/arush-sal/leasegate/internal/policy"
+	"github.com/arush-sal/leasegate/internal/providers"
+	"github.com/arush-sal/leasegate/internal/providers/mock"
+	"github.com/arush-sal/leasegate/internal/storage/postgres"
+	"github.com/arush-sal/leasegate/internal/storage/postgres/db"
+	"github.com/arush-sal/leasegate/policies"
+)
+
+// worker runs River jobs, the overdue detector and the outbox dispatcher,
+// with metrics and health served only on Config.MetricsAddr.
+func worker(args []string, _, stderr io.Writer) int {
+	fl := flag.NewFlagSet("worker", flag.ContinueOnError)
+	fl.SetOutput(stderr)
+	if err := fl.Parse(args); err != nil {
+		return 2
+	}
+	cfg, err := config.Load(os.Getenv)
+	if err != nil {
+		fmt.Fprintf(stderr, "leasegate worker: %v\n", err)
+		return 1
+	}
+	log := observability.NewLogger(stderr, cfg.LogLevel)
+	slog.SetDefault(log) // nothing may log around the redacting logger
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	st, err := postgres.Open(ctx, cfg.DatabaseURL)
+	if err != nil {
+		log.Error("database", "error", err)
+		return 1
+	}
+	defer st.Pool.Close()
+	if s, err := jobs.Status(ctx, st.Pool); err != nil || !s.AtHead() {
+		log.Error("schema not at head; run leasegate migrate", "status", s.String(), "error", err)
+		return 1
+	}
+	g, err := guard.New(postgres.NewGuardStore(db.New(st.Pool)), cfg.Guard.EvidenceTTL, nil)
+	if err != nil {
+		log.Error("guard", "error", err)
+		return 1
+	}
+	reg := prometheus.NewRegistry()
+	metrics := observability.NewMetrics(reg)
+	observability.RegisterDBCollector(reg, st.Pool)
+
+	engine, err := policy.Load(ctx, policies.Bundle, cfg.Policy.EvalTimeout)
+	if err != nil {
+		log.Error("policy", "error", err)
+		return 1
+	}
+	if policyDigest != "none" && engine.Digest() != policyDigest {
+		log.Error("policy", "error", fmt.Sprintf("embedded policy digest %s != build digest %s", engine.Digest(), policyDigest))
+		return 1
+	}
+	authz := jobs.PolicyAuthorizer{Store: st, Authz: &policy.Authorizer{Engine: engine, Guard: g, MaxRoleAge: cfg.Policy.MaxRoleAge}}
+	w := &jobs.Worker{Store: st, Providers: providers.Registry{domain.ProviderMock: mock.New(cfg.Providers.MockStatePath)},
+		Guard: g, Authorizer: authz, Metrics: metrics, Log: log,
+		Options: jobs.Options{Grace: cfg.Jobs.Grace, ReconcileEvery: cfg.Jobs.ReconcileEvery, JobTimeout: cfg.Jobs.JobTimeout,
+			RescueAfter: cfg.Jobs.RescueAfter, DiscardedRetention: cfg.Jobs.DiscardedRetention,
+			VerifyTimeout: cfg.Jobs.VerifyTimeout, MaxWorkers: cfg.Jobs.MaxWorkers}}
+	d := &jobs.Dispatcher{Store: st, Lease: cfg.Outbox.Lease, MaxAttempts: cfg.Outbox.MaxAttempts, Log: log}
+
+	health := observability.NewHealth(map[string]observability.Check{
+		"database":   st.Pool.Ping,
+		"migrations": migrationsAtHead(st),
+	})
+	mux := http.NewServeMux()
+	mux.Handle("GET /metrics", observability.MetricsHandler(reg))
+	mux.Handle("GET /health/live", health.Live())
+	mux.Handle("GET /health/ready", health.Ready())
+	srv := &http.Server{Addr: cfg.MetricsAddr, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	srvErr := make(chan error, 1)
+	go func() { srvErr <- srv.ListenAndServe() }()
+	log.Info("leasegate worker started", "metrics_addr", cfg.MetricsAddr)
+
+	runErr := make(chan error, 1)
+	go func() { runErr <- jobs.Run(ctx, w, d, cfg.Jobs.OverdueEvery, cfg.Outbox.PollEvery) }()
+	code := 0
+	select {
+	case err := <-srvErr:
+		log.Error("metrics server", "error", err)
+		stop()
+		code = 1
+		if err := <-runErr; err != nil {
+			log.Error("worker", "error", err)
+		}
+	case err := <-runErr:
+		if err != nil {
+			log.Error("worker", "error", err)
+			code = 1
+		}
+	}
+	shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(shutCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		log.Error("metrics shutdown", "error", err)
+	}
+	return code
+}
+
+// migrationsAtHead is the readiness check that goose and River schemas are current.
+func migrationsAtHead(st *postgres.Store) observability.Check {
+	return func(ctx context.Context) error {
+		s, err := jobs.Status(ctx, st.Pool)
+		if err == nil && !s.AtHead() {
+			err = errors.New(s.String())
+		}
+		return err
+	}
+}

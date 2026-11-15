@@ -48,24 +48,83 @@ capabilities:
   drop: ["ALL"]
 {{- end }}
 
-{{/* Environment shared by api, worker and migrate. Values only reference Secrets. */}}
+{{/* Environment shared by api, worker and migrate (config contract: internal/config). Values only reference Secrets. */}}
 {{- define "leasegate.env" -}}
+{{- $reserved := list "LEASEGATE_ENV" "LEASEGATE_PROVIDERS_MODE" "LEASEGATE_DATABASE_URL" "LEASEGATE_PUBLIC_URL" "LEASEGATE_OIDC_ISSUER" "LEASEGATE_OIDC_CLIENT_ID" "LEASEGATE_OIDC_CLIENT_SECRET" "LEASEGATE_OIDC_REDIRECT_URL" "LEASEGATE_METRICS_ADDR" "LEASEGATE_LOG_LEVEL" "LEASEGATE_SESSION_INSECURE_DEV_COOKIES" "LEASEGATE_SESSION_AUDIT_PSEUDONYM_KEY" "LEASEGATE_DIRECTORY_MODE" "LEASEGATE_DIRECTORY_STATIC_FILE" "LEASEGATE_DIRECTORY_SERVICE_ACCOUNT_FILE" "LEASEGATE_DIRECTORY_ADMIN_SUBJECT" "LEASEGATE_DIRECTORY_BASE_URL" "LEASEGATE_HTTP_ADDR" "LEASEGATE_PROVIDERS_MOCK_STATE_PATH" "LEASEGATE_AUTH_ALLOWED_DOMAINS" "LEASEGATE_AUTH_ALLOWED_CONNECTORS" "LEASEGATE_AUTH_ALLOWED_USERS" "LEASEGATE_AUTH_ALLOWED_GROUPS" "LEASEGATE_AUTH_ADMIN_USERS" "LEASEGATE_AUTH_ADMIN_GROUPS" "LEASEGATE_AUTH_APPROVER_USERS" "LEASEGATE_AUTH_APPROVER_GROUPS" "LEASEGATE_AUTH_AUDITOR_USERS" "LEASEGATE_AUTH_AUDITOR_GROUPS" "LEASEGATE_AUTH_SELF_APPROVE_USERS" "LEASEGATE_AUTH_ALLOW_ANY_DOMAIN_USER" -}}
+{{- /* NAME_FILE would also override a reserved NAME (config reads both), so reserve the _FILE form too. */ -}}
+- name: LEASEGATE_ENV
+  value: production
 - name: LEASEGATE_DATABASE_URL
   valueFrom:
     secretKeyRef:
       name: {{ required "database.existingSecret is required" .Values.database.existingSecret }}
       key: {{ .Values.database.urlKey }}
-- name: LEASEGATE_DEX_ISSUER
+- name: LEASEGATE_PUBLIC_URL
+  value: {{ required "publicUrl is required" .Values.publicUrl | quote }}
+- name: LEASEGATE_METRICS_ADDR
+  value: {{ .Values.metrics.addr | quote }}
+- name: LEASEGATE_LOG_LEVEL
+  value: {{ .Values.logLevel | quote }}
+- name: LEASEGATE_OIDC_ISSUER
   value: {{ required "dex.issuer is required" .Values.dex.issuer | quote }}
-- name: LEASEGATE_DEX_CLIENT_ID
+- name: LEASEGATE_OIDC_CLIENT_ID
   value: {{ .Values.dex.clientId | quote }}
-- name: LEASEGATE_DEX_CLIENT_SECRET
+- name: LEASEGATE_OIDC_CLIENT_SECRET
   valueFrom:
     secretKeyRef:
       name: {{ required "dex.clientSecret.existingSecret is required" .Values.dex.clientSecret.existingSecret }}
       key: {{ .Values.dex.clientSecret.key }}
-- name: LEASEGATE_DEX_REDIRECT_URL
+- name: LEASEGATE_SESSION_AUDIT_PSEUDONYM_KEY
+  valueFrom:
+    secretKeyRef:
+      name: {{ required "session.auditPseudonymKey.existingSecret is required" .Values.session.auditPseudonymKey.existingSecret }}
+      key: {{ .Values.session.auditPseudonymKey.key }}
+- name: LEASEGATE_OIDC_REDIRECT_URL
   value: {{ required "dex.redirectUrl is required" .Values.dex.redirectUrl | quote }}
+{{- range $k, $env := dict "allowedDomains" "ALLOWED_DOMAINS" "allowedConnectors" "ALLOWED_CONNECTORS" "allowedUsers" "ALLOWED_USERS" "allowedGroups" "ALLOWED_GROUPS" "adminUsers" "ADMIN_USERS" "adminGroups" "ADMIN_GROUPS" "approverUsers" "APPROVER_USERS" "approverGroups" "APPROVER_GROUPS" "auditorUsers" "AUDITOR_USERS" "auditorGroups" "AUDITOR_GROUPS" "selfApproveUsers" "SELF_APPROVE_USERS" }}
+{{- with index $.Values.auth $k }}
+- name: LEASEGATE_AUTH_{{ $env }}
+  value: {{ join "," . | quote }}
+{{- end }}
+{{- end }}
+{{- if .Values.auth.allowAnyDomainUser }}
+- name: LEASEGATE_AUTH_ALLOW_ANY_DOMAIN_USER
+  value: "true"
+{{- end }}
+- name: LEASEGATE_DIRECTORY_MODE
+  value: {{ .Values.directory.mode | quote }}
+{{- with .Values.directory.adminSubject }}
+- name: LEASEGATE_DIRECTORY_ADMIN_SUBJECT
+  value: {{ . | quote }}
+{{- end }}
+{{- with .Values.directory.baseUrl }}
+- name: LEASEGATE_DIRECTORY_BASE_URL
+  value: {{ . | quote }}
+{{- end }}
+{{- if .Values.directory.serviceAccount.existingSecret }}
+- name: LEASEGATE_DIRECTORY_SERVICE_ACCOUNT_FILE
+  value: {{ printf "/var/run/leasegate/directory/%s" .Values.directory.serviceAccount.key | quote }}
+{{- end }}
+{{- range $name := keys .Values.tuning | sortAlpha }}
+{{- if or (has $name $reserved) (has (trimSuffix "_FILE" $name) $reserved) }}{{ fail (printf "tuning.%s is set by the chart and cannot be overridden" $name) }}{{ end }}
+- name: {{ $name }}
+  value: {{ index $.Values.tuning $name | toString | quote }}
+{{- end }}
+{{- end }}
+
+{{/* Secret volume carrying the Google service-account key (only when configured). */}}
+{{- define "leasegate.volumes" -}}
+{{- with .Values.directory.serviceAccount.existingSecret }}
+volumes:
+  - name: directory-sa
+    secret: {secretName: {{ . | quote }}, defaultMode: 288}
+{{- end }}
+{{- end }}
+{{- define "leasegate.volumeMounts" -}}
+{{- if .Values.directory.serviceAccount.existingSecret }}
+volumeMounts:
+  - {name: directory-sa, mountPath: /var/run/leasegate/directory, readOnly: true}
+{{- end }}
 {{- end }}
 
 {{/* Backend binary path inside the image. */}}

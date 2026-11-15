@@ -20,7 +20,7 @@ decision := {
 	"allow": true,
 	"requires_approval": true,
 	"required_approvers": [lib.limits.approver_group],
-	"max_duration_seconds": max_seconds,
+	"max_duration_seconds": lib.provider_max_seconds,
 	"constraints": {"allowed_github_permissions": lib.limits.allowed_github_permissions},
 	"reasons": ["requested entitlement is allowed"],
 } if {
@@ -29,10 +29,8 @@ decision := {
 	lib.has_role("requester")
 	lib.terraform_non_tf
 	lib.edge_absent
-	input.beneficiary.google_sub == input.actor.google_sub
+	lib.beneficiary_allowed
 	input.duration_seconds > 0
-	input.duration_seconds <= max_seconds
-	input.entitlement.permission in lib.limits.allowed_github_permissions
+	input.duration_seconds <= lib.provider_max_seconds
+	lib.permission_allowed
 }
-
-max_seconds := lib.limits.max_duration_seconds[input.resource.provider]

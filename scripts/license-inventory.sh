@@ -11,13 +11,21 @@ go list -deps -f '{{if not .Standard}}{{with .Module}}{{.Path}} {{.Version}}{{en
   ./cmd/... ./internal/... ./policies/... | sort -u | grep -v '^github.com/arush-sal/leasegate ' > "$out/go-linked.txt"
 wc -l < "$out/go-linked.txt"
 
-echo "== Go license per package (go-licenses v2; 'Unknown' rows for github.com/arush-sal/leasegate/* are our own code)"
-go run github.com/google/go-licenses/v2@v2.0.1 report ./cmd/... ./internal/... ./policies/... \
+echo "== Go license per package (go-licenses v2.0.1, pinned in tools/go-licenses; 'Unknown' rows for github.com/arush-sal/leasegate/* are our own code)"
+# Allow-list per docs/license-risk-matrix.md: permissive licenses plus MPL-2.0 for River modules only. Anything else, or unknown, fails.
+go_allow='^(MIT|Apache-2\.0|BSD-2-Clause|BSD-3-Clause|ISC)$'
+go build -modfile=tools/go-licenses/go.mod -o "$out/go-licenses" github.com/google/go-licenses/v2
+# The tool exits non-zero for our own unlicensed packages; the allow-list check below is the gate, so tolerate only that.
+"$out/go-licenses" report ./cmd/... ./internal/... ./policies/... \
   --template=<(printf '{{range .}}{{.Name}}|{{.Version}}|{{.LicenseName}}|{{.LicenseURL}}\n{{end}}') \
   > "$out/go-licenses.txt" 2> "$out/go-licenses.err" || true
+[ -s "$out/go-licenses.txt" ] || { echo "go-licenses produced no output; see $out/go-licenses.err" >&2; exit 1; }
 grep -v 'arush-sal/leasegate' "$out/go-licenses.txt" | cut -d'|' -f3 | sort | uniq -c
-if grep -v 'arush-sal/leasegate' "$out/go-licenses.txt" | grep -q -E '\|(Unknown|)\|'; then echo "UNKNOWN LICENSE FOUND"; fi
-echo "-- copyleft in linked Go deps:"; grep -E 'GPL|MPL|EPL|CDDL' "$out/go-licenses.txt" || echo none
+bad=$(grep -v 'arush-sal/leasegate' "$out/go-licenses.txt" | awk -F'|' -v re="$go_allow" '
+  $3 ~ re {next}
+  $3 == "MPL-2.0" && $1 ~ /^github\.com\/riverqueue\/river(\/|$)/ {next}
+  {print}')
+if [ -n "$bad" ]; then echo "DISALLOWED OR UNKNOWN GO LICENSE:" >&2; echo "$bad" >&2; exit 1; fi
 
 echo "== npm: bundled packages (rebuild with sourcemap, list node_modules sources) and prod/dev split"
 ( cd apps/web
@@ -35,7 +43,9 @@ for(const [k,v] of Object.entries(lock.packages)){ if(!k)continue; const n=k.rep
  rows.push([n,v.version,lic,v.dev?"dev":"prod",b.has(n)?"bundled":"-",v.optional?"optional":""].join("|"))}
 fs.writeFileSync(process.argv[2],rows.sort().join("\n")+"\n")' "$out/dist-sm" "$out/npm-all.txt" )
 echo "bundled:"; grep '|bundled|' "$out/npm-all.txt"
-echo "-- copyleft/unknown in bundled:"; grep '|bundled|' "$out/npm-all.txt" | grep -E 'GPL|MPL|EPL|CDDL|UNKNOWN' || echo none
+echo "-- disallowed/unknown in bundled (allow-list: MIT, Apache-2.0, ISC, BSD-2/3-Clause, 0BSD):"
+badn=$(grep '|bundled|' "$out/npm-all.txt" | awk -F'|' '$3 !~ /^(MIT|Apache-2\.0|ISC|BSD-2-Clause|BSD-3-Clause|0BSD)$/')
+if [ -n "$badn" ]; then echo "$badn" >&2; echo "DISALLOWED OR UNKNOWN NPM LICENSE IN BUNDLE" >&2; exit 1; fi; echo none
 echo "-- license counts, all npm (dev included):"; cut -d'|' -f3 "$out/npm-all.txt" | sort | uniq -c | sort -rn
 
 echo "== LICENSE fidelity: terms must equal canonical BSL 1.1 (SPDX text); only the Parameters block may differ"

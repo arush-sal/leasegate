@@ -22,6 +22,27 @@ import (
 	"golang.org/x/oauth2"
 )
 
+// Failure classes of Complete. Wrapped causes can carry upstream response
+// bodies (oauth2.RetrieveError), so logs record only Class(err).
+var (
+	ErrAuthRequest   = errors.New("oidc: incomplete auth request")
+	ErrStateMismatch = errors.New("oidc: state mismatch")
+	ErrCodeExchange  = errors.New("oidc: code exchange")
+	ErrIDToken       = errors.New("oidc: id_token rejected")
+	ErrNonceMismatch = errors.New("oidc: nonce mismatch")
+	ErrClaims        = errors.New("oidc: claims rejected")
+)
+
+// Class is the fixed failure class of a Complete error, safe to log.
+func Class(err error) string {
+	for _, c := range []error{ErrAuthRequest, ErrStateMismatch, ErrCodeExchange, ErrIDToken, ErrNonceMismatch, ErrClaims} {
+		if errors.Is(err, c) {
+			return c.Error()
+		}
+	}
+	return "oidc: unclassified"
+}
+
 // Config configures the OIDC client for a single issuer.
 type Config struct {
 	Issuer       string // must match the provider's discovery "issuer" exactly
@@ -33,6 +54,7 @@ type Config struct {
 
 // Client starts authorization-code flows and verifies ID tokens for one issuer.
 type Client struct {
+	issuer   string
 	oauth    oauth2.Config
 	verifier *gooidc.IDTokenVerifier
 }
@@ -66,6 +88,7 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 		scopes = []string{"email", "profile", "federated:id"} // Dex emits federated_claims only with federated:id
 	}
 	return &Client{
+		issuer: cfg.Issuer,
 		oauth: oauth2.Config{
 			ClientID: cfg.ClientID, ClientSecret: cfg.ClientSecret, RedirectURL: cfg.RedirectURL,
 			Endpoint: p.Endpoint(), Scopes: append([]string{gooidc.ScopeOpenID}, scopes...),
@@ -74,6 +97,9 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 		verifier: p.Verifier(&gooidc.Config{ClientID: cfg.ClientID}),
 	}, nil
 }
+
+// Issuer is the configured issuer; with a subject it is the immutable identity key.
+func (c *Client) Issuer() string { return c.issuer }
 
 // AuthStart generates fresh state, nonce and PKCE verifier and returns the
 // authorization request to redirect the user to.
@@ -94,25 +120,25 @@ func (c *Client) AuthStart() (AuthRequest, error) {
 // so a missing session can never reduce the checks to "" == "".
 func (c *Client) Complete(ctx context.Context, ar AuthRequest, gotState, code string) (*Identity, error) {
 	if ar.State == "" || ar.Nonce == "" || ar.Verifier == "" {
-		return nil, errors.New("oidc: incomplete auth request")
+		return nil, ErrAuthRequest
 	}
 	if subtle.ConstantTimeCompare([]byte(ar.State), []byte(gotState)) != 1 {
-		return nil, errors.New("oidc: state mismatch")
+		return nil, ErrStateMismatch
 	}
 	tok, err := c.oauth.Exchange(ctx, code, oauth2.VerifierOption(ar.Verifier))
 	if err != nil {
-		return nil, fmt.Errorf("oidc: code exchange: %w", err)
+		return nil, fmt.Errorf("%w: %w", ErrCodeExchange, err)
 	}
 	raw, _ := tok.Extra("id_token").(string)
 	if raw == "" {
-		return nil, errors.New("oidc: no id_token in token response")
+		return nil, fmt.Errorf("%w: no id_token in token response", ErrIDToken)
 	}
 	idt, err := c.verifier.Verify(ctx, raw)
 	if err != nil {
-		return nil, fmt.Errorf("oidc: verify id_token: %w", err)
+		return nil, fmt.Errorf("%w: verify: %w", ErrIDToken, err)
 	}
 	if subtle.ConstantTimeCompare([]byte(idt.Nonce), []byte(ar.Nonce)) != 1 {
-		return nil, errors.New("oidc: nonce mismatch")
+		return nil, ErrNonceMismatch
 	}
 	var cl struct {
 		Email         string `json:"email"`
@@ -124,15 +150,15 @@ func (c *Client) Complete(ctx context.Context, ar AuthRequest, gotState, code st
 		} `json:"federated_claims"`
 	}
 	if err := idt.Claims(&cl); err != nil {
-		return nil, fmt.Errorf("oidc: claims: %w", err)
+		return nil, fmt.Errorf("%w: %w", ErrClaims, err)
 	}
 	switch {
 	case idt.Subject == "":
-		return nil, errors.New("oidc: missing sub")
+		return nil, fmt.Errorf("%w: missing sub", ErrClaims)
 	case cl.Email == "":
-		return nil, errors.New("oidc: missing email")
+		return nil, fmt.Errorf("%w: missing email", ErrClaims)
 	case cl.EmailVerified == nil || !*cl.EmailVerified:
-		return nil, errors.New("oidc: email_verified missing or false")
+		return nil, fmt.Errorf("%w: email_verified missing or false", ErrClaims)
 	}
 	return &Identity{
 		Subject: idt.Subject, Email: cl.Email, HostedDomain: cl.HD,

@@ -1,0 +1,9 @@
+# Security-critical paths (spec 12.4). Owner-only review until more maintainers exist.
+/internal/guard/        @arush-sal
+/internal/policy/       @arush-sal
+/policies/              @arush-sal
+/internal/providers/    @arush-sal
+/deploy/                @arush-sal
+/.github/workflows/     @arush-sal
+/.goreleaser.yaml       @arush-sal
+/.github/release-signing-keys.asc @arush-sal

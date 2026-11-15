@@ -66,6 +66,29 @@ Found with `go list -deps` over `./cmd/... ./internal/... ./policies/...`; licen
 | google.golang.org/protobuf | v1.36.12 | BSD-3-Clause | Copyright (c) 2018 The Go Authors. All rights reserved. |
 | go.yaml.in/yaml/v3 | v3.0.6 | MIT AND Apache-2.0 | see upstream LICENSE/NOTICE |
 
+### Phase 1 additions (Step F, 2026-11-15)
+
+Linked into the `./cmd/... ./internal/... ./policies/... ./migrations/...` package set by Phase 1
+foundation code (goose via `migrations`, Prometheus via `internal/observability`). They enter the release
+binary once `leasegate migrate` / `worker` (W3, W4) import those packages. Licenses read from the module
+cache LICENSE/NOTICE files. `golang.org/x/time` v0.16.0 (BSD-3-Clause, Copyright 2009 The Go Authors) is
+required in `go.mod` for W1's rate limiter but not yet imported.
+
+| Module | Version | License (SPDX) | Copyright |
+|---|---|---|---|
+| github.com/beorn7/perks | v1.0.1 | MIT | Copyright (C) 2013 Blake Mizerany |
+| github.com/mfridman/interpolate | v0.2.0 | MIT | Copyright (c) 2014-2017 Buildkite Pty Ltd |
+| github.com/munnerz/goautoneg | v0.0.0-20191010083416-a7dc8b61c822 | BSD-3-Clause | Copyright (c) 2011, Open Knowledge Foundation Ltd. |
+| github.com/pressly/goose/v3 | v3.30.1 | MIT | Original work Copyright (c) 2012 Liam Staskawicz (see upstream LICENSE) |
+| github.com/prometheus/client_golang | v1.25.0 | Apache-2.0 (+ BSD-3-Clause `internal/github.com/golang/gddo`) | see upstream LICENSE/NOTICE |
+| github.com/prometheus/client_model | v0.6.3 | Apache-2.0 | see upstream LICENSE/NOTICE |
+| github.com/prometheus/common | v0.72.0 | Apache-2.0 | see upstream LICENSE/NOTICE |
+| github.com/prometheus/procfs | v0.23.0 | Apache-2.0 | see upstream LICENSE/NOTICE |
+| github.com/sethvargo/go-retry | v0.5.0 | Apache-2.0 | see upstream LICENSE |
+| go.uber.org/multierr | v1.11.0 | MIT | Copyright (c) 2017-2021 Uber Technologies, Inc. |
+
+The four `prometheus/*` modules ship a `NOTICE` file that must be preserved (Apache-2.0 s4(d)).
+
 MPL-2.0 (River, 5 modules): Source Code Form is at https://github.com/riverqueue/river, tag `v0.51.2`
 (sub-modules `riverdriver/v0.51.2`, `riverdriver/riverpgxv5/v0.51.2`, `rivershared/v0.51.2`,
 `rivertype/v0.51.2`). LeaseGate does not modify these files. Any future modification of a River file must

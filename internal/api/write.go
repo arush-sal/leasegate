@@ -1,0 +1,230 @@
+package api
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/arush-sal/leasegate/internal/audit"
+	"github.com/arush-sal/leasegate/internal/auth/session"
+	"github.com/arush-sal/leasegate/internal/domain"
+	"github.com/arush-sal/leasegate/internal/observability"
+	"github.com/arush-sal/leasegate/internal/policy"
+	"github.com/arush-sal/leasegate/internal/storage/postgres/db"
+)
+
+// idempotencyTTL is how long a key's stored response is kept for replay. An
+// expired key is a fresh write; SweepExpiredIdempotencyKeys removes the rest.
+// ponytail: nothing schedules the sweep yet; run it from a periodic job once one exists.
+const idempotencyTTL = 24 * time.Hour
+
+// decode strictly reads a write body into v: unknown, miscased or duplicate
+// members, wrong types and trailing data are INVALID_REQUEST (T-31). It
+// returns the raw bytes for the idempotency hash.
+func decode(r *http.Request, v any) ([]byte, error) {
+	raw, err := io.ReadAll(r.Body)
+	var tooBig *http.MaxBytesError
+	switch {
+	case errors.As(err, &tooBig):
+		return nil, errf(http.StatusRequestEntityTooLarge, domain.ErrCodeInvalidRequest, "body exceeds %d bytes", MaxBodyBytes)
+	case err != nil:
+		return nil, errf(http.StatusBadRequest, domain.ErrCodeInvalidRequest, "read body: %v", err)
+	}
+	if err := json.Unmarshal(raw, v, json.RejectUnknownMembers(true)); err != nil {
+		return nil, errf(http.StatusBadRequest, domain.ErrCodeInvalidRequest, "body: %v", err)
+	}
+	return raw, nil
+}
+
+func pathID(r *http.Request) (uuid.UUID, error) {
+	id, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		return uuid.Nil, errf(http.StatusBadRequest, domain.ErrCodeInvalidRequest, "id must be a UUID")
+	}
+	return id, nil
+}
+
+// found maps a missing row to domain.ErrNotFound.
+func found(err error) error {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("%w: %w", domain.ErrNotFound, err)
+	}
+	return err
+}
+
+// op is one idempotent write: (actor, Idempotency-Key, type) and the request hash.
+type op struct {
+	actor             uuid.UUID
+	key, typ, hash    string
+	correlation, path string
+}
+
+func newOp(r *http.Request, p session.Principal, typ string, raw []byte) op {
+	h := sha256.New()
+	fmt.Fprintf(h, "%s\n%s\n", typ, r.URL.Path)
+	h.Write(raw)
+	return op{actor: p.IdentityID, key: r.Header.Get("Idempotency-Key"), typ: typ,
+		hash: fmt.Sprintf("sha256:%x", h.Sum(nil)), correlation: observability.CorrelationID(r.Context()), path: r.URL.Path}
+}
+
+// replay writes the stored response for a completed key (true), or rejects
+// the key reused with another body. It runs before any authorization so a
+// retry never re-evaluates or re-records.
+func (s *server) replay(ctx context.Context, w http.ResponseWriter, o op) (bool, error) {
+	row, err := db.New(s.d.Store.Pool).GetIdempotencyKey(ctx, db.GetIdempotencyKeyParams{
+		ActorID: o.actor, IdempotencyKey: o.key, OperationType: o.typ, Now: s.d.Now()})
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return false, nil
+	case err != nil:
+		return false, err
+	}
+	return true, writeStored(w, o, row.RequestHash, row.ResponseStatus, row.ResponseBody)
+}
+
+func writeStored(w http.ResponseWriter, o op, hash string, status *int32, body []byte) error {
+	if hash != o.hash {
+		return errIdempotencyConflict
+	}
+	if status == nil { // claim and completion share one tx; defensive only
+		return errf(http.StatusConflict, domain.ErrCodeConcurrentStateChanged, "operation still in progress")
+	}
+	// response_body is jsonb (normalized); re-encode through the same type so
+	// the replay is byte-identical to the original response.
+	var acc accepted
+	if err := json.Unmarshal(body, &acc); err != nil {
+		return err
+	}
+	writeJSON(w, int(*status), acc)
+	return nil
+}
+
+// accepted is every write's 202 body. The operation is the idempotency
+// record; status_url reports the entity's current state (spec 10).
+type accepted struct {
+	OperationID uuid.UUID  `json:"operation_id"`
+	StatusURL   string     `json:"status_url"`
+	Status      string     `json:"status"`
+	RequestID   *uuid.UUID `json:"request_id,omitempty"`
+	GrantID     *uuid.UUID `json:"grant_id,omitempty"`
+}
+
+var errReplay = errors.New("api: idempotency key already claimed")
+
+type txFunc func(ctx context.Context, tx pgx.Tx, q *db.Queries) (accepted, error)
+
+// commit claims the key and runs fn in ONE transaction; the stored 202 is
+// written in the same transaction, so a fault anywhere leaves nothing.
+func (s *server) commit(ctx context.Context, w http.ResponseWriter, o op, fn txFunc) error {
+	var body []byte
+	var claimed db.ClaimIdempotencyKeyRow
+	err := s.d.Store.InTx(ctx, func(ctx context.Context, tx pgx.Tx, q *db.Queries) error {
+		now := s.d.Now()
+		if err := q.DeleteExpiredIdempotencyKey(ctx, db.DeleteExpiredIdempotencyKeyParams{ActorID: o.actor, IdempotencyKey: o.key,
+			OperationType: o.typ, Now: now}); err != nil {
+			return err
+		}
+		var err error
+		claimed, err = q.ClaimIdempotencyKey(ctx, db.ClaimIdempotencyKeyParams{ActorID: o.actor, IdempotencyKey: o.key,
+			OperationType: o.typ, RequestHash: o.hash, ExpiresAt: now.Add(idempotencyTTL)})
+		if err != nil {
+			return err
+		}
+		if !claimed.Inserted { // a concurrent duplicate committed first
+			return errReplay
+		}
+		acc, err := fn(ctx, tx, q)
+		if err != nil {
+			return err
+		}
+		acc.OperationID, acc.StatusURL = claimed.ID, "/api/v1/operations/"+claimed.ID.String()
+		if body, err = json.Marshal(acc, json.Deterministic(true)); err != nil {
+			return err
+		}
+		status := int32(http.StatusAccepted)
+		return q.CompleteIdempotencyKey(ctx, db.CompleteIdempotencyKeyParams{ID: claimed.ID, ResponseStatus: &status, ResponseBody: body})
+	})
+	switch {
+	case errors.Is(err, errReplay):
+		return writeStored(w, o, claimed.RequestHash, claimed.ResponseStatus, claimed.ResponseBody)
+	case err != nil:
+		return err
+	}
+	writeRaw(w, http.StatusAccepted, body)
+	return nil
+}
+
+// event builds an audit event by p for this request.
+func (s *server) event(o op, p session.Principal, kind domain.ActorKind, entity string, id uuid.UUID, action string) audit.Event {
+	return audit.Event{EntityType: entity, EntityID: id, Action: action, ActorID: &p.IdentityID, ActorKind: kind,
+		Origin: audit.OriginWeb, CorrelationID: o.correlation, OccurredAt: s.d.Now()}
+}
+
+// denied records the decision and a denial audit event on entity in their
+// own transaction, then returns authzErr for the response (T-28). A failure
+// to record is logged; the denial stands either way.
+func (s *server) denied(ctx context.Context, o op, p session.Principal, kind domain.ActorKind, d policy.Decision, authzErr error,
+	entity string, id uuid.UUID, action string) error {
+	rec := d.Record(&p.IdentityID, authzErr)
+	_, code := classify(authzErr)
+	err := s.d.Store.InTx(ctx, func(ctx context.Context, _ pgx.Tx, q *db.Queries) error {
+		if err := lock(ctx, q, entity, id); err != nil {
+			return err
+		}
+		if err := audit.RecordDecision(ctx, q, rec); err != nil {
+			return err
+		}
+		e := s.event(o, p, kind, entity, id, action+".denied")
+		e.DecisionID, e.Reason = &rec.ID, authzErr.Error()
+		e.After = map[string]any{"code": code, "decision_id": rec.ID, "policy_code": rec.Code, "guard_result": rec.GuardResult}
+		_, err := audit.Append(ctx, q, e)
+		return err
+	})
+	if err != nil {
+		s.d.Logger.ErrorContext(ctx, "api: record denial", "error_class", observability.ErrClass(err), "correlation_id", o.correlation)
+	}
+	s.count(code, rec.Code)
+	return authzErr
+}
+
+// lock serializes audit appends on one entity chain.
+func lock(ctx context.Context, q *db.Queries, entity string, id uuid.UUID) error {
+	var err error
+	switch entity {
+	case "identity":
+		_, err = q.LockIdentity(ctx, id)
+	case "request":
+		_, err = q.GetRequestForUpdate(ctx, id)
+	case "grant":
+		_, err = q.GetGrantForUpdate(ctx, id)
+	default:
+		err = fmt.Errorf("api: no lock for entity %q", entity)
+	}
+	return found(err)
+}
+
+func (s *server) count(code domain.ErrorCode, policyCode string) {
+	m := s.d.Metrics
+	if m == nil {
+		return
+	}
+	switch code {
+	case domain.ErrCodePolicyEvaluationError:
+		m.OPADecisionErrors.Inc()
+	case domain.ErrCodeProtectedTerraform:
+		m.TerraformBlocks.Inc()
+	case domain.ErrCodeOwnershipUnknown:
+		m.OwnershipUnknownBlocks.Inc()
+	}
+	if policyCode == string(policy.CodeDeny) {
+		m.OPADenials.Inc()
+	}
+}

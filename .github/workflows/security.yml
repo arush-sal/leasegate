@@ -1,0 +1,104 @@
+name: Security
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      cache:
+        description: Restore and save toolchain caches (release passes false)
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  TRIVY_SKIP_VERSION_CHECK: "true"
+
+jobs:
+  scan:
+    name: security
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: ${{ inputs.cache != false }}
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: ${{ inputs.cache != false && 'npm' || '' }}
+          cache-dependency-path: apps/web/package-lock.json
+      # govulncheck + osv-scanner (Go and npm lockfiles, tool modules), pinned through go.mod tool directives; license-inventory builds go-licenses v2.0.1 from tools/go-licenses (pinned) and fails on disallowed or unknown licenses.
+      - run: make security
+      - run: make license-inventory
+
+  trivy:
+    name: trivy-${{ matrix.target.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - name: application
+            path: .
+            scanners: vuln,secret,misconfig
+            skip-dirs: .git,node_modules
+            config: trivy.yaml
+          - name: github-actions
+            path: .github/workflows
+            scanners: secret
+            skip-dirs: ""
+            config: ""
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: v0.76.2
+          scan-type: fs
+          scan-ref: ${{ matrix.target.path }}
+          scanners: ${{ matrix.target.scanners }}
+          skip-dirs: ${{ matrix.target.skip-dirs }}
+          # trivy.yaml feeds the Helm demo values so chart templates render and are scanned.
+          trivy-config: ${{ matrix.target.config }}
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+          # No GitHub-hosted database or cache writes are required for a read-only scan.
+          cache: "false"
+
+  zizmor:
+    name: zizmor
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: zizmorcore/zizmor-action@45d7276c9ca790aabd705e31ca99c6185c3e76dd # v0.8.1
+        with:
+          version: 1.32.0
+          min-severity: medium
+          advanced-security: false

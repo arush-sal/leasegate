@@ -133,6 +133,10 @@ func TestPrivilegedNeverServedStale(t *testing.T) {
 	if !d.Allowed || d.Admin {
 		t.Fatalf("stale: want basic login only, got %+v", d)
 	}
+	// Decision.Groups feeds OPA authorization: stale memberships are never listed.
+	if len(d.Groups) != 0 {
+		t.Fatalf("stale groups served to authz: %v", d.Groups)
+	}
 	// past StaleGrace: fully denied
 	now = now.Add(2 * time.Hour)
 	if d := p.Evaluate(ctx, b); d.Allowed || d.Admin {
@@ -165,5 +169,47 @@ func TestRevocationVisibleAfterTTL(t *testing.T) {
 	now = now.Add(2 * time.Minute)
 	if d := p.Evaluate(context.Background(), b); d.Admin || d.Allowed {
 		t.Fatalf("revocation not honoured: %+v", d)
+	}
+}
+
+func TestPrivilegedOnlyIsNotRequester(t *testing.T) {
+	cfg := Config{AllowedDomains: []string{"example.com"}, AllowedConnectors: []string{"google"},
+		AllowedUsers: []string{"alice@example.com"}, AuditorUsers: []string{"aud@example.com"},
+		ApproverUsers: []string{"app@example.com"}, AdminUsers: []string{"root@example.com"}}
+	p := New(cfg, &FakeGroupVerifier{})
+	for email, want := range map[string]bool{"alice@example.com": true, "aud@example.com": false, "app@example.com": false, "root@example.com": false} {
+		d := p.Evaluate(context.Background(), &oidc.Identity{Subject: "s-" + email, Email: email, Connector: "google"})
+		if !d.Allowed || d.Requester != want {
+			t.Errorf("%s: %+v, want allowed requester=%v", email, d, want)
+		}
+	}
+}
+
+// Codex P1 #4: Decision.VerifiedAt is the oldest directory answer behind the
+// decision. A cache hit keeps its original lookup time (and does not refresh
+// the entry); a decision with no group lookup is verified at evaluation time.
+func TestVerifiedAtIsOldestDirectoryAnswer(t *testing.T) {
+	t0 := time.Unix(1_000_000, 0)
+	now := t0
+	cfg := base()
+	cfg.Now = func() time.Time { return now }
+	f := &FakeGroupVerifier{Members: map[string]bool{"admins@example.com|bob@example.com": true, "eng@example.com|bob@example.com": true}}
+	p := New(cfg, f)
+	ctx := context.Background()
+	b := id("bob@example.com", "")
+	if d := p.Evaluate(ctx, b); !d.Admin || !d.VerifiedAt.Equal(t0) {
+		t.Fatalf("fresh lookup: %+v", d)
+	}
+	now = t0.Add(59 * time.Second)
+	if d := p.Evaluate(ctx, b); !d.Admin || !d.VerifiedAt.Equal(t0) {
+		t.Fatalf("cache hit must keep the t0 lookup time: %+v", d)
+	}
+	now = t0.Add(61 * time.Second) // the cache hit above did not extend the entry
+	f.Members["admins@example.com|bob@example.com"] = false
+	if d := p.Evaluate(ctx, b); d.Admin || !d.VerifiedAt.Equal(now) {
+		t.Fatalf("expired entry must be looked up again: %+v", d)
+	}
+	if d := p.Evaluate(ctx, id("root@example.com", "")); !d.Admin || !d.VerifiedAt.Equal(now) {
+		t.Fatalf("email-only decision: %+v", d)
 	}
 }

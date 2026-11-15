@@ -1,16 +1,154 @@
-import { render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import App from "./App";
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
-it("fetches same-origin /api/v1/version and renders it", async () => {
-  const fetchMock = vi.fn().mockResolvedValue({
-    ok: true,
-    json: async () => ({ version: "1.2.3", commit: "abc", ui: "embedded" }),
-  });
-  vi.stubGlobal("fetch", fetchMock);
+const json = (status: number, body: unknown) => ({ ok: status < 400, status, json: async () => body });
+const me = { sub: "u1", email: "a@example.com", roles: ["requester", "approver"], csrf_token: "tok-9" };
+
+function stub(routes: Record<string, unknown>) {
+  const f = vi.fn(async (url: string) => (url in routes ? routes[url] : json(404, {})));
+  vi.stubGlobal("fetch", f);
+  return f;
+}
+
+it("401 from /me renders the signed-out view with a login link", async () => {
+  stub({ "/api/v1/me": json(401, { code: "unauthenticated", message: "x" }) });
   render(<App />);
-  expect(await screen.findByText("1.2.3")).toBeInTheDocument();
-  expect(fetchMock.mock.calls[0][0]).toBe("/api/v1/version");
+  const link = await screen.findByRole("link", { name: /sign in/i });
+  expect(link).toHaveAttribute("href", "/auth/login");
+});
+
+it("signed-in header shows email and roles; list uses honest labels", async () => {
+  stub({
+    "/api/v1/me": json(200, me),
+    "/api/v1/requests": json(200, {
+      items: [
+        { id: "r1", status: "ACTIVE" },
+        { id: "r2", status: "EXPIRED" },
+        { id: "r3", status: "REVOKED" },
+        { id: "r4", status: "REVOKE_OVERDUE" },
+      ],
+    }),
+  });
+  render(<App />);
+  expect(await screen.findByText("a@example.com")).toBeInTheDocument();
+  expect(screen.getByText(/requester, approver/)).toBeInTheDocument();
+  expect(await screen.findByText("verified active")).toBeInTheDocument();
+  expect(screen.getByText("expired, may still be assigned")).toBeInTheDocument();
+  expect(screen.getByText("edge revoked; existing sessions may persist")).toBeInTheDocument();
+  expect(screen.getByText("revocation overdue")).toBeInTheDocument();
+});
+
+it("logout sends the CSRF header and returns to signed-out", async () => {
+  const f = stub({
+    "/api/v1/me": json(200, me),
+    "/api/v1/requests": json(200, { items: [] }),
+    "/auth/logout": json(204, null),
+  });
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: /log ?out/i }));
+  await waitFor(() => expect(screen.getByRole("link", { name: /sign in/i })).toBeInTheDocument());
+  const call = (f.mock.calls as unknown as [string, RequestInit][]).find((c) => c[0] === "/auth/logout")!;
+  expect((call[1].headers as Record<string, string>)["X-CSRF-Token"]).toBe("tok-9");
+});
+
+it("401 from the request list returns to the signed-out view", async () => {
+  stub({
+    "/api/v1/me": json(200, me),
+    "/api/v1/requests": json(401, { code: "unauthenticated", message: "x" }),
+  });
+  render(<App />);
+  expect(await screen.findByRole("link", { name: /sign in/i })).toBeInTheDocument();
+  expect(screen.queryByText("a@example.com")).not.toBeInTheDocument();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+it("non-401 list failure shows an error and no false empty state", async () => {
+  stub({ "/api/v1/me": json(200, me), "/api/v1/requests": json(500, {}) });
+  render(<App />);
+  expect(await screen.findByRole("alert")).toHaveTextContent(/could not load requests/i);
+  expect(screen.queryByText("No requests.")).not.toBeInTheDocument();
+});
+
+it("shows a loading state while requests load, never 'No requests.'", async () => {
+  let release: (v: unknown) => void = () => {};
+  const pending = new Promise((r) => (release = r));
+  const f = vi.fn(async (url: string) =>
+    url === "/api/v1/me" ? json(200, me) : url === "/api/v1/requests" ? pending : json(404, {}),
+  );
+  vi.stubGlobal("fetch", f);
+  render(<App />);
+  expect(await screen.findByText(/loading requests/i)).toBeInTheDocument();
+  expect(screen.queryByText("No requests.")).not.toBeInTheDocument();
+  release(json(200, { items: [] }));
+  expect(await screen.findByText("No requests.")).toBeInTheDocument();
+});
+
+it("logout failure is shown, session stays signed in, button re-enabled", async () => {
+  stub({
+    "/api/v1/me": json(200, me),
+    "/api/v1/requests": json(200, { items: [] }),
+    "/auth/logout": json(500, {}),
+  });
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: /log ?out/i }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(/log ?out failed/i);
+  expect(screen.getByText("a@example.com")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /log ?out/i })).toBeEnabled();
+});
+
+it("logout shows progress and disables the button while in flight", async () => {
+  let release: (v: unknown) => void = () => {};
+  const pending = new Promise((r) => (release = r));
+  const f = vi.fn(async (url: string) =>
+    url === "/api/v1/me"
+      ? json(200, me)
+      : url === "/api/v1/requests"
+        ? json(200, { items: [] })
+        : url === "/auth/logout"
+          ? pending
+          : json(404, {}),
+  );
+  vi.stubGlobal("fetch", f);
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: /log ?out/i }));
+  expect(await screen.findByRole("button", { name: /logging out/i })).toBeDisabled();
+  release(json(204, null));
+  expect(await screen.findByRole("link", { name: /sign in/i })).toBeInTheDocument();
+});
+
+it("logout 401 means the session is already gone: signed out, no error", async () => {
+  stub({
+    "/api/v1/me": json(200, me),
+    "/api/v1/requests": json(200, { items: [] }),
+    "/auth/logout": json(401, {}),
+  });
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: /log ?out/i }));
+  expect(await screen.findByRole("link", { name: /sign in/i })).toBeInTheDocument();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+it("list error offers retry; success clears the error and shows the list", async () => {
+  let n = 0;
+  const f = vi.fn(async (url: string) =>
+    url === "/api/v1/me"
+      ? json(200, me)
+      : url === "/api/v1/requests"
+        ? ++n === 1
+          ? json(500, {})
+          : json(200, { items: [{ id: "r1", status: "ACTIVE" }] })
+        : json(404, {}),
+  );
+  vi.stubGlobal("fetch", f);
+  render(<App />);
+  expect(await screen.findByRole("alert")).toHaveTextContent(/could not load requests/i);
+  fireEvent.click(screen.getByRole("button", { name: /retry/i }));
+  expect(await screen.findByText("verified active")).toBeInTheDocument();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });

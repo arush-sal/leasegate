@@ -2,7 +2,8 @@
 
 - Status: Proposed (Phase 0 spike passed; owner approval pending)
 - Requirements: CORE-005, CORE-006, CORE-007, OPS-001, spec S8, T-24, T-25, T-26
-- Evidence: `docs/river-oss-vs-pro.md`, `tests/integration/river/`, `internal/jobs/`
+- Evidence: `docs/river-oss-vs-pro.md`, `tests/integration/river/`, `tests/integration/lifecycle/`, `internal/jobs/`
+- Phase 1 update (W3): the spike is replaced by the orchestration on the real schema; see "Phase 1" below.
 
 ## Decision
 
@@ -38,6 +39,58 @@ as the job runner. Do **not** depend on River Pro. Fill the gaps with LeaseGate 
    error is retried too; after `MaxAttempts` the job is `discarded` and the grant stays
    detector-visible (T-26). Ownership store errors also deny (fail closed).
 
+## Phase 1: provision flow, revoke flow, dead-letter archive
+
+Jobs (`internal/jobs/args.go`): `provision_grant` (priority 2), `revoke_grant` (priority 1, unique by
+`grant_id, op`), `recover_operation` (priority 1), `reconcile` and `discover_scope` (periodic, `RunOnStart`).
+Every step re-reads the grant, holds no transaction across a provider call, and commits
+`TransitionGrant` + `audit.Append` + `audit.Emit` in one short transaction that takes
+`pg_advisory_xact_lock(hashtext(edge_key))`; the `provider_operations` row (INTENT -> SENT -> CONFIRMED |
+NOT_APPLIED) is the lease. Provider readback comes first on every retry, so at-least-once delivery never
+repeats a mutation (T-25).
+
+**Provision**: PLANNED -> PREFLIGHT -> `Inspect`. A present edge that is not an exact broker-owned
+`PRESENT_VERIFIED` edge is recorded `OBSERVED` (never owned, never removable) and the grant is BLOCKED
+`ALREADY_HAS_ACCESS` (T-04); an exact broker-owned edge is shared (reference added under the assignment lock,
+PREFLIGHT -> VERIFYING, T-05). Otherwise `guard.Check` (fresh discovery-tag/selection evidence, ADR-0012) and
+then the provision policy check (`jobs.Authorizer`, W1's `AuthorizeProvision`; nil = DENY_POLICY_ERROR, T-24)
+must pass; the decision is recorded and the APPLY op INTENT plus PROVISIONING commit together. Apply is
+preceded by readback and a second `guard.Check` (TF-001). INVITED waits (River snooze) for acceptance; the
+clock starts only at a verified readback (VERIFYING -> ACTIVE sets `activated_at`, T-13). A readback that
+never verifies within `VerifyTimeout` is held with `VERIFY_TIMEOUT` and an alert, never ACTIVE. Holds before
+ACTIVE (`VERIFY_TIMEOUT`, provision-side `AMBIGUOUS_OWNERSHIP`) alert once per hold on `grant.at_risk`, not
+`revoke.overdue`: access may exist with no expiry clock, but nothing is overdue for revocation.
+
+**Revoke**: release this grant's reference under the assignment lock; other ACTIVE references => RELEASED
+`RELEASED_SHARED` (naming PROPOSED). Last reference => assignment REVOKING, REVOKE op INTENT,
+`guard.AuthorizeOwnedRevocation` (no OPA, T-24), readback, `Revoke`, VERIFY_REVOKE, `VerifyRevoke`: absent =>
+REVOKED, still present => back to REVOKING and a retryable `ErrStillPresent` (T-26). Readback attributes
+that differ from the recorded post-state => REVOKE_OVERDUE `AMBIGUOUS_OWNERSHIP`, assignment AMBIGUOUS, open
+drift event, alert, no delete (Round 38, **PROPOSED default**, T-32). Holds (reason only, state stays
+detector-visible, job cancelled, alert on `revoke.overdue`): `REVOKE_GUARD_DENIED`, `EVIDENCE_STALE` (owner
+decision: stale evidence holds revokes too), `REVOKE_PERMANENT_FAILURE`, `AMBIGUOUS_OWNERSHIP`. Reconcile
+never re-enqueues held grants or grants with a discarded revoke job; an operator retry does.
+
+**Reconciler** (spec 8.3 order): pure-SQL overdue detector (also a River-independent loop,
+`RunOverdueDetector`) -> ACTIVE past `expires_at` to EXPIRED + priority-1 revoke -> INTENT/SENT operations
+older than `JobTimeout` to `recover_operation` (readback first) -> invites past their deadline rolled back ->
+dead-letter sweep. An hourly `janitor` periodic job (same leader-elected periodic set) deletes expired idempotency keys.
+
+**Dead letters**: `DeadLetterHook` archives the final non-cancel attempt to `job_dead_letters`; the
+reconciler's SQL sweep copies every `discarded` `river_job` row (`ON CONFLICT DO NOTHING`), so rows the
+rescuer discards are archived too before River's cleaner (`DiscardedJobRetentionPeriod` =
+`LEASEGATE_JOBS_DISCARDED_RETENTION`, default 30 days) deletes them.
+
+**Outbox dispatcher**: `FOR UPDATE SKIP LOCKED` claim with a lease, delivery and DELIVERED mark in one tx
+only while the lease is still ours, exponential backoff, FAILED after `MaxAttempts`. Phase 1 sinks: portal
+(`notification_deliveries` for requester and beneficiary of the keyed grant/request) and the log. Message key
+= the grant or request ID.
+
+**Known limits**: `provision_grant` is unique including completed jobs, so an admin retry (BLOCKED -> PREFLIGHT)
+must insert with its own unique options (W1/Phase 5); a pending provider invitation is not cancelled on
+rollback (GitHub adapter, Phase 4); the worker binary has no provision authorizer until W1 wires
+`AuthorizeProvision`, so it blocks every new grant (owned revokes still run).
+
 ## Evidence (Postgres 18.7, commands in Reproduce below)
 
 - Rollback leaves no job; commit leaves exactly one that later runs.
@@ -52,7 +105,8 @@ as the job runner. Do **not** depend on River Pro. Fill the gaps with LeaseGate 
 
 ## Consequences / risks
 
-- Phase 1 TODO (deferred): per-grant advisory/row lock around read-call-write (concurrent `revoke` and `verify` jobs on one grant are not serialized in the spike) and per-provider queues.
+- Phase 1: per-edge advisory locks in short transactions plus versioned conditional transitions serialize
+  concurrent jobs on one grant or edge; per-provider queues are still deferred.
 
 - Rescue latency floor (about 15s election + 30s rescuer tick worst case) is acceptable against
   the 5-minute target but must be alerted on; a stuck leader delays rescue, not detection.
@@ -67,7 +121,8 @@ as the job runner. Do **not** depend on River Pro. Fill the gaps with LeaseGate 
 docker run -d --rm --name lg-p0-river-pg -e POSTGRES_PASSWORD=<random> -p 127.0.0.1:55432:5432 \
   postgres:18.7   # digest sha256:9f4fd4aa918f52ae3d6f3b687f1de90d8f867cd4d520021545a9a50c120eae3b
 LEASEGATE_TEST_DATABASE_URL='postgres://postgres:<password>@127.0.0.1:55432/postgres?sslmode=disable' \
-  go test -race -tags integration -count=1 -v ./tests/integration/river/... ./internal/jobs/...
+  go test -race -tags integration -count=1 -v ./tests/integration/... ./internal/jobs/...
+# or simply: make test-integration
 docker stop lg-p0-river-pg   # --rm removes it
 ```
 

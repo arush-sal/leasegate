@@ -33,6 +33,9 @@ const (
 	EdgeAbsent      EdgeState = "ABSENT"       // no record of the edge
 	EdgeBrokerOwned EdgeState = "BROKER_OWNED" // proven absent before a broker write
 	EdgeObserved    EdgeState = "OBSERVED"     // preexisting, never owned, never removed
+	// EdgeBrokerOwnedVerified is reported only for a share (Operation.Share):
+	// a broker-owned PRESENT_VERIFIED removable assignment with no open drift.
+	EdgeBrokerOwnedVerified EdgeState = "BROKER_OWNED_VERIFIED"
 )
 
 // EmergencyMaxDuration is the hard emergency cap; not configurable (spec 7.1).
@@ -66,6 +69,7 @@ type Evidence struct {
 type Edge struct {
 	BrokerCreated bool // absent-before-write proven and verified after write
 	Removable     bool // provider can remove exactly this edge; no ambiguity trigger open
+	Shareable     bool // broker-owned, PRESENT_VERIFIED, removable, no open drift: another grant may reference it
 }
 
 // Store is the server-side ownership registry. ok=false means no record.
@@ -84,10 +88,13 @@ type Operation struct {
 	ResourceKeys []string // caller's parent keys; must equal Store.EdgeParents as a set
 	EdgeKey      string
 	Destructive  bool // admin revoke via Check; owned expiry via AuthorizeOwnedRevocation
-	Emergency    bool
-	Admin        bool          // actor holds a server-verified admin role; never from policy output
-	Duration     time.Duration // grant length; ignored for destructive ops
-	Reason       string        // required for emergency and admin revoke
+	// Share adds a grant reference to an existing verified broker-owned
+	// assignment with no provider write (T-05). It never permits a write.
+	Share     bool
+	Emergency bool
+	Admin     bool          // actor holds a server-verified admin role; never from policy output
+	Duration  time.Duration // grant length; ignored for destructive ops
+	Reason    string        // required for emergency and admin revoke
 }
 
 // Snapshot is the trusted ownership view the guard used. Callers feed it to
@@ -129,10 +136,12 @@ func New(store Store, ttl time.Duration, now func() time.Time) (*Guard, error) {
 //
 // Grants (Destructive false) are only allowed onto an absent edge: any write
 // onto an existing edge is a provider upsert (GH-011, EKS K6b) and is refused.
+// A share (op.Share) is the one exception and writes nothing: it requires a
+// Shareable broker-owned edge, reported as EdgeBrokerOwnedVerified.
 // Emergency grants and destructive ops need op.Admin and a non-blank reason;
 // the owned-expiry path is AuthorizeOwnedRevocation, not Check.
 func (g *Guard) Check(ctx context.Context, op Operation) (Snapshot, error) {
-	return g.check(ctx, op, false)
+	return g.check(ctx, op, pathCheck)
 }
 
 // AuthorizeOwnedRevocation is the narrow expiry path that runs without OPA
@@ -140,17 +149,39 @@ func (g *Guard) Check(ctx context.Context, op Operation) (Snapshot, error) {
 // CONFIRMED_NON_TF evidence and a proven broker-owned removable edge; it never
 // removes a PROTECTED_TF edge.
 func (g *Guard) AuthorizeOwnedRevocation(ctx context.Context, resourceKeys []string, edgeKey string) error {
-	_, err := g.check(ctx, Operation{ResourceKeys: resourceKeys, EdgeKey: edgeKey, Destructive: true}, true)
+	_, err := g.check(ctx, Operation{ResourceKeys: resourceKeys, EdgeKey: edgeKey, Destructive: true}, pathOwnedRevoke)
 	return err
 }
 
-func (g *Guard) check(ctx context.Context, op Operation, expiry bool) (Snapshot, error) {
+// AuthorizeInvitationCancel is the narrow rollback path that withdraws a
+// pending invitation LeaseGate created (T-13/T-14), without OPA, admin or
+// reason. No edge exists yet, so no edge record is required; the caller proves
+// the invitation is its own (the APPLY's recorded INVITED outcome). It still
+// requires fresh CONFIRMED_NON_TF evidence and never touches a protected target.
+func (g *Guard) AuthorizeInvitationCancel(ctx context.Context, resourceKeys []string, edgeKey string) error {
+	_, err := g.check(ctx, Operation{ResourceKeys: resourceKeys, EdgeKey: edgeKey, Destructive: true}, pathInviteCancel)
+	return err
+}
+
+// checkPath selects which narrow path check runs for.
+type checkPath int
+
+const (
+	pathCheck        checkPath = iota // Check: grants and admin revokes
+	pathOwnedRevoke                   // AuthorizeOwnedRevocation
+	pathInviteCancel                  // AuthorizeInvitationCancel
+)
+
+func (g *Guard) check(ctx context.Context, op Operation, path checkPath) (Snapshot, error) {
 	snap := Snapshot{Terraform: Unknown, Edge: EdgeAbsent}
 	if g == nil {
 		return snap, fmt.Errorf("%w: guard not configured", ErrInvalidOperation)
 	}
 	if op.EdgeKey == "" || len(op.ResourceKeys) == 0 || slices.Contains(op.ResourceKeys, "") {
 		return snap, fmt.Errorf("%w: edge key and resource keys required", ErrInvalidOperation)
+	}
+	if op.Share && op.Destructive {
+		return snap, fmt.Errorf("%w: a share is not destructive", ErrInvalidOperation)
 	}
 
 	// Parents come from the Store, never the caller (Codex finding 1).
@@ -179,6 +210,8 @@ func (g *Guard) check(ctx context.Context, op Operation, expiry bool) (Snapshot,
 		return snap, errors.Join(tfErr, fmt.Errorf("%w: edge %q: %w", ErrOwnershipUnknown, op.EdgeKey, err))
 	case !ok:
 		snap.Edge = EdgeAbsent
+	case op.Share && edgeRec.BrokerCreated && edgeRec.Shareable:
+		snap.Edge = EdgeBrokerOwnedVerified
 	case edgeRec.BrokerCreated:
 		snap.Edge = EdgeBrokerOwned
 	default:
@@ -188,17 +221,21 @@ func (g *Guard) check(ctx context.Context, op Operation, expiry bool) (Snapshot,
 		return snap, tfErr
 	}
 
-	privileged := op.Emergency || (op.Destructive && !expiry)
+	privileged := op.Emergency || (op.Destructive && path == pathCheck)
 	switch {
 	case privileged && !op.Admin:
 		return snap, ErrAdminRequired
 	case privileged && strings.TrimSpace(op.Reason) == "":
 		return snap, ErrReasonRequired
+	case path == pathInviteCancel:
+		// Only the invitation is withdrawn; no edge is touched.
 	case op.Destructive:
 		if !ok || !edgeRec.BrokerCreated || !edgeRec.Removable {
 			return snap, fmt.Errorf("%w: %q", ErrUnsafeRevocation, op.EdgeKey)
 		}
-	case ok:
+	case op.Share && snap.Edge != EdgeBrokerOwnedVerified:
+		return snap, fmt.Errorf("%w: %q is %s, not a verified broker-owned assignment to share", ErrEdgeExists, op.EdgeKey, snap.Edge)
+	case ok && !op.Share:
 		return snap, fmt.Errorf("%w: %q is %s", ErrEdgeExists, op.EdgeKey, snap.Edge)
 	case op.Duration <= 0:
 		return snap, fmt.Errorf("%w: duration must be positive", ErrInvalidOperation)

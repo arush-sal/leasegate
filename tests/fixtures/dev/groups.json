@@ -1,0 +1,6 @@
+{
+  "admins@example.com": ["alice@example.com"],
+  "platform-approvers@example.com": ["alice@example.com"],
+  "engineers@example.com": ["alice@example.com", "bob@example.com"],
+  "auditors@example.com": ["carol@example.com"]
+}

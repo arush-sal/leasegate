@@ -17,6 +17,7 @@ spec:
     spec:
       serviceAccountName: {{ include "leasegate.sa" . }}
       {{- include "leasegate.common" . | nindent 6 }}
+      {{- include "leasegate.volumes" . | nindent 6 }}
       containers:
         - name: api
           image: {{ include "leasegate.image" . | quote }}
@@ -26,8 +27,10 @@ spec:
           env: {{ include "leasegate.env" . | nindent 12 }}
           ports:
             - {name: http, containerPort: 8080}
+            - {name: metrics, containerPort: 9090}
           livenessProbe: {httpGet: {path: /health/live, port: http}}
           readinessProbe: {httpGet: {path: /health/ready, port: http}}
+          {{- include "leasegate.volumeMounts" . | nindent 10 }}
           securityContext: {{ include "leasegate.containerSecurity" . | nindent 12 }}
           {{- with .Values.api.resources }}
           resources: {{ toYaml . | nindent 12 }}

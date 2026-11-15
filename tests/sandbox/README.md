@@ -8,7 +8,7 @@ the account/org/cluster, principals, operations and cleanup owner.
 
 Operation and test IDs refer to `docs/provider-capability-matrix.md` (I*, K*, H*, D*)
 and spec 14.2 (T-xx). Ownership rules: `docs/grant-ownership.md`,
-`docs/terraform-ownership.md`.
+`docs/terraform-ownership.md` (state-export parts superseded by ADR-0012).
 
 ## 0. Rules for every gate
 
@@ -21,41 +21,27 @@ and spec 14.2 (T-xx). Ownership rules: `docs/grant-ownership.md`,
 | Cleanup proof | Read-only listing after cleanup showing every fixture absent; attach to evidence |
 | Stop condition | Any unexpected change to a non-fixture object: stop, record, notify owner |
 
-## GATE-001 Terraform ownership detection (resources + edges) - PENDING AUTHORIZATION
+## GATE-001 Discovery-tag and admin-selection protection - PENDING AUTHORIZATION
+
+Superseded design (owner decision 2026-11-15, ADR-0012): LeaseGate does **not** ingest Terraform or OpenTofu state, so the
+state-export steps of the Phase 0 plan are dropped. Protection comes only from the admin-configured discovery tag
+(`approved_provider_scopes.protect_tag_key/value`) and admin selection (MANAGEABLE or EXCLUDED).
 
 Owner inputs:
 
 | Input | Purpose |
 |---|---|
-| List of every TF/OpenTofu workspace + backend covering the sandbox account, org, cluster | Coverage attestation |
-| Sanitized `terraform show -json` exports + manifest (account, region, org per alias) | Ingestion |
-| TF-managed fixtures: `aws_iam_user`, `aws_iam_group` with `aws_iam_group_membership` (exclusive), a policy under `aws_iam_policy_attachment` (exclusive), `aws_eks_access_entry` + association, `github_repository` with `github_repository_collaborators`, `github_team` with `github_team_members` | Positive protection cases |
-| Matching non-TF fixtures of each kind | `CONFIRMED_NON_TF` path |
+| Sandbox account, org and cluster, and the protect tag key/value to configure per scope | Scope approval |
+| Fixtures of each kind carrying the protect tag (user, group, policy attachment, EKS access entry, GitHub repo collaborator, team membership) | Positive protection cases |
+| Matching untagged fixtures, admin-selected MANAGEABLE | Mutation-eligible path |
+| An untagged fixture left unselected, and one EXCLUDED | Fail-closed path |
 
-Read-only steps (owner runs export; LeaseGate only reads files and APIs):
+Read-only steps use the list commands of GATE-002 to GATE-004 to confirm tags and edges.
 
-```sh
-terraform show -json > ws.json                       # owner, per workspace
-jq 'def mods: ., (.child_modules[]? | mods);
-    [.values.root_module | mods | .resources[]? | select(.mode=="managed") | .type]
-    | group_by(.) | map({type: .[0], count: length})' ws.json
-aws sts get-caller-identity
-aws iam list-attached-user-policies --user-name <user>
-aws iam list-groups-for-user --user-name <user>
-aws iam get-group --group-name <group>
-aws eks list-access-entries --cluster-name <cluster>
-gh api --method GET "/repos/<org>/<repo>/collaborators?affiliation=direct" --paginate
-gh api --method GET "/orgs/<org>/teams/<team>/members" --paginate
-```
-
-Pass criteria: every TF fixture and every edge under an exclusive/authoritative
-resource classified `PROTECTED_TF`; non-TF fixtures `CONFIRMED_NON_TF` only with
-attestation; removing attestation or aging past TTL yields `UNKNOWN` and blocks (T-01,
-T-02). Affected-inventory counts reported (spec 2).
-
-Mutation steps needing written authorization: broker attempts against each TF fixture
-must be **refused by the Go guard before any provider call** (verify with CloudTrail /
-GitHub audit log that no write call was made). No write to TF fixtures is ever authorized.
+Pass criteria: a tagged resource, and every edge touching a tagged parent, is protected (tag wins over selection); untagged
+MANAGEABLE resources with fresh evidence are eligible; unselected, EXCLUDED, undiscovered or stale-evidence targets are blocked
+before any provider call, for grants and revokes (T-01, T-02, T-29, T-31). Verify with CloudTrail or the GitHub audit log
+that no write call was made for blocked targets. No write to a tagged fixture is ever authorized.
 
 ## GATE-002 IAM attach/remove, group membership, role trust - PENDING AUTHORIZATION
 

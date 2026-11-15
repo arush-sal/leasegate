@@ -15,6 +15,8 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/arush-sal/leasegate/internal/policy"
 	"github.com/arush-sal/leasegate/policies"
 )
@@ -30,10 +32,13 @@ func load(t *testing.T, fsys fs.FS) *policy.Engine {
 	return e
 }
 
-// bundle builds a test bundle whose three entrypoints all use decision.
+// schemaFile declares the input schema version the test bundles accept.
+var schemaFile = &fstest.MapFile{Data: []byte("package leasegate.lib\n\ninput_schema_version := \"" + policy.SchemaVersion + "\"\n")}
+
+// bundle builds a test bundle whose entrypoints all use decision.
 func bundle(decision string) fstest.MapFS {
-	m := fstest.MapFS{}
-	for _, pkg := range []string{"request", "emergency", "admin"} {
+	m := fstest.MapFS{"leasegate/lib/schema.rego": schemaFile}
+	for _, pkg := range []string{"request", "emergency", "admin", "approval", "provision"} {
 		m["leasegate/"+pkg+"/p.rego"] = &fstest.MapFile{Data: []byte("package leasegate." + pkg + "\n\n" + decision + "\n")}
 	}
 	return m
@@ -131,6 +136,23 @@ func TestLoadRejectsInvalidBundles(t *testing.T) {
 	}
 }
 
+// The API and worker reject a bundle written for another input schema (spec 7.4).
+func TestLoadRejectsSchemaMismatch(t *testing.T) {
+	for name, lib := range map[string]*fstest.MapFile{
+		"older schema":   {Data: []byte("package leasegate.lib\n\ninput_schema_version := \"1\"\n")},
+		"number":         {Data: []byte("package leasegate.lib\n\ninput_schema_version := 2\n")},
+		"no declaration": {Data: []byte("package leasegate.lib\n\nother := 1\n")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := bundle(allowAll)
+			b["leasegate/lib/schema.rego"] = lib
+			if _, err := policy.Load(context.Background(), b, evalTimeout); err == nil || !strings.Contains(err.Error(), "schema") {
+				t.Fatalf("mismatched schema loaded: %v", err)
+			}
+		})
+	}
+}
+
 func mergeFS(a, b fstest.MapFS) fstest.MapFS {
 	for k, v := range b {
 		a[k] = v
@@ -214,6 +236,10 @@ func TestEvaluateRecordsDecision(t *testing.T) {
 	if a.ID == "" || a.ID == b.ID {
 		t.Fatalf("decision IDs not unique: %q %q", a.ID, b.ID)
 	}
+	// policy_decisions.id is a uuid column: the server decision ID must parse as one.
+	if _, err := uuid.Parse(a.ID); err != nil {
+		t.Fatalf("decision ID %q is not a UUID: %v", a.ID, err)
+	}
 	if a.PolicyRevision != e.Digest() || a.Entrypoint != policy.EntrypointRequest {
 		t.Fatalf("decision not bound to bundle: %+v", a)
 	}
@@ -264,6 +290,8 @@ func TestFixtures(t *testing.T) {
 		"request":   policy.EntrypointRequest,
 		"emergency": policy.EntrypointEmergency,
 		"admin":     policy.EntrypointAdmin,
+		"approval":  policy.EntrypointApproval,
+		"provision": policy.EntrypointProvision,
 	}
 	files, err := fs.Glob(fixtureFS, "*/*/*/input.json")
 	if err != nil || len(files) == 0 {

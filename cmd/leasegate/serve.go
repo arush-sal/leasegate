@@ -6,40 +6,144 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
+	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/arush-sal/leasegate/internal/api"
+	"github.com/arush-sal/leasegate/internal/auth"
+	"github.com/arush-sal/leasegate/internal/auth/oidc"
+	authpolicy "github.com/arush-sal/leasegate/internal/auth/policy"
+	"github.com/arush-sal/leasegate/internal/auth/session"
+	"github.com/arush-sal/leasegate/internal/config"
+	"github.com/arush-sal/leasegate/internal/guard"
 	"github.com/arush-sal/leasegate/internal/httpserver"
+	"github.com/arush-sal/leasegate/internal/jobs"
+	"github.com/arush-sal/leasegate/internal/observability"
+	"github.com/arush-sal/leasegate/internal/policy"
+	"github.com/arush-sal/leasegate/internal/storage/postgres"
+	"github.com/arush-sal/leasegate/internal/storage/postgres/db"
 	"github.com/arush-sal/leasegate/internal/webui"
+	"github.com/arush-sal/leasegate/policies"
 )
 
+// getenv is the configuration source (tests replace it).
+var getenv = os.Getenv
+
+// serve runs the public API + UI on HTTPAddr and metrics on MetricsAddr. It
+// refuses to start on invalid config, an unreachable database or a policy
+// bundle that fails to load or differs from the build digest (no fallback).
 func serve(args []string, stdout, stderr io.Writer) int {
 	fl := flag.NewFlagSet("serve", flag.ContinueOnError)
 	fl.SetOutput(stderr)
-	addr := fl.String("addr", ":8080", "listen address")
+	addr := fl.String("addr", "", "listen address (default LEASEGATE_HTTP_ADDR)")
 	if err := fl.Parse(args); err != nil {
 		return 2
 	}
-	ui, _ := webui.FS()
-	srv := httpserver.NewServer(*addr, httpserver.New(httpserver.Config{Version: version, Commit: commit, UIMode: uiMode, UI: ui}))
+	fail := func(err error) int { fmt.Fprintf(stderr, "leasegate serve: %v\n", err); return 1 }
+	cfg, err := config.Load(getenv)
+	if err != nil {
+		return fail(err)
+	}
+	if *addr != "" {
+		cfg.HTTPAddr = *addr
+	}
+	log := observability.NewLogger(stderr, cfg.LogLevel)
+	slog.SetDefault(log) // nothing may log around the redacting logger
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	errc := make(chan error, 1)
+
+	store, err := postgres.Open(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return fail(err)
+	}
+	defer store.Pool.Close()
+	engine, err := policy.Load(ctx, policies.Bundle, cfg.Policy.EvalTimeout)
+	if err != nil {
+		return fail(err)
+	}
+	if policyDigest != "none" && engine.Digest() != policyDigest {
+		return fail(fmt.Errorf("embedded policy digest %s != build digest %s", engine.Digest(), policyDigest))
+	}
+	g, err := guard.New(postgres.NewGuardStore(db.New(store.Pool)), cfg.Guard.EvidenceTTL, nil)
+	if err != nil {
+		return fail(err)
+	}
+	ins, err := jobs.NewInsertClient(store.Pool)
+	if err != nil {
+		return fail(err)
+	}
+	sessions, authHandler, err := newSessions(ctx, cfg, store, log)
+	if err != nil {
+		return fail(err)
+	}
+	reg := prometheus.NewRegistry()
+	metrics := observability.NewMetrics(reg)
+	observability.RegisterDBCollector(reg, store.Pool)
+	health := observability.NewHealth(map[string]observability.Check{
+		"database":   func(ctx context.Context) error { return store.Pool.Ping(ctx) },
+		"migrations": migrationsAtHead(store),
+	})
+
+	apiHandler := api.New(api.Deps{
+		Store: store, Jobs: ins, Sessions: sessions, Logger: log, Metrics: metrics,
+		Authz:   &policy.Authorizer{Engine: engine, Guard: g, MaxRoleAge: cfg.Policy.MaxRoleAge},
+		Version: version, Commit: commit, UIMode: uiMode,
+		DefaultDuration: cfg.Policy.DefaultRequestDuration, WritesPerMinute: cfg.RateLimit.WritesPerActorPerMinute,
+	})
+	ui, _ := webui.FS()
+	srv := httpserver.NewServer(cfg.HTTPAddr, httpserver.New(httpserver.Config{Version: version, Commit: commit, UIMode: uiMode,
+		UI: ui, API: apiHandler, Auth: authHandler, Ready: health.Ready()}))
+	msrv := httpserver.NewServer(cfg.MetricsAddr, observability.MetricsHandler(reg)) // never on the public mux
+
+	errc := make(chan error, 2)
 	go func() { errc <- srv.ListenAndServe() }()
-	fmt.Fprintf(stdout, "leasegate serve: listening on %s ui=%s\n", *addr, uiMode)
+	go func() { errc <- msrv.ListenAndServe() }()
+	fmt.Fprintf(stdout, "leasegate serve: listening on %s (metrics %s) ui=%s policy=%s\n", cfg.HTTPAddr, cfg.MetricsAddr, uiMode, engine.Digest())
+	code := 0
 	select {
 	case err := <-errc:
 		fmt.Fprintf(stderr, "leasegate serve: %v\n", err)
-		return 1
+		code = 1
 	case <-ctx.Done():
 	}
 	shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if err := srv.Shutdown(shutCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		fmt.Fprintf(stderr, "leasegate serve: shutdown: %v\n", err)
-		return 1
+	for _, s := range []*http.Server{srv, msrv} {
+		if err := s.Shutdown(shutCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			fmt.Fprintf(stderr, "leasegate serve: shutdown: %v\n", err)
+			code = 1
+		}
 	}
-	return 0
+	return code
+}
+
+// newSessions builds the session layer (W2's session.Manager) and its /auth
+// routes. OIDC discovery and the group directory must be reachable and valid
+// at startup; there is no fallback.
+func newSessions(ctx context.Context, cfg config.Config, store *postgres.Store, log *slog.Logger) (api.Sessions, http.Handler, error) {
+	oc, err := oidc.New(ctx, oidc.Config{Issuer: cfg.OIDC.Issuer, ClientID: cfg.OIDC.ClientID,
+		ClientSecret: cfg.OIDC.ClientSecret, RedirectURL: cfg.OIDC.RedirectURL})
+	if err != nil {
+		return nil, nil, err
+	}
+	gv, err := auth.NewGroupVerifier(cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	a := cfg.Auth
+	pol := authpolicy.New(authpolicy.Config{AllowedDomains: a.AllowedDomains, AllowedConnectors: a.AllowedConnectors,
+		AllowAnyDomainUser: a.AllowAnyDomainUser, AllowedUsers: a.AllowedUsers, AllowedGroups: a.AllowedGroups,
+		AdminUsers: a.AdminUsers, AdminGroups: a.AdminGroups, ApproverUsers: a.ApproverUsers, ApproverGroups: a.ApproverGroups,
+		AuditorUsers: a.AuditorUsers, AuditorGroups: a.AuditorGroups, SelfApproveUsers: a.SelfApproveUsers,
+		CacheTTL: a.GroupCacheTTL, StaleGrace: a.GroupStaleGrace}, gv)
+	m := session.NewManager(store, oc, pol, cfg.Session, cfg.PublicURL, nil, log)
+	mux := http.NewServeMux()
+	m.Routes(mux)
+	return m, mux, nil
 }

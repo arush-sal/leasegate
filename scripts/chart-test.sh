@@ -18,5 +18,34 @@ for mode in embedded standalone; do
     [[ "$img" == *"@$want" ]] || bad "$mode: image $img does not use the $mode digest"
   done
   yq -r 'select(.kind=="NetworkPolicy").spec.egress[]?.to[]? | select(.podSelector.matchLabels."k8s-app"=="kube-dns") | .namespaceSelector.matchLabels."kubernetes.io/metadata.name"' <<<"$out" | grep -qx kube-system || bad "$mode: DNS egress not scoped to kube-system"
+  # Config-contract env (internal/config): same set on api, worker and migrate, production only, secrets by reference.
+  full="$(helm template rel $c -f $v --set frontend.mode=$mode --set image.embedded.digest=$d1 --set image.headless.digest=$d2 \
+    --set directory.adminSubject=admin@example.com --set directory.serviceAccount.existingSecret=lg-sa \
+    --set 'auth.adminGroups={admins@example.com,ops@example.com}' --set tuning.LEASEGATE_JOBS_GRACE=10m)"
+  envof() { yq -r "select(.kind==\"$1\" and .metadata.name==\"$2\").spec.template.spec.containers[0].env[] | .name + \"=\" + (.value // (\"secret:\" + .valueFrom.secretKeyRef.name))" <<<"$full"; }
+  for w in "Deployment rel-api" "Deployment rel-worker" "Job rel-migrate"; do
+    e="$(envof $w)"
+    for want in LEASEGATE_ENV=production LEASEGATE_PUBLIC_URL=https://lg.example.com LEASEGATE_OIDC_ISSUER=https://dex.example.com \
+      LEASEGATE_OIDC_CLIENT_SECRET=secret:lg-dex LEASEGATE_SESSION_AUDIT_PSEUDONYM_KEY=secret:lg-audit LEASEGATE_DATABASE_URL=secret:lg-db LEASEGATE_METRICS_ADDR=:9090 \
+      LEASEGATE_AUTH_ADMIN_GROUPS=admins@example.com,ops@example.com LEASEGATE_AUTH_ALLOWED_CONNECTORS=google \
+      LEASEGATE_DIRECTORY_MODE=google LEASEGATE_DIRECTORY_ADMIN_SUBJECT=admin@example.com \
+      LEASEGATE_DIRECTORY_SERVICE_ACCOUNT_FILE=/var/run/leasegate/directory/service-account.json LEASEGATE_JOBS_GRACE=10m; do
+      grep -qxF "$want" <<<"$e" || bad "$mode: $w lacks env $want"
+    done
+    grep -q 'LEASEGATE_DEX_\|PROVIDERS_MODE\|INSECURE_DEV\|DIRECTORY_STATIC' <<<"$e" && bad "$mode: $w sets a stale or dev-only env"
+  done
+  [ "$(yq -r 'select(.kind=="Deployment" or .kind=="Job").spec.template.spec.volumes[]?.secret.secretName' <<<"$full" | grep -cx lg-sa)" = 3 ] \
+    || bad "$mode: service-account Secret not mounted on api, worker and migrate"
+  for dep in rel-api rel-worker; do # per Deployment: a missing port on one must not hide behind the other
+    yq -r "select(.kind==\"Deployment\" and .metadata.name==\"$dep\").spec.template.spec.containers[0].ports[]? | select(.name==\"metrics\") | .containerPort" <<<"$full" | grep -x 9090 >/dev/null || bad "$mode: $dep metrics port missing"
+  done
+  yq -r 'select(.kind=="Service") | .spec.ports[] | select(.port == 9090 or .name == "metrics")' <<<"$full" 2>/dev/null | grep . >/dev/null && bad "$mode: a Service exposes metrics"
+  if helm template rel $c -f $v --set tuning.LEASEGATE_ENV=dev >/dev/null 2>&1; then bad "$mode: tuning may override LEASEGATE_ENV"; fi
+  if helm template rel $c -f $v --set tuning.LEASEGATE_PROVIDERS_MODE=mock >/dev/null 2>&1; then bad "$mode: tuning may set PROVIDERS_MODE"; fi
+  for n in LEASEGATE_AUTH_ADMIN_GROUPS LEASEGATE_AUTH_ALLOW_ANY_DOMAIN_USER LEASEGATE_HTTP_ADDR LEASEGATE_PROVIDERS_MOCK_STATE_PATH \
+    LEASEGATE_DATABASE_URL_FILE LEASEGATE_SESSION_AUDIT_PSEUDONYM_KEY LEASEGATE_OIDC_CLIENT_SECRET_FILE LEASEGATE_DIRECTORY_SERVICE_ACCOUNT_FILE; do
+    if helm template rel $c -f $v --set tuning.$n=x >/dev/null 2>&1; then bad "$mode: tuning may override $n"; fi
+  done
+  if helm template rel $c -f $v --set publicUrl= >/dev/null 2>&1; then bad "$mode: publicUrl is not required"; fi
 done
 exit $fail

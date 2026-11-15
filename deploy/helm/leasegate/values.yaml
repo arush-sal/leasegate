@@ -50,6 +50,53 @@ dex:
     key: client-secret
   redirectUrl: ""       # required, https://<host>/auth/callback
 
+# Key for the HMAC pseudonyms in login-denial audit events (ADR-0013): a Secret holding >= 32 random bytes.
+session:
+  auditPseudonymKey:
+    existingSecret: ""  # required
+    key: audit-pseudonym-key
+
+# Public origin users reach (LEASEGATE_PUBLIC_URL); must be https in production.
+publicUrl: ""         # required, e.g. https://leasegate.example.com
+logLevel: info        # debug | info | warn | error
+
+# Prometheus metrics listener (never on the public port). No Service/Ingress exposes it: scrape pods directly.
+metrics:
+  addr: ":9090"
+
+# Who may sign in and which roles they get (LEASEGATE_AUTH_*). Lists are comma-joined into one env var each.
+auth:
+  allowedDomains: []
+  allowedConnectors: [google]
+  allowedUsers: []
+  allowedGroups: []
+  adminUsers: []
+  adminGroups: []
+  approverUsers: []
+  approverGroups: []
+  auditorUsers: []
+  auditorGroups: []
+  selfApproveUsers: []
+  allowAnyDomainUser: false
+
+# Google Workspace group verification. The service-account key JSON comes from an existing Secret mounted as a file.
+# directory.mode "static" is dev-only and rejected by the config in production, so it is not offered here.
+directory:
+  mode: google
+  adminSubject: ""    # Workspace admin the service account impersonates (domain-wide delegation)
+  baseUrl: ""         # optional Admin SDK base URL override
+  serviceAccount:
+    existingSecret: ""
+    key: service-account.json
+
+# Remaining tunables as LEASEGATE_* name: value (LEASEGATE_JOBS_GRACE, LEASEGATE_SESSION_IDLE_TTL, LEASEGATE_GUARD_EVIDENCE_TTL,
+# LEASEGATE_POLICY_EVAL_TIMEOUT, LEASEGATE_OUTBOX_POLL_EVERY, LEASEGATE_RATE_LIMIT_WRITES_PER_ACTOR_PER_MINUTE, ...).
+# Names the chart sets itself (secrets, URLs, ENV, PROVIDERS_MODE, dev-only knobs) are rejected at render time.
+tuning: {}
+
+# Phase 1 ships only the mock provider and the config rejects it in production, so a production install of this
+# chart is expected to fail closed at startup until real adapters land (Phases 2-4).
+
 serviceAccount:
   create: true
   name: ""
