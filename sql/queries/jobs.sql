@@ -1,0 +1,115 @@
+-- Worker and orchestration queries (W3). river_job is not in the sqlc schema
+-- (rivermigrate owns it), so queries touching it are plain SQL in internal/jobs.
+
+-- name: LockEdge :exec
+-- Per-edge advisory lock, held only for the enclosing short transaction.
+SELECT pg_advisory_xact_lock(hashtext(@edge_key::text));
+
+-- name: SetGrantReason :one
+-- Reason-only hold (no state change); versioned like a transition.
+UPDATE grants SET reason_code = @reason_code, version = version + 1, updated_at = now()
+WHERE id = @id AND version = @version
+RETURNING *;
+
+-- name: LatestOperation :one
+SELECT * FROM provider_operations WHERE grant_id = $1 AND kind = $2 ORDER BY created_at DESC, id DESC LIMIT 1;
+
+-- name: InsertGrantPlan :exec
+INSERT INTO grant_plans (grant_id, approved_diff_hash, diff, preflight_evidence, evidence_digest, rollback)
+VALUES ($1, $2, $3, $4, $5, $6)
+ON CONFLICT (grant_id) DO NOTHING;
+
+-- name: GrantAssignment :one
+-- The live assignment this grant holds (or held) a reference on.
+SELECT a.* FROM provider_assignments a JOIN grant_assignment_refs r ON r.assignment_id = a.id
+WHERE r.grant_id = $1 AND a.state <> 'REMOVED_VERIFIED'
+ORDER BY r.created_at DESC LIMIT 1;
+
+-- name: ReleaseGrantRefs :exec
+UPDATE grant_assignment_refs SET state = 'RELEASED', released_at = now()
+WHERE grant_id = $1 AND assignment_id = $2 AND state = 'ACTIVE';
+
+-- name: CountActiveRefs :one
+SELECT count(*) FROM grant_assignment_refs WHERE assignment_id = $1 AND state = 'ACTIVE';
+
+-- name: SetAssignmentState :exec
+UPDATE provider_assignments SET state = @state, lock_version = lock_version + 1, updated_at = now(),
+  removable = CASE WHEN @state::text = 'AMBIGUOUS' THEN false ELSE removable END
+WHERE id = @id;
+
+-- name: InsertDriftEvent :exec
+INSERT INTO drift_events (provider, edge_key, assignment_id, kind, expected, observed)
+VALUES ($1, $2, $3, $4, $5, $6);
+
+-- name: InsertInvite :exec
+INSERT INTO invites (grant_id, provider_invitation_id, deadline, evidence) VALUES ($1, $2, $3, $4)
+ON CONFLICT (provider_invitation_id) DO NOTHING;
+
+-- name: AcceptInvites :exec
+UPDATE invites SET state = 'ACCEPTED', accepted_at = now() WHERE grant_id = $1 AND state = 'PENDING';
+
+-- name: ExpiredInviteGrants :many
+SELECT DISTINCT g.id, g.version FROM grants g JOIN invites i ON i.grant_id = g.id
+WHERE g.state = 'INVITED' AND i.state = 'PENDING' AND i.deadline < now();
+
+-- name: ExpireInvites :exec
+UPDATE invites SET state = 'EXPIRED' WHERE grant_id = $1 AND state = 'PENDING';
+
+-- name: OverdueGrants :many
+-- Pure-SQL overdue detector input (spec 6.2): watched states past expires_at + grace.
+SELECT id, version FROM grants
+WHERE state IN ('ACTIVE', 'EXPIRED', 'REVOKING', 'VERIFY_REVOKE')
+  AND expires_at + make_interval(secs => @grace_seconds::float8) < now()
+ORDER BY expires_at
+FOR UPDATE SKIP LOCKED;
+
+-- name: ExpiredActiveGrants :many
+SELECT id, version FROM grants WHERE state = 'ACTIVE' AND expires_at <= now()
+ORDER BY expires_at
+FOR UPDATE SKIP LOCKED;
+
+-- name: StaleOperations :many
+-- In-flight provider operations nobody touched for longer than the job timeout.
+SELECT id FROM provider_operations
+WHERE state IN ('INTENT', 'SENT') AND updated_at < now() - make_interval(secs => @older_seconds::float8)
+ORDER BY updated_at;
+
+-- name: ArchiveDeadLetter :exec
+INSERT INTO job_dead_letters (river_job_id, kind, args, errors, finalized_at) VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT (river_job_id) DO NOTHING;
+
+-- name: ApprovedScopes :many
+SELECT * FROM approved_provider_scopes WHERE status = 'approved' ORDER BY provider, scope_key;
+
+-- name: ClaimOutbox :many
+-- Lease up to @max ready rows; a lease that expired is reclaimable.
+UPDATE outbox SET lease_owner = @owner, lease_until = now() + make_interval(secs => @lease_seconds::float8),
+  attempts = attempts + 1
+WHERE id IN (
+  SELECT o.id FROM outbox o
+  WHERE o.state = 'PENDING' AND o.next_attempt_at <= now() AND (o.lease_until IS NULL OR o.lease_until < now())
+  ORDER BY o.next_attempt_at, o.id
+  LIMIT @max
+  FOR UPDATE SKIP LOCKED)
+RETURNING *;
+
+-- name: MarkOutboxDelivered :execrows
+UPDATE outbox SET state = 'DELIVERED', delivered_at = now(), lease_owner = NULL, lease_until = NULL, last_error = NULL
+WHERE id = @id AND lease_owner = @owner AND state = 'PENDING';
+
+-- name: FailOutbox :execrows
+UPDATE outbox SET lease_owner = NULL, lease_until = NULL, last_error = @last_error, retry_class = @retry_class,
+  next_attempt_at = now() + make_interval(secs => @backoff_seconds::float8),
+  state = CASE WHEN @give_up::boolean THEN 'FAILED' ELSE 'PENDING' END
+WHERE id = @id AND lease_owner = @owner AND state = 'PENDING';
+
+-- name: OutboxRecipients :many
+-- Portal recipients: requester and beneficiary of the grant's or request's request.
+SELECT DISTINCT unnest(ARRAY[r.requester_id, r.beneficiary_id])::uuid AS recipient_id
+FROM requests r LEFT JOIN grants g ON g.request_id = r.id
+WHERE r.id = @entity_id OR g.id = @entity_id;
+
+-- name: InsertDelivery :exec
+INSERT INTO notification_deliveries (outbox_id, channel, recipient_id, template, attempts, state, delivered_at, evidence)
+VALUES ($1, 'portal', $2, $3, 1, 'DELIVERED', now(), $4)
+ON CONFLICT (outbox_id, channel, recipient_id) DO NOTHING;
