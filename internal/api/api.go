@@ -133,7 +133,7 @@ func New(d Deps) http.Handler {
 	if d.WritesPerMinute <= 0 {
 		d.WritesPerMinute = 30
 	}
-	s := &server{d: d, limiter: &limiter{per: d.WritesPerMinute, m: map[uuid.UUID]*rate.Limiter{}}}
+	s := &server{d: d, limiter: newLimiter(d.WritesPerMinute)}
 	cop := http.NewCrossOriginProtection()
 	mux := http.NewServeMux()
 	for _, rt := range table {
@@ -195,22 +195,41 @@ func validKey(k string) bool {
 }
 
 // limiter is the per-actor write budget; allow returns the refill interval for Retry-After.
-// ponytail: in-process map, never pruned, per replica; move to a shared store if replicas or actor counts grow.
+// Actors idle for a full refill window (one minute) hold a full bucket, the
+// same as a new limiter, so a sweep at most once a minute drops them.
+// ponytail: in-process map, per replica; move to a shared store if replicas grow.
 type limiter struct {
-	mu  sync.Mutex
-	per int
-	m   map[uuid.UUID]*rate.Limiter
+	mu    sync.Mutex
+	per   int
+	m     map[uuid.UUID]*actorBudget
+	swept time.Time
 }
+
+type actorBudget struct {
+	lim  *rate.Limiter
+	seen time.Time
+}
+
+func newLimiter(per int) *limiter { return &limiter{per: per, m: map[uuid.UUID]*actorBudget{}} }
 
 func (l *limiter) allow(id uuid.UUID, now time.Time) (time.Duration, bool) {
 	l.mu.Lock()
-	lim, ok := l.m[id]
-	if !ok {
-		lim = rate.NewLimiter(rate.Every(time.Minute/time.Duration(l.per)), l.per)
-		l.m[id] = lim
+	defer l.mu.Unlock()
+	if now.Sub(l.swept) >= time.Minute {
+		for k, b := range l.m {
+			if now.Sub(b.seen) >= time.Minute {
+				delete(l.m, k)
+			}
+		}
+		l.swept = now
 	}
-	l.mu.Unlock()
-	return time.Minute / time.Duration(l.per), lim.AllowN(now, 1)
+	b, ok := l.m[id]
+	if !ok {
+		b = &actorBudget{lim: rate.NewLimiter(rate.Every(time.Minute/time.Duration(l.per)), l.per)}
+		l.m[id] = b
+	}
+	b.seen = now
+	return time.Minute / time.Duration(l.per), b.lim.AllowN(now, 1)
 }
 
 type correlationKey struct{}
