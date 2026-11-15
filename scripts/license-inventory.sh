@@ -37,3 +37,10 @@ fs.writeFileSync(process.argv[2],rows.sort().join("\n")+"\n")' "$out/dist-sm" "$
 echo "bundled:"; grep '|bundled|' "$out/npm-all.txt"
 echo "-- copyleft/unknown in bundled:"; grep '|bundled|' "$out/npm-all.txt" | grep -E 'GPL|MPL|EPL|CDDL|UNKNOWN' || echo none
 echo "-- license counts, all npm (dev included):"; cut -d'|' -f3 "$out/npm-all.txt" | sort | uniq -c | sort -rn
+
+echo "== LICENSE fidelity: terms must equal canonical BSL 1.1 (SPDX text); only the Parameters block may differ"
+if curl -sfL https://raw.githubusercontent.com/spdx/license-list-data/main/text/BUSL-1.1.txt -o "$out/busl.txt"; then
+  norm() { perl -CSD -pe 's/[\x{201c}\x{201d}]/"/g; s/\x{2019}/\x27/g' "$1" | tr -s ' \n' ' '; }
+  terms() { sed -n '/^Terms$/,$p' "$1"; }
+  if [ "$(norm <(terms LICENSE))" = "$(norm <(terms "$out/busl.txt"))" ]; then echo "LICENSE terms match canonical"; else echo "LICENSE TERMS DIFFER FROM CANONICAL BSL 1.1"; fi
+else echo "could not fetch canonical text; skipped"; fi

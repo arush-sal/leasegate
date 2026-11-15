@@ -31,7 +31,7 @@ Found with `go list -deps` over `./cmd/... ./internal/... ./policies/...`; licen
 | github.com/cespare/xxhash/v2 | v2.3.0 | MIT | Copyright (c) 2016 Caleb Spare |
 | github.com/coreos/go-oidc/v3 | v3.21.0 | Apache-2.0 | see upstream LICENSE/NOTICE |
 | github.com/gobwas/glob | v1.1.0 | MIT | Copyright (c) 2016 Sergey Kamardin |
-| github.com/go-jose/go-jose/v4 | v4.1.4 | Apache-2.0 + BSD-3-Clause | see upstream LICENSE/NOTICE |
+| github.com/go-jose/go-jose/v4 | v4.1.9 | Apache-2.0 + BSD-3-Clause | see upstream LICENSE/NOTICE |
 | github.com/google/uuid | v1.6.0 | BSD-3-Clause | Copyright (c) 2009,2014 Google Inc. All rights reserved. |
 | github.com/jackc/pgpassfile | v1.0.0 | MIT | Copyright (c) 2019 Jack Christensen |
 | github.com/jackc/pgservicefile | v0.0.0-20240606120523-5a60cdf6a761 | MIT | Copyright (c) 2020 Jack Christensen |
@@ -50,21 +50,21 @@ Found with `go list -deps` over `./cmd/... ./internal/... ./policies/...`; licen
 | github.com/riverqueue/river/rivertype | v0.51.2 | MPL-2.0 | see upstream LICENSE/NOTICE |
 | github.com/riverqueue/river | v0.51.2 | MPL-2.0 | see upstream LICENSE/NOTICE |
 | github.com/sirupsen/logrus | v1.10.2 | MIT | Copyright (c) 2014 Simon Eskildsen |
-| github.com/tidwall/gjson | v1.20.0 | MIT | Copyright (c) 2016 Josh Baker |
+| github.com/tidwall/gjson | v1.20.3 | MIT | Copyright (c) 2016 Josh Baker |
 | github.com/tidwall/match | v1.2.0 | MIT | Copyright (c) 2016 Josh Baker |
-| github.com/tidwall/pretty | v1.2.1 | MIT | Copyright (c) 2017 Josh Baker |
-| github.com/tidwall/sjson | v1.2.5 | MIT | Copyright (c) 2016 Josh Baker |
+| github.com/tidwall/pretty | v1.3.0 | MIT | Copyright (c) 2017 Josh Baker |
+| github.com/tidwall/sjson | v1.2.9 | MIT | Copyright (c) 2016 Josh Baker |
 | github.com/valyala/fastjson | v1.6.10 | MIT | Copyright (c) 2018 Aliaksandr Valialkin |
 | github.com/vektah/gqlparser/v2 | v2.5.64 | MIT | Copyright (c) 2018 Adam Scarr |
 | github.com/xeipuuv/gojsonpointer | v0.0.0-20190905194746-02993c407bfb | Apache-2.0 | see upstream LICENSE/NOTICE |
 | github.com/xeipuuv/gojsonreference | v0.0.0-20180127040603-bd5ef7bd5415 | Apache-2.0 | see upstream LICENSE/NOTICE |
 | github.com/yashtewari/glob-intersection | v0.2.0 | Apache-2.0 | see upstream LICENSE/NOTICE |
 | golang.org/x/oauth2 | v0.38.0 | BSD-3-Clause | Copyright 2009 The Go Authors. |
-| golang.org/x/sync | v0.24.0 | BSD-3-Clause | Copyright 2009 The Go Authors. |
-| golang.org/x/sys | v0.49.0 | BSD-3-Clause | Copyright 2009 The Go Authors. |
-| golang.org/x/text | v0.43.0 | BSD-3-Clause | Copyright 2009 The Go Authors. |
+| golang.org/x/sync | v0.25.0 | BSD-3-Clause | Copyright 2009 The Go Authors. |
+| golang.org/x/sys | v0.50.0 | BSD-3-Clause | Copyright 2009 The Go Authors. |
+| golang.org/x/text | v0.44.0 | BSD-3-Clause | Copyright 2009 The Go Authors. |
 | google.golang.org/protobuf | v1.36.12 | BSD-3-Clause | Copyright (c) 2018 The Go Authors. All rights reserved. |
-| go.yaml.in/yaml/v3 | v3.0.6 | MIT | see upstream LICENSE/NOTICE |
+| go.yaml.in/yaml/v3 | v3.0.6 | MIT AND Apache-2.0 | see upstream LICENSE/NOTICE |
 
 MPL-2.0 (River, 5 modules): Source Code Form is at https://github.com/riverqueue/river, tag `v0.51.2`
 (sub-modules `riverdriver/v0.51.2`, `riverdriver/riverpgxv5/v0.51.2`, `rivershared/v0.51.2`,

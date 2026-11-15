@@ -127,7 +127,7 @@ Key semantics:
 
 | # | Operation | API call | Required App permission | Read-only verification readback | Idempotency / eventual consistency | Ownership proof | Revocation readback | Class | Gate | Tests |
 |---|---|---|---|---|---|---|---|---|---|---|
-| H1 | Org/installation discovery | `GET /app/installations`, `GET /installation/repositories`, `GET /orgs/{org}` | Metadata: read | n/a | n/a | Admin approval of org + installation ID (GH-002) | n/a | SPS | GATE-004 | - |
+| H1 | Org/installation discovery | `GET /app/installations` (App JWT auth, no installation permission), `GET /installation/repositories` and `GET /orgs/{org}` (installation token) | App JWT for `/app/installations`; Metadata: read (installation token) for the other two | n/a | n/a | Admin approval of org + installation ID (GH-002) | n/a | SPS | GATE-004 | - |
 | H2 | Identity link | GitHub App user OAuth, `GET /user` (numeric `id`) | user-to-server token (separate from installation token) | Store immutable numeric ID | n/a | n/a | n/a | SPS | GATE-005 | T-31 |
 | H3 | Org membership prerequisite | `GET /orgs/{org}/memberships/{u}` | Members: read | `state` = `active` | n/a | Not active => `BLOCKED_EXTERNAL_PREREQUISITE` | n/a | SPS | GATE-004 | T-20 |
 | H4 | Org invite / org member removal | `PUT`/`DELETE /orgs/{org}/memberships/{u}` | (Members: write) | n/a | n/a | n/a | n/a | OUT-OF-SCOPE (GH-017/018) | GATE-004 | T-20 |

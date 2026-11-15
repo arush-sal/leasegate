@@ -41,9 +41,9 @@ retention, Sequences, Workflows) and the Pro landing page <https://riverqueue.co
 
 ## Gaps that remain (OSS)
 
-1. Rescue latency is bounded below by leader election (ElectInterval 5s + 10s TTL padding)
-   plus the fixed 30s rescuer tick, regardless of `RescueStuckJobsAfter`. Measured 19.3s kill-to-complete with
-   a 3s threshold. Rescuer only runs on the leader.
+1. Rescue latency worst case is about 45s: leader election (ElectInterval 5s + 10s TTL padding) plus the
+   fixed 30s rescuer tick, regardless of `RescueStuckJobsAfter`. One run observed 19.3s kill-to-complete with
+   a 3s threshold (the test only asserts a 90s ceiling). Rescuer only runs on the leader.
 2. Periodic jobs are not durable; the SQL detector and startup reconcile are the safety net.
 3. No DLQ: `discarded` rows are cleaned after retention; export them before that.
 4. No global per-provider concurrency limit across nodes.

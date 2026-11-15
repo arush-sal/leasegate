@@ -7,7 +7,7 @@ Status: Accepted (Phase 0 proof; nothing published or signed)
 - **GoReleaser v2.20.2**, pinned as a Go tool in its own module (`tools/goreleaser`), run with
   `go tool -modfile=tools/goreleaser/go.mod goreleaser`. `golangci-lint` (v2.15.0) and `osv-scanner`
   live in their own modules (`tools/golangci-lint`, `tools/osv-scanner`) because adding them to
-  `tools/go.mod` fails to build (MVS conflict on `gobwas/glob`). The stale entries in `tools/go.mod` should be removed.
+  `tools/go.mod` fails to build (MVS conflict on `gobwas/glob`).
 - **Web assets are built by the Makefile / CI before GoReleaser** (`make build-web`: `npm ci`, both Vite builds,
   `scripts/stage-web-embed.sh`). The GoReleaser `before.hook` only re-stages and fails if the build is missing.
   Reason: Node setup differs between local (nvm) and CI (setup-node), and GoReleaser stays a pure Go packager.

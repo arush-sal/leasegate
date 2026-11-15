@@ -27,7 +27,7 @@ as the job runner. Do **not** depend on River Pro. Fill the gaps with LeaseGate 
 7. Config for production: `JobTimeout` below `RescueStuckJobsAfter`; both well above the longest
    provider call but short enough for the 5-minute target (see timings below).
 
-## Evidence (Postgres 18.7, see phase report for commands)
+## Evidence (Postgres 18.7, commands in Reproduce below)
 
 - Rollback leaves no job; commit leaves exactly one that later runs.
 - SIGKILL of a worker process after the remote write: new client completes the job; provider saw

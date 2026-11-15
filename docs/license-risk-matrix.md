@@ -12,7 +12,7 @@ Companion files: `THIRD_PARTY_NOTICES.md` (DRAFT), `docs/adr/0007-license-bsl.md
 
 | Item | Result |
 |---|---|
-| Go modules linked into the `leasegate` binary (third-party, excl. LeaseGate) | **38** (MIT 21, Apache-2.0 6, BSD-3-Clause 6, MPL-2.0 5) plus Go stdlib (BSD-3-Clause) |
+| Go modules linked into the `leasegate` binary (third-party, excl. LeaseGate) | **38** (MIT 20, Apache-2.0 6 (two also carry BSD-3-Clause files), BSD-3-Clause 6, MPL-2.0 5, MIT AND Apache-2.0 1 (`go.yaml.in/yaml/v3`)) plus Go stdlib (BSD-3-Clause) |
 | Go packages reported by go-licenses (incl. vendored/internal sub-licenses) | 43 (8 Apache-2.0, 9 BSD-3-Clause, 21 MIT, 5 MPL-2.0) |
 | npm packages bundled into the web `dist` | **8** (7 MIT, 1 Apache-2.0); lockfile marks 10 as prod; the other 2 (`@types/react`, `csstype`, MIT) are type-only and not in `dist` |
 | npm packages in lockfile (dev included, not redistributed) | 285: MIT 226, Apache-2.0 19, MPL-2.0 12, ISC 11, BSD-2 8, BlueOak 4, BSD-3 3, 0BSD 2, CC-BY-4.0 1 |
@@ -43,7 +43,7 @@ All run in `.worktrees/p0-license`, 2026-11-15. Outputs kept in the session scra
 | 8 | `gh api repos/<owner>/<repo> --jq .license.spdx_id` for tools, Hextra, Hugo, Dex, charts, Caddy | 0 |
 | 9 | `grep` of `Incompatible With Secondary Licenses` in `riverqueue/river@v0.51.2` (appears only as the LICENSE's Exhibit B template text; no `.go` file carries the notice) | 0 |
 
-Facts verified: OPA v1.22.4 = Apache-2.0 (plus BSD-3 / Apache vendored internals); River v0.51.2 = MPL-2.0 (confirmed, all 5 river modules); pgx v5.13.0 = MIT; go-oidc v3.21.0 = Apache-2.0 (has `NOTICE`); golang.org/x/oauth2 v0.38.0 = BSD-3-Clause; go-jose/v4 v4.1.4 = Apache-2.0 with BSD-3-Clause in `json/`.
+Facts verified: OPA v1.22.4 = Apache-2.0 (plus BSD-3 / Apache vendored internals); River v0.51.2 = MPL-2.0 (confirmed, all 5 river modules); pgx v5.13.0 = MIT; go-oidc v3.21.0 = Apache-2.0 (has `NOTICE`); golang.org/x/oauth2 v0.38.0 = BSD-3-Clause; go-jose/v4 v4.1.9 = Apache-2.0 with BSD-3-Clause in `json/`.
 Note: go.mod also lists `segmentio/asm`, `goccy/go-json`, `decred/dcrd/dcrec/secp256k1/v4`, `lestrrat-go/dsig-secp256k1` but they are **not** in the linked set (not imported by the packages in scope); re-check if build tags change.
 
 ## 3. Matrix
@@ -61,7 +61,7 @@ Rule of thumb applied: MIT/BSD-3/Apache-2.0 are compatible with BUSL distributio
 | `github.com/cespare/xxhash/v2` | v2.3.0 | MIT | linked | Notice + license text | Yes | OK | Low | None |
 | `github.com/coreos/go-oidc/v3` | v3.21.0 | Apache-2.0 | linked | Notice + license text (+ NOTICE file if upstream has one) | Yes | OK | Low | None |
 | `github.com/gobwas/glob` | v1.1.0 | MIT | linked | Notice + license text | Yes | OK | Low | None |
-| `github.com/go-jose/go-jose/v4` | v4.1.4 | Apache-2.0 + BSD-3-Clause | linked | Notice + license text (+ NOTICE file if upstream has one) | Yes | OK | Low | None |
+| `github.com/go-jose/go-jose/v4` | v4.1.9 | Apache-2.0 + BSD-3-Clause | linked | Notice + license text (+ NOTICE file if upstream has one) | Yes | OK | Low | None |
 | `github.com/google/uuid` | v1.6.0 | BSD-3-Clause | linked | Notice + license text (binary redistribution reproduces copyright) | Yes | OK | Low | None |
 | `github.com/jackc/pgpassfile` | v1.0.0 | MIT | linked | Notice + license text | Yes | OK | Low | None |
 | `github.com/jackc/pgservicefile` | v0.0.0-20240606120523-5a60cdf6a761 | MIT | linked | Notice + license text | Yes | OK | Low | None |
@@ -80,21 +80,21 @@ Rule of thumb applied: MIT/BSD-3/Apache-2.0 are compatible with BUSL distributio
 | `github.com/riverqueue/river/rivertype` | v0.51.2 | MPL-2.0 | linked | MPL-2.0 file-level: keep notice, provide River source link (unmodified), never modify River files without publishing them | Yes | OK (MPL 2.0 s3.3 secondary license; no Exhibit B notice in source files) | Low | Keep; see 4.2 |
 | `github.com/riverqueue/river` | v0.51.2 | MPL-2.0 | linked | MPL-2.0 file-level: keep notice, provide River source link (unmodified), never modify River files without publishing them | Yes | OK (MPL 2.0 s3.3 secondary license; no Exhibit B notice in source files) | Low | Keep; see 4.2 |
 | `github.com/sirupsen/logrus` | v1.10.2 | MIT | linked | Notice + license text | Yes | OK | Low | None |
-| `github.com/tidwall/gjson` | v1.20.0 | MIT | linked | Notice + license text | Yes | OK | Low | None |
+| `github.com/tidwall/gjson` | v1.20.3 | MIT | linked | Notice + license text | Yes | OK | Low | None |
 | `github.com/tidwall/match` | v1.2.0 | MIT | linked | Notice + license text | Yes | OK | Low | None |
-| `github.com/tidwall/pretty` | v1.2.1 | MIT | linked | Notice + license text | Yes | OK | Low | None |
-| `github.com/tidwall/sjson` | v1.2.5 | MIT | linked | Notice + license text | Yes | OK | Low | None |
+| `github.com/tidwall/pretty` | v1.3.0 | MIT | linked | Notice + license text | Yes | OK | Low | None |
+| `github.com/tidwall/sjson` | v1.2.9 | MIT | linked | Notice + license text | Yes | OK | Low | None |
 | `github.com/valyala/fastjson` | v1.6.10 | MIT | linked | Notice + license text | Yes | OK | Low | None |
 | `github.com/vektah/gqlparser/v2` | v2.5.64 | MIT | linked | Notice + license text | Yes | OK | Low | None |
 | `github.com/xeipuuv/gojsonpointer` | v0.0.0-20190905194746-02993c407bfb | Apache-2.0 | linked | Notice + license text (+ NOTICE file if upstream has one) | Yes | OK | Low | None |
 | `github.com/xeipuuv/gojsonreference` | v0.0.0-20180127040603-bd5ef7bd5415 | Apache-2.0 | linked | Notice + license text (+ NOTICE file if upstream has one) | Yes | OK | Low | None |
 | `github.com/yashtewari/glob-intersection` | v0.2.0 | Apache-2.0 | linked | Notice + license text (+ NOTICE file if upstream has one) | Yes | OK | Low | None |
 | `golang.org/x/oauth2` | v0.38.0 | BSD-3-Clause | linked | Notice + license text (binary redistribution reproduces copyright) | Yes | OK | Low | None |
-| `golang.org/x/sync` | v0.24.0 | BSD-3-Clause | linked | Notice + license text (binary redistribution reproduces copyright) | Yes | OK | Low | None |
-| `golang.org/x/sys` | v0.49.0 | BSD-3-Clause | linked | Notice + license text (binary redistribution reproduces copyright) | Yes | OK | Low | None |
-| `golang.org/x/text` | v0.43.0 | BSD-3-Clause | linked | Notice + license text (binary redistribution reproduces copyright) | Yes | OK | Low | None |
+| `golang.org/x/sync` | v0.25.0 | BSD-3-Clause | linked | Notice + license text (binary redistribution reproduces copyright) | Yes | OK | Low | None |
+| `golang.org/x/sys` | v0.50.0 | BSD-3-Clause | linked | Notice + license text (binary redistribution reproduces copyright) | Yes | OK | Low | None |
+| `golang.org/x/text` | v0.44.0 | BSD-3-Clause | linked | Notice + license text (binary redistribution reproduces copyright) | Yes | OK | Low | None |
 | `google.golang.org/protobuf` | v1.36.12 | BSD-3-Clause | linked | Notice + license text (binary redistribution reproduces copyright) | Yes | OK | Low | None |
-| `go.yaml.in/yaml/v3` | v3.0.6 | MIT | linked | Notice + license text | Yes | OK | Low | None |
+| `go.yaml.in/yaml/v3` | v3.0.6 | MIT AND Apache-2.0 (upstream LICENSE: libyaml-ported files MIT, all other files Apache-2.0) | linked | MIT and Apache-2.0 license texts plus the upstream `NOTICE` (Apache-2.0 s4) | Yes | OK | Low | None |
 
 Notes on specific modules:
 
@@ -162,7 +162,7 @@ Not linked into LeaseGate; communication is by OIDC and SQL over the network. "C
 | Hextra (Hugo theme, Go module) | v0.13.0 (latest, verified `gh api`) | MIT | built into the static docs site only | MIT notice in site/repo credit; the generated site includes theme CSS/JS and any bundled icons or fonts | Yes | OK | Low | `docs/go.mod` does not exist in this branch; when added, run the inventory over the theme's bundled assets (icons, fonts, FlexSearch) |
 | Hugo extended | 0.170.0 | Apache-2.0 | build tool | none | Yes | OK | Low | none |
 
-### 3.6 Container bases (candidates; no Dockerfile exists yet)
+### 3.6 Container bases (the three `deploy/docker/Dockerfile.*` use the distroless base below, digest-pinned; the other rows are rejected alternatives)
 
 Digests inspected on 2026-11-15.
 
@@ -204,7 +204,10 @@ Digests inspected on 2026-11-15.
 
 **Process note:** the owner instructed that `LICENSE` be committed (initial commit) **before** the spec's compliance gate (spec 12.3: "contingent on a dependency compliance gate"). The committed licence is therefore provisional. This workstream found no technical blocker, but that is not a compliance pass; legal review is still required.
 
-### 5.2 Open owner approvals (nothing below is decided by an agent)
+### 5.2 Owner approvals
+
+Owner-confirmed on 2026-11-15 (see ADR-0007): items 1, 2, 3 and 5 (Licensor, Change Date, Additional Use Grant None, GPLv3) and item 6 (DCO sign-off, no CLA). Still open: item 4 (README wording, Phase 1) and item 7 (legal review). Original questions kept below for the record.
+
 
 1. **Licensor identity:** confirm `Arush Salil <leasegate@aru.sh>` as licensor and that no employer, contractor or legal entity holds rights. Confirm the contact email is permanent and monitored (it is the commercial-licence contact).
 2. **Change Date 2030-11-15:** spec text calls it "PROPOSED; owner must approve". BSL also converts at the fourth anniversary of the first public distribution of each version, whichever is earlier, so the effective date can be earlier than 2030-11-15 for early releases. Confirm that is intended.
@@ -225,4 +228,4 @@ If the audit finds a dependency or distribution conflict: first propose removal,
 3. Add River source-offer line and keep `NOTICE` files for go-oidc and go.yaml.in/yaml.
 4. Add a CI step running `scripts/license-inventory.sh` that fails on any copyleft or unknown row not on an explicit allow-list (MPL-2.0 for River).
 5. Re-run the inventory on the final images (Syft SPDX) and Hextra `docs/go.mod` once they exist; update this document.
-6. Obtain owner decisions in section 5.2 and legal review before publishing.
+6. Complete the still-open items in section 5.2 (README wording, legal review) before publishing.
