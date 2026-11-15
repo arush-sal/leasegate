@@ -7,6 +7,7 @@ package jobs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math/rand/v2"
 	"time"
 
@@ -15,6 +16,8 @@ import (
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 	"github.com/riverqueue/river/rivertype"
+
+	"github.com/arush-sal/leasegate/internal/guard"
 )
 
 // Grant states used by the spike (subset of spec 8.2).
@@ -32,6 +35,11 @@ const (
 // recorded on a grant whose revoke failed permanently and needs a human.
 const ReasonRevokePermanent = "REVOKE_PERMANENT_FAILURE"
 
+// ReasonRevokeGuardDenied is recorded when guard.AuthorizeOwnedRevocation
+// refuses the revoke (Terraform-protected, unknown/stale evidence, or not a
+// proven broker-owned removable edge). No provider call was made.
+const ReasonRevokeGuardDenied = "REVOKE_GUARD_DENIED"
+
 // SchemaSQL is the spike domain schema, applied after River's own migrations.
 const SchemaSQL = `
 CREATE TABLE IF NOT EXISTS spike_grants (
@@ -40,7 +48,9 @@ CREATE TABLE IF NOT EXISTS spike_grants (
   expires_at timestamptz NOT NULL,
   revoked_at timestamptz,
   overdue_at timestamptz,
-  reason     text
+  reason     text,
+  edge_key      text,
+  resource_keys text[]
 );
 CREATE INDEX IF NOT EXISTS spike_grants_expires_state ON spike_grants (expires_at, state);
 CREATE TABLE IF NOT EXISTS spike_outbox (
@@ -60,10 +70,17 @@ CREATE TABLE IF NOT EXISTS spike_provider_calls (
 // missing prerequisite, policy error): spec 8.3 "retry only transient".
 var ErrPermanent = errors.New("permanent provider error")
 
-// Provider is the (fake in the spike) provider revoke operation. It must be
-// idempotent: River is at-least-once, never exactly-once (spec 6.2, T-25).
+// ErrStillPresent is returned (retryable) when the provider reported a
+// successful revoke but readback still shows the edge (T-26).
+var ErrStillPresent = errors.New("jobs: readback still shows the edge after revoke")
+
+// Provider is the (fake in the spike) provider revoke of one edge. Revoke must
+// be idempotent: River is at-least-once, never exactly-once (spec 6.2, T-25).
+// VerifyRevoke is the readback (spec 9.1); absent=true only when the edge is
+// proven gone.
 type Provider interface {
-	Revoke(ctx context.Context, grantID string) error
+	Revoke(ctx context.Context, edgeKey string) error
+	VerifyRevoke(ctx context.Context, edgeKey string) (absent bool, err error)
 }
 
 // RevokeArgs is the revoke_grant job payload: unique by (grant_id, op) so duplicate events dedupe. Priority 1
@@ -100,6 +117,7 @@ type RevokeWorker struct {
 	river.WorkerDefaults[RevokeArgs]
 	DB       *pgxpool.Pool
 	Provider Provider
+	Guard    *guard.Guard // nil denies every revoke (fail closed)
 	Backoff  func(attempt int) time.Duration
 }
 
@@ -108,21 +126,45 @@ func (w *RevokeWorker) NextRetry(j *river.Job[RevokeArgs]) time.Time {
 	return time.Now().Add(w.Backoff(j.Attempt))
 }
 
-// Work revokes the grant; permanent failures record a reason code (state is
-// left alone so the overdue detector keeps seeing the grant) and cancel the job.
+// Work revokes the grant's edge: guard first (T-24, no provider call on deny),
+// then provider Revoke, then readback; REVOKED only when readback proves the
+// edge absent (CORE-005, T-26). Guard denials and permanent errors record a
+// reason code and cancel the job.
 func (w *RevokeWorker) Work(ctx context.Context, j *river.Job[RevokeArgs]) error {
-	if err := w.Provider.Revoke(ctx, j.Args.GrantID); err != nil {
+	id := j.Args.GrantID
+	var edge string
+	var res []string
+	if err := w.DB.QueryRow(ctx, `SELECT coalesce(edge_key,''), coalesce(resource_keys,'{}') FROM spike_grants WHERE id=$1`, id).Scan(&edge, &res); err != nil {
+		return err
+	}
+	if err := w.Guard.AuthorizeOwnedRevocation(ctx, res, edge); err != nil {
+		return w.hold(ctx, id, ReasonRevokeGuardDenied, err)
+	}
+	if err := w.Provider.Revoke(ctx, edge); err != nil {
 		if errors.Is(err, ErrPermanent) {
-			// Needs a human, not an endless retry loop; state stays ACTIVE/EXPIRED/REVOKE_OVERDUE.
-			if _, e := w.DB.Exec(ctx, `UPDATE spike_grants SET reason=$2 WHERE id=$1 AND state<>'REVOKED'`, j.Args.GrantID, ReasonRevokePermanent); e != nil {
-				return e
-			}
-			return river.JobCancel(err)
+			return w.hold(ctx, id, ReasonRevokePermanent, err)
 		}
 		return err // transient: River retries via NextRetry, discards after MaxAttempts
 	}
-	_, err := w.DB.Exec(ctx, `UPDATE spike_grants SET state=$2, revoked_at=now() WHERE id=$1`, j.Args.GrantID, StateRevoked)
+	absent, err := w.Provider.VerifyRevoke(ctx, edge)
+	switch {
+	case err != nil:
+		return err // readback failed: retry, not REVOKED
+	case !absent:
+		return fmt.Errorf("%w: %q", ErrStillPresent, edge)
+	}
+	_, err = w.DB.Exec(ctx, `UPDATE spike_grants SET state=$2, revoked_at=now() WHERE id=$1`, id, StateRevoked)
 	return err
+}
+
+// hold records reason and cancels the job: it needs a human, not an endless
+// retry loop. State is left alone (ACTIVE/EXPIRED/REVOKE_OVERDUE) so the
+// overdue detector keeps seeing the grant.
+func (w *RevokeWorker) hold(ctx context.Context, id, reason string, cause error) error {
+	if _, err := w.DB.Exec(ctx, `UPDATE spike_grants SET reason=$2 WHERE id=$1 AND state<>'REVOKED'`, id, reason); err != nil {
+		return err
+	}
+	return river.JobCancel(cause)
 }
 
 // DeadLetterHook is a river.ErrorHandler that fires OnDeadLetter when the
@@ -155,6 +197,7 @@ func DeadLettered(ctx context.Context, db *pgxpool.Pool) (n int, err error) {
 // Options configures NewClient.
 type Options struct {
 	Provider       Provider
+	Guard          *guard.Guard                    // nil denies every revoke (fail closed)
 	Backoff        func(attempt int) time.Duration // default ExpBackoff(5s, 10m)
 	ReconcileEvery time.Duration                   // 0 = no periodic reconciler
 	Grace          time.Duration                   // overdue = expires_at + Grace
@@ -174,7 +217,7 @@ func NewClient(db *pgxpool.Pool, o Options) (*river.Client[pgx.Tx], error) {
 		o.MaxWorkers = 10
 	}
 	workers := river.NewWorkers()
-	river.AddWorker(workers, &RevokeWorker{DB: db, Provider: o.Provider, Backoff: o.Backoff})
+	river.AddWorker(workers, &RevokeWorker{DB: db, Provider: o.Provider, Guard: o.Guard, Backoff: o.Backoff})
 	river.AddWorker(workers, &ReconcileWorker{DB: db, Grace: o.Grace})
 	cfg := &river.Config{
 		Workers:              workers,
