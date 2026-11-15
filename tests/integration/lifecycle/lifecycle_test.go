@@ -44,7 +44,7 @@ func login(t *testing.T, e *jobstest.Env, m *session.Manager, name string, d aut
 	if err != nil {
 		t.Fatal(err)
 	}
-	d.Allowed = true
+	d.Allowed, d.VerifiedAt = true, time.Now() // as if the directory answered just now
 	c, csrf, err := m.Issue(context.Background(), e.Q, id.ID, d)
 	if err != nil {
 		t.Fatal(err)

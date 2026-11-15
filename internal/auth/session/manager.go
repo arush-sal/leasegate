@@ -297,7 +297,9 @@ func roleStrings(r []domain.Role) []string {
 
 // Issue creates a session for identityID with the roles of d and returns the
 // raw session token (cookie value) and CSRF token. Tokens are random and new
-// on every call; only their hashes are stored.
+// on every call; only their hashes are stored. The session's groups are as old
+// as d.VerifiedAt (the directory lookup time, not now); a zero VerifiedAt stores
+// none, so the first request re-evaluates and privileged actions see stale roles.
 func (m *Manager) Issue(ctx context.Context, q *db.Queries, identityID uuid.UUID, d authpolicy.Decision) (cookie, csrf string, err error) {
 	if cookie, err = randToken(); err != nil {
 		return "", "", err
@@ -309,8 +311,12 @@ func (m *Manager) Issue(ctx context.Context, q *db.Queries, identityID uuid.UUID
 	if groups == nil {
 		groups = []string{}
 	}
+	var verified *time.Time
+	if !d.VerifiedAt.IsZero() {
+		verified = &d.VerifiedAt
+	}
 	_, err = q.CreateSession(ctx, db.CreateSessionParams{TokenHash: hash(cookie), CsrfHash: hash(csrf), IdentityID: identityID,
-		Roles: roleStrings(rolesFor(d)), Groups: groups, GroupsVerifiedAt: &now,
+		Roles: roleStrings(rolesFor(d)), Groups: groups, GroupsVerifiedAt: verified,
 		IdleExpiresAt: earlier(now.Add(m.cfg.IdleTTL), abs), AbsoluteExpiresAt: abs, Now: now})
 	return cookie, csrf, err
 }
@@ -367,7 +373,7 @@ func (m *Manager) RequireSession(next http.Handler) http.Handler {
 				deny()
 				return
 			}
-			roles, groups, verified = roleStrings(rolesFor(d)), append([]string{}, d.Groups...), &now
+			roles, groups, verified = roleStrings(rolesFor(d)), append([]string{}, d.Groups...), &d.VerifiedAt
 			if err := q.UpdateSessionRoles(ctx, db.UpdateSessionRolesParams{ID: s.ID, Roles: roles, Groups: groups, GroupsVerifiedAt: verified}); err != nil {
 				slog.Error("session role refresh", "err", err)
 				writeErr(w, http.StatusInternalServerError, codeInternal, "session refresh failed")

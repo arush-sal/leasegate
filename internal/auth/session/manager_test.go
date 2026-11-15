@@ -684,3 +684,47 @@ func TestSessionAuditAtomic(t *testing.T) {
 		t.Errorf("session revoked without its audit: %d", w.Code)
 	}
 }
+
+func (e *env) principal(sc *http.Cookie) Principal {
+	e.t.Helper()
+	var got Principal
+	h := e.m.RequireSession(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { got, _ = FromContext(r.Context()) }))
+	r := httptest.NewRequest("GET", "/", nil)
+	r.AddCookie(sc)
+	h.ServeHTTP(httptest.NewRecorder(), r)
+	return got
+}
+
+// Codex P1 #4: a login served from the group cache carries the cached answer's
+// lookup time, not the login time. Otherwise a second login just before the
+// cache TTL keeps a removed admin "fresh" for almost two TTLs.
+func TestCachedGroupAnswerKeepsLookupTime(t *testing.T) {
+	e := newEnv(t, func(pc *authpolicy.Config, _ *Config) { pc.CacheTTL = 5 * time.Minute })
+	t0 := e.now
+	e.fa.id = &oidc.Identity{Subject: "sub-carol", Email: "carol@example.com", Connector: "google"}
+	e.gv.Members["admins@example.com|carol@example.com"] = true
+	e.gv.Members["eng@example.com|carol@example.com"] = true
+	first := e.mustLogin()
+	e.now = t0.Add(5*time.Minute - time.Second) // staggered second login, cache still warm
+	second := e.mustLogin()
+	// A session without a verification time is re-evaluated on first use; that
+	// refresh is served from the same cache and must keep the t0 lookup time too.
+	tok, _, err := e.m.Issue(context.Background(), db.New(e.st.Pool), e.identityID("sub-carol"), authpolicy.Decision{Allowed: true, Requester: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	refreshed := &http.Cookie{Name: CookieName(false), Value: tok}
+	for name, sc := range map[string]*http.Cookie{"second": second, "refreshed": refreshed} {
+		if p := e.principal(sc); !p.Has(domain.RoleAdmin) || !p.GroupsVerifiedAt.Equal(t0) {
+			t.Fatalf("%s: roles %v verified %v, want admin verified at the t0 lookup %v", name, p.Roles, p.GroupsVerifiedAt, t0)
+		}
+	}
+	e.gv.Members["admins@example.com|carol@example.com"] = false // removed right after
+	e.now = t0.Add(5*time.Minute + time.Second)                  // underlying lookup now older than the TTL
+	for name, sc := range map[string]*http.Cookie{"first": first, "second": second, "refreshed": refreshed} {
+		p := e.principal(sc)
+		if p.Has(domain.RoleAdmin) || e.now.Sub(p.GroupsVerifiedAt) > 5*time.Minute {
+			t.Errorf("%s session after group removal: roles %v verified %v (now %v)", name, p.Roles, p.GroupsVerifiedAt, e.now)
+		}
+	}
+}
