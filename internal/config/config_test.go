@@ -179,3 +179,33 @@ func TestProductionRejectsDevKnobs(t *testing.T) {
 		t.Error("empty environment accepted (default env must be production)")
 	}
 }
+
+// The denial-audit pseudonym key is required in production (>= 32 bytes) and
+// generated per process in dev; errors never echo it.
+func TestAuditPseudonymKey(t *testing.T) {
+	const k = "0123456789abcdef0123456789abcdef"
+	prod := map[string]string{"LEASEGATE_ENV": "production", "LEASEGATE_DATABASE_URL": "postgres://lg@db/lg",
+		"LEASEGATE_PUBLIC_URL": "https://leasegate.example.com", "LEASEGATE_PROVIDERS_MODE": "mock"}
+	_, err := config.Load(env(prod))
+	if err == nil || !strings.Contains(err.Error(), "LEASEGATE_SESSION_AUDIT_PSEUDONYM_KEY") {
+		t.Fatalf("production without key: %v", err)
+	}
+	prod["LEASEGATE_SESSION_AUDIT_PSEUDONYM_KEY"] = "short"
+	_, err = config.Load(env(prod))
+	if err == nil || !strings.Contains(err.Error(), "LEASEGATE_SESSION_AUDIT_PSEUDONYM_KEY") || strings.Contains(err.Error(), "short") {
+		t.Fatalf("production with short key: %v", err)
+	}
+	e := dev()
+	c1, err := config.Load(env(e))
+	if err != nil || len(c1.Session.AuditPseudonymKey) < 32 {
+		t.Fatalf("dev default key = %q, %v", c1.Session.AuditPseudonymKey, err)
+	}
+	c2, _ := config.Load(env(e))
+	if c1.Session.AuditPseudonymKey == c2.Session.AuditPseudonymKey {
+		t.Error("dev default key is not random per load")
+	}
+	e["LEASEGATE_SESSION_AUDIT_PSEUDONYM_KEY"] = k
+	if c, err := config.Load(env(e)); err != nil || c.Session.AuditPseudonymKey != k {
+		t.Errorf("explicit key = %q, %v", c.Session.AuditPseudonymKey, err)
+	}
+}

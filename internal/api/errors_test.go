@@ -51,8 +51,12 @@ func TestFailHidesInternalErrorText(t *testing.T) {
 				t.Errorf("%v: client message %q leaks %q", err, b.Message, leak)
 			}
 		}
-		if code != codeInternal && strings.Contains(logs.String(), key) {
-			t.Errorf("%v: log leaks the key: %s", err, logs.String())
+		// Every outcome, 500 included, logs a class and the correlation id, never wrapped detail.
+		if strings.Contains(logs.String(), key) || strings.Contains(logs.String(), "2026-01-01") {
+			t.Errorf("%v: log leaks error detail: %s", err, logs.String())
+		}
+		if code == codeInternal && (!strings.Contains(logs.String(), "error_class=") || !strings.Contains(logs.String(), "correlation_id=")) {
+			t.Errorf("%v: 500 log lacks class or correlation id: %s", err, logs.String())
 		}
 	}
 	// Caller errors built by the API keep their specific message.
@@ -61,6 +65,18 @@ func TestFailHidesInternalErrorText(t *testing.T) {
 		errf(http.StatusBadRequest, domain.ErrCodeInvalidRequest, "limit must be 1..200"))
 	if !strings.Contains(w.Body.String(), "limit must be 1..200") {
 		t.Errorf("apiError message lost: %s", w.Body)
+	}
+}
+
+func TestErrClassDropsDetail(t *testing.T) {
+	root := errors.New("secret mock/s1/res/x")
+	for _, err := range []error{root, fmt.Errorf("ctx: %w", root), errors.Join(fmt.Errorf("a: %w", root), root)} {
+		if c := errClass(err); c != "*errors.errorString" {
+			t.Errorf("errClass(%v) = %q", err, c)
+		}
+	}
+	if c := errClass(&apiError{}); c != "*api.apiError" {
+		t.Errorf("errClass(apiError) = %q", c)
 	}
 }
 

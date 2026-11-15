@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -55,12 +56,34 @@ type env struct {
 	s     *fakeSessions
 	ids   map[string]session.Principal
 	jobs  api.JobInserter
-	authz *policy.Authorizer
+	authz api.Authorizer
 }
 
 type envOpt func(*api.Deps)
 
-func withEngine(e *policy.Engine) envOpt { return func(d *api.Deps) { d.Authz.Engine = e } }
+func withEngine(e *policy.Engine) envOpt {
+	return func(d *api.Deps) { d.Authz.(*policy.Authorizer).Engine = e }
+}
+
+// countingAuthz counts policy evaluations in front of the real authorizer.
+type countingAuthz struct {
+	*policy.Authorizer
+	evals atomic.Int32
+}
+
+func (c *countingAuthz) Authorize(ctx context.Context, a policy.Actor, r policy.Request) (policy.Decision, error) {
+	c.evals.Add(1)
+	return c.Authorizer.Authorize(ctx, a, r)
+}
+
+func (c *countingAuthz) AuthorizeApproval(ctx context.Context, a policy.Actor, ap policy.Approval) (policy.Decision, error) {
+	c.evals.Add(1)
+	return c.Authorizer.AuthorizeApproval(ctx, a, ap)
+}
+
+func withCountingAuthz(c *countingAuthz) envOpt {
+	return func(d *api.Deps) { c.Authorizer = d.Authz.(*policy.Authorizer); d.Authz = c }
+}
 
 func withJobs(j api.JobInserter) envOpt { return func(d *api.Deps) { d.Jobs = j } }
 
@@ -666,11 +689,20 @@ func (e *env) approvedGrant(edge string) (reqID, grantID string) {
 
 // FLOW-004: admin early revoke needs a reason and a broker-owned edge, and records who/when/why.
 func TestAdminRevoke(t *testing.T) {
-	e := newEnv(t)
+	ca := &countingAuthz{}
+	e := newEnv(t, withCountingAuthz(ca))
 	_, grantID := e.approvedGrant(edgeSafe)
+	ca.evals.Store(0) // setup evaluated create and approve
 	path := "/api/v1/admin/grants/" + grantID + "/revoke"
 	if r := e.as("admin").post(path, `{"version":1,"reason":"offboarding"}`); r.Code != http.StatusConflict || r.errCode(t) != "CONCURRENT_STATE_CHANGED" {
 		t.Fatalf("revoke non-active = %d %s", r.Code, r.Body)
+	} else {
+		// An illegal transition is a fixed client message: no wrapped domain error, no state names.
+		for _, leak := range []string{"domain:", "PLANNED", "PREFLIGHT", "PROVISIONING", "INVITED", "VERIFYING", "ACTIVE", "REVOKING", "REVOKED", "illegal"} {
+			if strings.Contains(string(r.Body), leak) {
+				t.Fatalf("409 body leaks %q: %s", leak, r.Body)
+			}
+		}
 	}
 	e.activate(grantID, edgeSafe)
 	// A stale version on an ACTIVE grant is refused before policy: no state
@@ -685,12 +717,24 @@ func TestAdminRevoke(t *testing.T) {
 		e.count(`SELECT count(*) FROM policy_decisions WHERE entrypoint = $1`, string(policy.EntrypointAdmin)); n != 0 {
 		t.Fatalf("stale-version revoke left %d jobs/decisions", n)
 	}
+	// Precheck ordering: a non-ACTIVE grant and a stale version refuse before any policy evaluation.
+	if n := ca.evals.Load(); n != 0 {
+		t.Fatalf("refused revokes evaluated policy %d times", n)
+	}
+	// A blank reason passes the precheck and is refused by policy itself: exactly one evaluation.
 	if r := e.as("admin").post(path, `{"version":2,"reason":" "}`); r.Code != http.StatusBadRequest {
 		t.Fatalf("revoke without reason = %d %s", r.Code, r.Body)
 	}
+	if n := ca.evals.Load(); n != 1 {
+		t.Fatalf("blank-reason revoke evaluated policy %d times, want 1", n)
+	}
+	ca.evals.Store(0)
 	r := e.as("admin").post(path, `{"version":2,"reason":"offboarding"}`)
 	if r.Code != http.StatusAccepted || r.json(t)["status"] != "REVOKING" {
 		t.Fatalf("admin revoke = %d %s", r.Code, r.Body)
+	}
+	if n := ca.evals.Load(); n != 1 {
+		t.Fatalf("accepted revoke evaluated policy %d times, want 1", n)
 	}
 	if n := e.count(`SELECT count(*) FROM grants WHERE id = $1 AND state = 'REVOKING' AND reason_code = 'ADMIN_REVOKED'
 		AND early_revoked_by = $2 AND early_revoke_reason = 'offboarding' AND early_revoked_at IS NOT NULL`, grantID, e.ids["admin"].IdentityID); n != 1 {

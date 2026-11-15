@@ -50,6 +50,12 @@ dex:
     key: client-secret
   redirectUrl: ""       # required, https://<host>/auth/callback
 
+# Key for the HMAC pseudonyms in login-denial audit events (ADR-0013): a Secret holding >= 32 random bytes.
+session:
+  auditPseudonymKey:
+    existingSecret: ""  # required
+    key: audit-pseudonym-key
+
 # Public origin users reach (LEASEGATE_PUBLIC_URL); must be https in production.
 publicUrl: ""         # required, e.g. https://leasegate.example.com
 logLevel: info        # debug | info | warn | error

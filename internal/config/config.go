@@ -8,6 +8,7 @@
 package config
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -28,6 +29,8 @@ const (
 	EnvDev        = "dev"
 	EnvProduction = "production"
 )
+
+const minPseudonymKey = 32
 
 // Config is the whole process configuration.
 type Config struct {
@@ -50,6 +53,9 @@ type Config struct {
 	Session struct {
 		IdleTTL, AbsoluteTTL time.Duration
 		InsecureDevCookies   bool // dev + loopback PublicURL only
+		// AuditPseudonymKey keys the HMAC pseudonyms in login-denial audit events (ADR-0013). Required
+		// (>= 32 bytes) in production; dev generates one per process.
+		AuditPseudonymKey string
 	}
 	Guard  struct{ EvidenceTTL time.Duration }
 	Policy struct {
@@ -96,6 +102,10 @@ func Load(getenv func(string) string) (Config, error) {
 	c := defaults()
 	var errs []error
 	load(reflect.ValueOf(&c).Elem(), "LEASEGATE", getenv, &errs)
+	if c.Env == EnvDev && c.Session.AuditPseudonymKey == "" {
+		c.Session.AuditPseudonymKey = rand.Text() + rand.Text() // 2 x 26 base32 chars
+		slog.Warn("config: LEASEGATE_SESSION_AUDIT_PSEUDONYM_KEY unset; using a per-process dev key, denial pseudonyms will not correlate across restarts")
+	}
 	errs = append(errs, c.validate()...)
 	if err := errors.Join(errs...); err != nil {
 		return Config{}, fmt.Errorf("config: %w", err)
@@ -258,6 +268,9 @@ func (c Config) validate() []error {
 	}
 	if c.Auth.AllowAnyDomainUser && len(c.Auth.AllowedDomains) == 0 {
 		bad("AUTH_ALLOWED_DOMAINS", "required with LEASEGATE_AUTH_ALLOW_ANY_DOMAIN_USER")
+	}
+	if len(c.Session.AuditPseudonymKey) < minPseudonymKey {
+		bad("SESSION_AUDIT_PSEUDONYM_KEY", fmt.Sprintf("required, at least %d bytes", minPseudonymKey))
 	}
 	if c.Session.InsecureDevCookies && (prod || !loopback(c.PublicURL)) {
 		bad("SESSION_INSECURE_DEV_COOKIES", "allowed only with LEASEGATE_ENV=dev and a loopback public URL")

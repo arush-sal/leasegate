@@ -4,14 +4,19 @@ package session
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -55,6 +60,7 @@ type env struct {
 	fa  *fakeAuth
 	gv  *authpolicy.FakeGroupVerifier
 	now time.Time
+	key string
 	h   http.Handler
 }
 
@@ -70,7 +76,8 @@ func newEnv(t *testing.T, mut func(*authpolicy.Config, *Config)) *env {
 		AdminUsers: []string{"root@example.com"}, AdminGroups: []string{"admins@example.com"},
 		AuditorUsers: []string{"aud@example.com"}, AuditorGroups: []string{"auditors@example.com"},
 		CacheTTL: time.Minute, StaleGrace: time.Hour, Now: e.clock}
-	sc := Config{IdleTTL: 30 * time.Minute, AbsoluteTTL: 12 * time.Hour}
+	e.key = "test-audit-pseudonym-key-0123456789"
+	sc := Config{IdleTTL: 30 * time.Minute, AbsoluteTTL: 12 * time.Hour, AuditPseudonymKey: e.key}
 	if mut != nil {
 		mut(&pc, &sc)
 	}
@@ -612,10 +619,51 @@ func TestLoginAndLogoutAudited(t *testing.T) {
 			}
 		}
 	}
-	if !strings.Contains(denied[0].Payload, `"email_sha256": "sha256:`) || !strings.Contains(denied[0].Payload, `"subject_sha256": "sha256:`) {
-		t.Errorf("policy denial lacks hashes: %s", denied[0].Payload)
+	if !strings.Contains(denied[0].Payload, `"email_hmac": "hmac-sha256:`) || !strings.Contains(denied[0].Payload, `"subject_hmac": "hmac-sha256:`) {
+		t.Errorf("policy denial lacks keyed pseudonyms: %s", denied[0].Payload)
+	}
+	// ADR-0013: the pseudonym is HMAC-SHA256 under the server key, never a bare hash an
+	// attacker can brute-force from a guessed email.
+	unkeyed := sha256.Sum256([]byte("bob@example.com"))
+	if strings.Contains(denied[0].Payload, hex.EncodeToString(unkeyed[:])) {
+		t.Errorf("payload carries the unsalted hash: %s", denied[0].Payload)
+	}
+	mac := hmac.New(sha256.New, []byte(e.key))
+	mac.Write([]byte("bob@example.com"))
+	if want := hex.EncodeToString(mac.Sum(nil)); !strings.Contains(denied[0].Payload, want) {
+		t.Errorf("email pseudonym is not HMAC-SHA256(key, email): %s", denied[0].Payload)
 	}
 }
+
+// A policy-denied login is logged without the caller's email or subject.
+func TestPolicyDeniedLoginLogRedacted(t *testing.T) {
+	var buf syncBuf
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	e := newEnv(t, nil)
+	e.fa.id = &oidc.Identity{Subject: "sub-bob", Email: "bob@example.com", Connector: "google"}
+	if w, _ := e.login(); w.Code != 403 {
+		t.Fatalf("bob = %d", w.Code)
+	}
+	out := buf.String()
+	if !strings.Contains(out, "login denied") {
+		t.Fatalf("denial not logged: %q", out)
+	}
+	for _, pii := range []string{"bob@", "example.com", "sub-bob"} {
+		if strings.Contains(out, pii) {
+			t.Errorf("login log leaks %q: %s", pii, out)
+		}
+	}
+}
+
+type syncBuf struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (s *syncBuf) Write(p []byte) (int, error) { s.mu.Lock(); defer s.mu.Unlock(); return s.b.Write(p) }
+func (s *syncBuf) String() string              { s.mu.Lock(); defer s.mu.Unlock(); return s.b.String() }
 
 // The audit append shares the session write's transaction: when it fails,
 // no session is created and logout does not revoke.

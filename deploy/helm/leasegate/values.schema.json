@@ -6,6 +6,7 @@
     "image",
     "database",
     "dex",
+    "session",
     "publicUrl"
   ],
   "additionalProperties": false,
@@ -191,6 +192,29 @@
         },
         "redirectUrl": {
           "type": "string"
+        }
+      }
+    },
+    "session": {
+      "type": "object",
+      "required": [
+        "auditPseudonymKey"
+      ],
+      "properties": {
+        "auditPseudonymKey": {
+          "type": "object",
+          "required": [
+            "existingSecret"
+          ],
+          "properties": {
+            "existingSecret": {
+              "type": "string"
+            },
+            "key": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
         }
       }
     },
