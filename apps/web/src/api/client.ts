@@ -36,3 +36,51 @@ export async function logout(csrf: string): Promise<void> {
   if (res.status === 401) return; // session already gone: effectively signed out
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
 }
+
+export type Schemas = components["schemas"];
+
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+// Generic JSON call. Writes carry the CSRF token and a fresh Idempotency-Key.
+export async function api<T>(method: "GET" | "POST", path: string, o: { csrf?: string; body?: unknown } = {}): Promise<T> {
+  const headers: Record<string, string> = { Accept: "application/json" };
+  if (method === "POST") {
+    headers["Content-Type"] = "application/json";
+    headers["Idempotency-Key"] = crypto.randomUUID();
+    headers["X-CSRF-Token"] = o.csrf ?? "";
+  }
+  const res = await fetch(path, {
+    method,
+    headers,
+    credentials: "same-origin",
+    body: o.body === undefined ? undefined : JSON.stringify(o.body),
+  });
+  if (!res.ok) {
+    let code = "";
+    let message = `HTTP ${res.status}`;
+    try {
+      const b = (await res.json()) as { code?: string; message?: string };
+      code = b.code ?? "";
+      message = b.message ?? message;
+    } catch {
+      /* non-JSON error body */
+    }
+    throw new ApiError(res.status, code, message);
+  }
+  return (await res.json()) as T;
+}
+
+export const qs = (p: Record<string, string | string[] | undefined>) => {
+  const u = new URLSearchParams();
+  for (const [k, v] of Object.entries(p)) for (const x of Array.isArray(v) ? v : v === undefined ? [] : [v]) u.append(k, x);
+  const s = u.toString();
+  return s ? `?${s}` : "";
+};
