@@ -542,6 +542,13 @@ func TestRevokeGuardDeny(t *testing.T) {
 			}
 		})
 	}
+	// Their in-flight REVOKE operations are not re-driven by stale-op recovery either.
+	o := jobstest.Fast
+	o.JobTimeout = time.Millisecond
+	time.Sleep(10 * time.Millisecond)
+	if res, err := e.Worker(o).Reconcile(ctx, insertClient(t, e)); err != nil || res.Recovered != 0 || res.Revokes != 0 {
+		t.Fatalf("held grants re-driven: %+v %v", res, err)
+	}
 	if n := e.Mock.Calls("Revoke"); n != 0 {
 		t.Fatalf("Revoke called %d times", n)
 	}

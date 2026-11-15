@@ -160,13 +160,14 @@ func (w *Worker) enqueueExpired(ctx context.Context, c *river.Client[pgx.Tx]) (e
 
 // recoverStale enqueues a readback-first recovery for every INTENT/SENT
 // operation untouched for longer than JobTimeout (crash between provider call
-// and DB write, spec 8.2 invariant 7).
+// and DB write, spec 8.2 invariant 7). Held grants are left to an operator.
 func (w *Worker) recoverStale(ctx context.Context, c *river.Client[pgx.Tx]) (int, error) {
 	age := w.JobTimeout
 	if age <= 0 {
 		age = time.Minute
 	}
-	ids, err := w.q().StaleOperations(ctx, age.Seconds())
+	held := append([]string{string(domain.ReasonVerifyTimeout)}, holdReasons...)
+	ids, err := w.q().StaleOperations(ctx, db.StaleOperationsParams{OlderSeconds: age.Seconds(), HeldReasons: held})
 	if err != nil {
 		return 0, err
 	}

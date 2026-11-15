@@ -574,14 +574,22 @@ func (q *Queries) SetGrantReason(ctx context.Context, arg SetGrantReasonParams) 
 }
 
 const staleOperations = `-- name: StaleOperations :many
-SELECT id FROM provider_operations
-WHERE state IN ('INTENT', 'SENT') AND updated_at < now() - make_interval(secs => $1::float8)
-ORDER BY updated_at
+SELECT o.id FROM provider_operations o JOIN grants g ON g.id = o.grant_id
+WHERE o.state IN ('INTENT', 'SENT') AND o.updated_at < now() - make_interval(secs => $1::float8)
+  AND g.state NOT IN ('BLOCKED', 'CANCELLED', 'REVOKED', 'RELEASED')
+  AND coalesce(g.reason_code, '') <> ALL($2::text[])
+ORDER BY o.updated_at
 `
 
-// In-flight provider operations nobody touched for longer than the job timeout.
-func (q *Queries) StaleOperations(ctx context.Context, olderSeconds float64) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, staleOperations, olderSeconds)
+type StaleOperationsParams struct {
+	OlderSeconds float64
+	HeldReasons  []string
+}
+
+// In-flight provider operations nobody touched for longer than the job
+// timeout, on live grants that are not held for a human.
+func (q *Queries) StaleOperations(ctx context.Context, arg StaleOperationsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, staleOperations, arg.OlderSeconds, arg.HeldReasons)
 	if err != nil {
 		return nil, err
 	}

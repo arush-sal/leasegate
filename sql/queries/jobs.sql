@@ -69,10 +69,13 @@ ORDER BY expires_at
 FOR UPDATE SKIP LOCKED;
 
 -- name: StaleOperations :many
--- In-flight provider operations nobody touched for longer than the job timeout.
-SELECT id FROM provider_operations
-WHERE state IN ('INTENT', 'SENT') AND updated_at < now() - make_interval(secs => @older_seconds::float8)
-ORDER BY updated_at;
+-- In-flight provider operations nobody touched for longer than the job
+-- timeout, on live grants that are not held for a human.
+SELECT o.id FROM provider_operations o JOIN grants g ON g.id = o.grant_id
+WHERE o.state IN ('INTENT', 'SENT') AND o.updated_at < now() - make_interval(secs => @older_seconds::float8)
+  AND g.state NOT IN ('BLOCKED', 'CANCELLED', 'REVOKED', 'RELEASED')
+  AND coalesce(g.reason_code, '') <> ALL(@held_reasons::text[])
+ORDER BY o.updated_at;
 
 -- name: ArchiveDeadLetter :exec
 INSERT INTO job_dead_letters (river_job_id, kind, args, errors, finalized_at) VALUES ($1, $2, $3, $4, $5)
