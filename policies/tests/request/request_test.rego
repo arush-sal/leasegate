@@ -62,3 +62,14 @@ test_unknown_top_level_key_denied if {
 	f := object.union(data.fixtures.allow.request.github_read, {"override": true})
 	not request.decision.allow with input as f
 }
+
+test_existing_edge_denied if {
+	every edge in ["OBSERVED", "BROKER_OWNED"] {
+		f := object.union(data.fixtures.allow.request.github_read, {"ownership": {
+			"terraform": "CONFIRMED_NON_TF",
+			"provider_edge": edge,
+			"evidence_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+		}})
+		not request.decision.allow with input as f
+	}
+}

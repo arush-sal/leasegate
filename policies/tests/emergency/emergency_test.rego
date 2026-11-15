@@ -37,3 +37,29 @@ test_malformed_fixtures if {
 		not emergency.decision.allow with input as f
 	}
 }
+
+# The 3600 s cap is hard-coded: raising the data value must not raise it.
+test_data_cannot_raise_cap if {
+	raised := object.union(data.data.limits, {"emergency_max_seconds": 7200})
+	f := object.union(data.fixtures.allow.emergency.admin_one_hour, {"duration_seconds": 3601})
+	not emergency.decision.allow with input as f with data.data.limits as raised
+	d := emergency.decision with input as data.fixtures.allow.emergency.admin_one_hour with data.data.limits as raised
+	d.max_duration_seconds == 3600
+}
+
+test_data_can_lower_cap if {
+	lowered := object.union(data.data.limits, {"emergency_max_seconds": 1800})
+	f := data.fixtures.allow.emergency.admin_one_hour
+	not emergency.decision.allow with input as f with data.data.limits as lowered
+}
+
+test_missing_cap_data_denied if {
+	missing := object.remove(data.data.limits, {"emergency_max_seconds"})
+	f := data.fixtures.allow.emergency.admin_one_hour
+	not emergency.decision.allow with input as f with data.data.limits as missing
+}
+
+test_allow_returns_permission_ceiling if {
+	d := emergency.decision with input as data.fixtures.allow.emergency.admin_one_hour
+	d.constraints == {"allowed_github_permissions": ["read", "triage", "write"]}
+}

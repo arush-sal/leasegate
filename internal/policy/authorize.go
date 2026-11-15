@@ -2,11 +2,12 @@ package policy
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/arush-sal/leasegate/internal/guard"
@@ -41,17 +42,13 @@ type Request struct {
 	Reason          string      `json:"reason"`
 }
 
-// DecodeRequest strictly decodes a caller body: unknown fields (for example
-// smuggled "actor" or "ownership" claims), wrong types and trailing data are rejected.
+// DecodeRequest strictly decodes a caller body: unknown or miscased fields
+// (for example smuggled "actor" or "ownership" claims), duplicate keys, wrong
+// types and trailing data are rejected.
 func DecodeRequest(r io.Reader) (Request, error) {
 	var req Request
-	dec := json.NewDecoder(r)
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&req); err != nil {
+	if err := json.UnmarshalRead(r, &req, json.RejectUnknownMembers(true)); err != nil {
 		return Request{}, fmt.Errorf("%w: %w", ErrInvalidRequest, err)
-	}
-	if dec.More() {
-		return Request{}, fmt.Errorf("%w: trailing data", ErrInvalidRequest)
 	}
 	return req, nil
 }
@@ -72,8 +69,8 @@ func (a *Authorizer) Authorize(ctx context.Context, actor Actor, req Request) (D
 	op := guard.Operation{
 		ResourceKeys: req.ResourceKeys,
 		EdgeKey:      req.EdgeKey,
-		Duration:     time.Duration(req.DurationSeconds) * time.Second,
 		Reason:       req.Reason,
+		Admin:        slices.Contains(actor.Roles, "admin"), // actor is server-built; never policy output
 	}
 	var ep Entrypoint
 	switch req.Action {
@@ -86,8 +83,13 @@ func (a *Authorizer) Authorize(ctx context.Context, actor Actor, req Request) (D
 	default:
 		return Decision{Code: CodeDeny}, fmt.Errorf("%w: unknown action %q", ErrInvalidRequest, req.Action)
 	}
-	if req.DurationSeconds > math.MaxInt64/int64(time.Second) {
-		return Decision{Code: CodeDeny}, fmt.Errorf("%w: duration overflows", ErrInvalidRequest)
+	// Validate the raw integer before converting: a large negative value would
+	// wrap to a small positive time.Duration. Destructive ops carry no duration.
+	if !op.Destructive {
+		if req.DurationSeconds <= 0 || req.DurationSeconds > math.MaxInt64/int64(time.Second) {
+			return Decision{Code: CodeDeny}, fmt.Errorf("%w: duration_seconds %d out of range", ErrInvalidRequest, req.DurationSeconds)
+		}
+		op.Duration = time.Duration(req.DurationSeconds) * time.Second
 	}
 
 	// One store read feeds both the guard verdict and the policy input.

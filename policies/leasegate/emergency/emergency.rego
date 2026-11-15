@@ -1,6 +1,6 @@
 # METADATA
 # title: Emergency access policy
-# description: Decides emergency.create. Never above the 3600 second cap; Go enforces the cap independently.
+# description: Decides emergency.create within the 3600 s cap and permission ceiling. Go enforces the cap too.
 package leasegate.emergency
 
 import data.leasegate.lib
@@ -20,8 +20,8 @@ decision := {
 	"allow": true,
 	"requires_approval": false,
 	"required_approvers": [],
-	"max_duration_seconds": lib.limits.emergency_max_seconds,
-	"constraints": {},
+	"max_duration_seconds": cap_seconds,
+	"constraints": {"allowed_github_permissions": lib.limits.allowed_github_permissions},
 	"reasons": ["emergency access within hard cap"],
 } if {
 	lib.valid_input
@@ -29,6 +29,12 @@ decision := {
 	lib.has_role("admin")
 	lib.has_reason
 	lib.terraform_non_tf
+	lib.edge_absent
+	input.resource.provider in object.keys(lib.limits.max_duration_seconds)
+	input.entitlement.permission in lib.limits.allowed_github_permissions
 	input.duration_seconds > 0
-	input.duration_seconds <= lib.limits.emergency_max_seconds
+	input.duration_seconds <= cap_seconds
 }
+
+# cap_seconds is undefined (deny) when the data value is missing.
+cap_seconds := min({lib.emergency_hard_cap_seconds, lib.limits.emergency_max_seconds})

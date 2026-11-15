@@ -6,9 +6,14 @@ import (
 	"fmt"
 	"io"
 	"os"
+
+	"github.com/arush-sal/leasegate/internal/policy"
+	"github.com/arush-sal/leasegate/policies"
 )
 
 // Set via -ldflags "-X main.version=... -X main.commit=... -X main.policyDigest=...".
+// policyDigest is only the build's expected value (scripts/policy-digest.sh); the digest
+// reported is always computed from the embedded bundle, and a mismatch is fatal.
 var (
 	version      = "dev"
 	commit       = "none"
@@ -26,7 +31,16 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	switch args[0] {
 	case "version":
-		fmt.Fprintf(stdout, "leasegate %s commit=%s policy=%s ui=%s\n", version, commit, policyDigest, uiMode)
+		digest, err := policy.Digest(policies.Bundle)
+		if err != nil {
+			fmt.Fprintf(stderr, "leasegate: %v\n", err)
+			return 1
+		}
+		if policyDigest != "none" && policyDigest != digest {
+			fmt.Fprintf(stderr, "leasegate: embedded policy digest %s != build digest %s\n", digest, policyDigest)
+			return 1
+		}
+		fmt.Fprintf(stdout, "leasegate %s commit=%s policy=%s ui=%s\n", version, commit, digest, uiMode)
 		return 0
 	case "serve":
 		return serve(args[1:], stdout, stderr)

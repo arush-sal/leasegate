@@ -50,6 +50,8 @@ var (
 	ErrReasonRequired     = errors.New("guard: reason required")
 	ErrUnsafeRevocation   = errors.New("guard: edge is not a proven broker-owned removable edge")
 	ErrInvalidOperation   = errors.New("guard: invalid operation")
+	ErrEdgeExists         = errors.New("guard: target edge already exists; a write would modify it")
+	ErrAdminRequired      = errors.New("guard: server-verified admin role required")
 )
 
 // Evidence is one Terraform ownership record for a canonical key.
@@ -76,10 +78,11 @@ type Store interface {
 type Operation struct {
 	ResourceKeys []string // parent resource keys of the edge
 	EdgeKey      string
-	Destructive  bool
+	Destructive  bool // admin revoke via Check; owned expiry via AuthorizeOwnedRevocation
 	Emergency    bool
+	Admin        bool          // actor holds a server-verified admin role; never from policy output
 	Duration     time.Duration // grant length; ignored for destructive ops
-	Reason       string
+	Reason       string        // required for emergency and admin revoke
 }
 
 // Snapshot is the trusted ownership view the guard used. Callers feed it to
@@ -113,7 +116,25 @@ func New(store Store, ttl time.Duration, now func() time.Time) (*Guard, error) {
 
 // Check runs every hard guard for op. A nil error is the only allow. The
 // returned Snapshot is filled as far as the store could be read.
+//
+// Grants (Destructive false) are only allowed onto an absent edge: any write
+// onto an existing edge is a provider upsert (GH-011, EKS K6b) and is refused.
+// Emergency grants and destructive ops need op.Admin and a non-blank reason;
+// the owned-expiry path is AuthorizeOwnedRevocation, not Check.
 func (g *Guard) Check(ctx context.Context, op Operation) (Snapshot, error) {
+	return g.check(ctx, op, false)
+}
+
+// AuthorizeOwnedRevocation is the narrow expiry path that runs without OPA
+// (T-24). It needs no admin or reason, but still requires fresh
+// CONFIRMED_NON_TF evidence and a proven broker-owned removable edge; it never
+// removes a PROTECTED_TF edge.
+func (g *Guard) AuthorizeOwnedRevocation(ctx context.Context, resourceKeys []string, edgeKey string) error {
+	_, err := g.check(ctx, Operation{ResourceKeys: resourceKeys, EdgeKey: edgeKey, Destructive: true}, true)
+	return err
+}
+
+func (g *Guard) check(ctx context.Context, op Operation, expiry bool) (Snapshot, error) {
 	snap := Snapshot{Terraform: Unknown, Edge: EdgeAbsent}
 	if g == nil {
 		return snap, fmt.Errorf("%w: guard not configured", ErrInvalidOperation)
@@ -142,27 +163,24 @@ func (g *Guard) Check(ctx context.Context, op Operation) (Snapshot, error) {
 		return snap, tfErr
 	}
 
+	privileged := op.Emergency || (op.Destructive && !expiry)
 	switch {
+	case privileged && !op.Admin:
+		return snap, ErrAdminRequired
+	case privileged && strings.TrimSpace(op.Reason) == "":
+		return snap, ErrReasonRequired
 	case op.Destructive:
 		if !ok || !edgeRec.BrokerCreated || !edgeRec.Removable {
 			return snap, fmt.Errorf("%w: %q", ErrUnsafeRevocation, op.EdgeKey)
 		}
+	case ok:
+		return snap, fmt.Errorf("%w: %q is %s", ErrEdgeExists, op.EdgeKey, snap.Edge)
 	case op.Duration <= 0:
 		return snap, fmt.Errorf("%w: duration must be positive", ErrInvalidOperation)
 	case op.Emergency && op.Duration > EmergencyMaxDuration:
 		return snap, fmt.Errorf("%w: %v", ErrEmergencyCap, op.Duration)
-	case op.Emergency && strings.TrimSpace(op.Reason) == "":
-		return snap, ErrReasonRequired
 	}
 	return snap, nil
-}
-
-// AuthorizeOwnedRevocation is the narrow expiry path that runs without OPA
-// (T-24). It still requires fresh CONFIRMED_NON_TF evidence and a proven
-// broker-owned removable edge; it never removes a PROTECTED_TF edge.
-func (g *Guard) AuthorizeOwnedRevocation(ctx context.Context, resourceKeys []string, edgeKey string) error {
-	_, err := g.Check(ctx, Operation{ResourceKeys: resourceKeys, EdgeKey: edgeKey, Destructive: true})
-	return err
 }
 
 // terraform classifies every key and returns the worst status, an evidence
