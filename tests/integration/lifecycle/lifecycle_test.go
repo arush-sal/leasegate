@@ -1,11 +1,10 @@
 //go:build integration
 
 // Package lifecycle is the API + worker parity test: request -> approve ->
-// ACTIVE -> expire -> REVOKED over HTTP and River, audit chains verified. It
-// runs under both the default and embedded_ui build tags (make
-// test-integration). The API side is a minimal stand-in for W1's
-// internal/api that follows the same one-transaction rule (state + audit +
-// outbox + InsertTx); W1 swaps in the real router when it merges.
+// ACTIVE -> expire -> REVOKED through the real public handler (httpserver +
+// internal/api + session.Manager) and the real River worker with the
+// production provision authorizer, audit chains verified. It runs under both
+// the default and embedded_ui build tags (make test-integration).
 package lifecycle
 
 import (
@@ -14,167 +13,120 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
-	"github.com/riverqueue/river"
 
+	"github.com/arush-sal/leasegate/internal/api"
 	"github.com/arush-sal/leasegate/internal/audit"
+	authpolicy "github.com/arush-sal/leasegate/internal/auth/policy"
+	"github.com/arush-sal/leasegate/internal/auth/session"
 	"github.com/arush-sal/leasegate/internal/domain"
 	"github.com/arush-sal/leasegate/internal/httpserver"
 	"github.com/arush-sal/leasegate/internal/jobs"
 	"github.com/arush-sal/leasegate/internal/jobs/jobstest"
-	"github.com/arush-sal/leasegate/internal/storage/postgres"
+	"github.com/arush-sal/leasegate/internal/policy"
 	"github.com/arush-sal/leasegate/internal/storage/postgres/db"
 	"github.com/arush-sal/leasegate/internal/webui"
+	"github.com/arush-sal/leasegate/policies"
 )
 
-type api struct {
-	e   *jobstest.Env
-	ins *river.Client[pgx.Tx]
-}
+// user is one logged-in principal: its session cookie and CSRF token.
+type user struct{ cookie, csrf string }
 
-func (a *api) routes() http.Handler {
-	ui, _ := webui.FS()
-	mux := http.NewServeMux()
-	mux.Handle("/", httpserver.New(httpserver.Config{Version: "test", UIMode: webui.Mode, UI: ui}))
-	mux.HandleFunc("POST /api/v1/requests", a.create)
-	mux.HandleFunc("POST /api/v1/requests/{id}/approve", a.approve)
-	return mux
-}
-
-func fail(w http.ResponseWriter, err error) {
-	http.Error(w, err.Error(), http.StatusInternalServerError)
-}
-
-func (a *api) create(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		EdgeKey         string `json:"edge_key"`
-		DurationSeconds int64  `json:"duration_seconds"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	ent, _ := json.Marshal(jobstest.Entitlement)
-	scope := domain.Scope{Provider: domain.ProviderMock, EdgeKey: body.EdgeKey, Entitlement: jobstest.Entitlement, BeneficiaryID: a.e.User}
-	var id uuid.UUID
-	err := a.e.Store.InTx(r.Context(), func(ctx context.Context, _ pgx.Tx, q *db.Queries) error {
-		req, err := q.InsertRequest(ctx, db.InsertRequestParams{RequesterID: a.e.User, BeneficiaryID: a.e.User, SourceChannel: "web",
-			Provider: "mock", EdgeKey: body.EdgeKey, Entitlement: ent, ScopeHash: domain.ApprovedDiffHash(scope, 0),
-			DurationSeconds: body.DurationSeconds, Reason: "lifecycle", Status: string(domain.RequestPendingApproval),
-			RequiredApprovers: []string{"user:admin@example.com"}})
-		if err != nil {
-			return err
-		}
-		id = req.ID
-		if _, err := audit.Append(ctx, q, audit.Event{EntityType: "request", EntityID: id, Action: "request.create",
-			ActorID: &a.e.User, ActorKind: domain.ActorUser, Origin: audit.OriginAPI, After: map[string]string{"status": req.Status},
-			OccurredAt: time.Now()}); err != nil {
-			return err
-		}
-		_, err = audit.Emit(ctx, q, audit.Message{Topic: audit.TopicRequestDecided, Key: id.String(), Payload: map[string]string{"status": req.Status}})
-		return err
-	})
-	if err != nil {
-		fail(w, err)
-		return
-	}
-	w.WriteHeader(http.StatusAccepted)
-	_ = json.NewEncoder(w).Encode(map[string]string{"id": id.String()})
-}
-
-func (a *api) approve(w http.ResponseWriter, r *http.Request) {
-	id, err := uuid.Parse(r.PathValue("id"))
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	var gid uuid.UUID
-	err = a.e.Store.InTx(r.Context(), func(ctx context.Context, tx pgx.Tx, q *db.Queries) error {
-		req, err := q.GetRequestForUpdate(ctx, id)
-		if err != nil {
-			return err
-		}
-		nr, err := postgres.TransitionRequest(ctx, q, id, req.Version, domain.EventApprove, domain.ActorUser, postgres.RequestPatch{})
-		if err != nil {
-			return err
-		}
-		var ent domain.Entitlement
-		if err := json.Unmarshal(req.Entitlement, &ent); err != nil {
-			return err
-		}
-		scope := domain.Scope{Provider: domain.ProviderMock, EdgeKey: req.EdgeKey, Entitlement: ent, BeneficiaryID: req.BeneficiaryID}
-		g, err := q.InsertGrant(ctx, db.InsertGrantParams{RequestID: id, Provider: req.Provider, EdgeKey: req.EdgeKey,
-			Entitlement: req.Entitlement, ApprovedDurationSeconds: req.DurationSeconds,
-			ApprovedDiffHash: domain.ApprovedDiffHash(scope, req.DurationSeconds)})
-		if err != nil {
-			return err
-		}
-		gid = g.ID
-		if _, err := audit.Append(ctx, q, audit.Event{EntityType: "request", EntityID: id, Action: "request.approve",
-			ActorID: &a.e.Admin, ActorKind: domain.ActorUser, Origin: audit.OriginAPI, Before: map[string]string{"status": req.Status},
-			After: map[string]string{"status": nr.Status, "grant_id": g.ID.String()}, OccurredAt: time.Now()}); err != nil {
-			return err
-		}
-		if _, err := audit.Emit(ctx, q, audit.Message{Topic: audit.TopicRequestDecided, Key: id.String(), Payload: map[string]string{"status": nr.Status}}); err != nil {
-			return err
-		}
-		_, err = a.ins.InsertTx(ctx, tx, jobs.ProvisionArgs{GrantID: g.ID}, nil)
-		return err
-	})
-	if err != nil {
-		fail(w, err)
-		return
-	}
-	w.WriteHeader(http.StatusAccepted)
-	_ = json.NewEncoder(w).Encode(map[string]string{"grant_id": gid.String()})
-}
-
-func post(t *testing.T, url, body string) map[string]string {
+func login(t *testing.T, e *jobstest.Env, m *session.Manager, name string, d authpolicy.Decision) user {
 	t.Helper()
-	resp, err := http.Post(url, "application/json", strings.NewReader(body)) //nolint:noctx,gosec // test client, local URL
+	id, err := e.Q.UpsertIdentity(context.Background(), db.UpsertIdentityParams{Issuer: "https://dex.test", Subject: name,
+		ConnectorID: "google", Email: name + "@example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Allowed = true
+	c, csrf, err := m.Issue(context.Background(), e.Q, id.ID, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return user{c, csrf}
+}
+
+func (u user) do(t *testing.T, method, url, body string) (int, map[string]any) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(context.Background(), method, url, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.AddCookie(&http.Cookie{Name: session.CookieName(false), Value: u.cookie}) //nolint:gosec // G124: request-side cookie in a test
+	if method == http.MethodPost {
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-CSRF-Token", u.csrf)
+		req.Header.Set("Idempotency-Key", uuid.NewString())
+	}
+	resp, err := http.DefaultClient.Do(req) //nolint:gosec // test client, local URL
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	var out map[string]string
-	if resp.StatusCode != http.StatusAccepted || json.NewDecoder(resp.Body).Decode(&out) != nil {
-		t.Fatalf("POST %s: %s", url, resp.Status)
+	var out map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	return resp.StatusCode, out
+}
+
+func (u user) post(t *testing.T, url, body string) map[string]any {
+	t.Helper()
+	code, out := u.do(t, http.MethodPost, url, body)
+	if code != http.StatusAccepted {
+		t.Fatalf("POST %s: %d %v", url, code, out)
 	}
 	return out
 }
 
 func TestRequestApproveActiveExpireRevoked(t *testing.T) {
+	ctx := context.Background()
 	e := jobstest.New(t, "")
 	ins, err := jobs.NewInsertClient(e.Pool)
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer((&api{e: e, ins: ins}).routes())
-	t.Cleanup(srv.Close)
-
-	resp, err := http.Get(srv.URL + "/api/v1/version") //nolint:noctx // test client
+	engine, err := policy.Load(ctx, policies.Bundle, 2*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var v struct{ UI string }
-	_ = json.NewDecoder(resp.Body).Decode(&v)
-	_ = resp.Body.Close()
-	if v.UI != webui.Mode {
-		t.Fatalf("ui mode %q, want %q", v.UI, webui.Mode)
+	authz := &policy.Authorizer{Engine: engine, Guard: e.Guard()}
+	pol := authpolicy.New(authpolicy.Config{CacheTTL: time.Hour}, &authpolicy.FakeGroupVerifier{})
+	m := session.NewManager(e.Store, nil, pol, session.Config{IdleTTL: time.Hour, AbsoluteTTL: time.Hour},
+		&url.URL{Scheme: "http", Host: "127.0.0.1"}, nil)
+	auth := http.NewServeMux()
+	m.Routes(auth)
+	ui, _ := webui.FS()
+	srv := httptest.NewServer(httpserver.New(httpserver.Config{Version: "test", UIMode: webui.Mode, UI: ui, Auth: auth,
+		API: api.New(api.Deps{Store: e.Store, Authz: authz, Jobs: ins, Sessions: m, UIMode: webui.Mode, WritesPerMinute: 100})}))
+	t.Cleanup(srv.Close)
+
+	alice := login(t, e, m, "alice", authpolicy.Decision{Requester: true})
+	bob := login(t, e, m, "approver", authpolicy.Decision{Approver: true, Groups: []string{"group:platform-approvers"}})
+
+	if code, _ := (user{}).do(t, http.MethodGet, srv.URL+"/api/v1/version", ""); code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated version = %d", code)
+	}
+	if code, v := alice.do(t, http.MethodGet, srv.URL+"/api/v1/version", ""); code != http.StatusOK || v["ui"] != webui.Mode {
+		t.Fatalf("version = %d %v, want ui %q", code, v, webui.Mode)
 	}
 
 	o := jobstest.Fast
 	o.ReconcileEvery = 500 * time.Millisecond
-	jobstest.Start(t, e.Worker(o))
+	w := e.Worker(o)
+	w.Authorizer = jobs.PolicyAuthorizer{Store: e.Store, Authz: authz}
+	jobstest.Start(t, w)
 
 	edge := e.ManageableEdge("lifecycle")
-	reqID := uuid.MustParse(post(t, srv.URL+"/api/v1/requests", fmt.Sprintf(`{"edge_key":%q,"duration_seconds":2}`, edge))["id"])
-	gid := uuid.MustParse(post(t, srv.URL+"/api/v1/requests/"+reqID.String()+"/approve", `{}`)["grant_id"])
+	created := alice.post(t, srv.URL+"/api/v1/requests", fmt.Sprintf(
+		`{"provider":"mock","edge_key":%q,"entitlement":{"kind":"repo","permission":"read"},"reason":"lifecycle","duration_seconds":2}`, edge))
+	reqID := uuid.MustParse(created["request_id"].(string))
+	approved := bob.post(t, srv.URL+"/api/v1/requests/"+reqID.String()+"/approve", `{"version":1}`)
+	gid := uuid.MustParse(approved["grant_id"].(string))
 	e.WaitState(gid, domain.GrantActive, 20*time.Second)
 	e.WaitState(gid, domain.GrantRevoked, 30*time.Second)
 	if a, r := e.Mock.Calls("Apply"), e.Mock.Calls("Revoke"); a != 1 || r != 1 {
@@ -182,6 +134,10 @@ func TestRequestApproveActiveExpireRevoked(t *testing.T) {
 	}
 	e.VerifyChain("request", reqID)
 	e.VerifyChain("grant", gid)
+	if n := e.Count(`SELECT count(*) FROM policy_decisions WHERE entrypoint = $1 AND allow AND bundle_sha256 = $2`,
+		jobs.EntrypointProvision, engine.Digest()); n != 1 {
+		t.Fatalf("%d provision decisions from the real bundle", n)
+	}
 
 	d := &jobs.Dispatcher{Store: e.Store}
 	for {
