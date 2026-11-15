@@ -21,7 +21,7 @@
   ],
   "properties": {
     "schema_version": {
-      "const": "3"
+      "const": "4"
     },
     "action": {
       "enum": [
@@ -34,7 +34,8 @@
         "config.scope_register",
         "config.resource_select",
         "config.identity_map",
-        "config.identity_unmap"
+        "config.identity_unmap",
+        "config.eks_allowlist"
       ]
     },
     "actor": {
@@ -181,6 +182,21 @@
               "type": "array",
               "items": {
                 "type": "string"
+              }
+            }
+          }
+        },
+        "eks": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Provider eks only: the namespaces of a namespace access scope (literal names).",
+          "properties": {
+            "namespaces": {
+              "type": "array",
+              "maxItems": 25,
+              "items": {
+                "type": "string",
+                "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"
               }
             }
           }

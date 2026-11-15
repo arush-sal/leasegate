@@ -31,8 +31,8 @@ decision := {
 	setting_allowed
 }
 
-# setting_allowed: each action accepts exactly its settings. Scopes and
-# identity mappings exist for aws only (Phase 2).
+# setting_allowed: each action accepts exactly its settings. Scopes exist for
+# aws accounts and eks clusters; identity mappings for aws only.
 setting_allowed if {
 	input.action == "config.resource_select"
 	input.entitlement.permission in {"MANAGEABLE", "EXCLUDED"}
@@ -40,8 +40,14 @@ setting_allowed if {
 
 setting_allowed if {
 	input.action == "config.scope_register"
-	input.resource.provider == "aws"
+	input.resource.provider in {"aws", "eks"}
 	input.entitlement.permission == "approved"
+}
+
+setting_allowed if {
+	input.action == "config.eks_allowlist"
+	input.resource.provider == "eks"
+	input.entitlement.permission == "allowlist"
 }
 
 setting_allowed if {
