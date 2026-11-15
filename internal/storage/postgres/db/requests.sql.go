@@ -7,6 +7,7 @@ package db
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -83,8 +84,9 @@ func (q *Queries) GetRequestForUpdate(ctx context.Context, id uuid.UUID) (Reques
 
 const insertRequest = `-- name: InsertRequest :one
 INSERT INTO requests (requester_id, beneficiary_id, source_channel, external_event_id, provider, edge_key,
-  entitlement, scope_hash, duration_seconds, reason, emergency, status, required_approvers, decision_id)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+  entitlement, scope_hash, duration_seconds, reason, emergency, status, required_approvers, decision_id,
+  approval_expires_at, extends_grant_id, template_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
 RETURNING id, version, requester_id, beneficiary_id, source_channel, external_event_id, provider, edge_key, entitlement, scope_hash, duration_seconds, reason, emergency, status, status_reason, required_approvers, decision_id, created_at, updated_at, approval_expires_at, reminded_at, extends_grant_id, template_id
 `
 
@@ -103,6 +105,9 @@ type InsertRequestParams struct {
 	Status            string
 	RequiredApprovers []string
 	DecisionID        *uuid.UUID
+	ApprovalExpiresAt *time.Time
+	ExtendsGrantID    *uuid.UUID
+	TemplateID        *string
 }
 
 func (q *Queries) InsertRequest(ctx context.Context, arg InsertRequestParams) (Request, error) {
@@ -121,6 +126,9 @@ func (q *Queries) InsertRequest(ctx context.Context, arg InsertRequestParams) (R
 		arg.Status,
 		arg.RequiredApprovers,
 		arg.DecisionID,
+		arg.ApprovalExpiresAt,
+		arg.ExtendsGrantID,
+		arg.TemplateID,
 	)
 	var i Request
 	err := row.Scan(

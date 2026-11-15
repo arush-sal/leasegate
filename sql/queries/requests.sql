@@ -1,7 +1,8 @@
 -- name: InsertRequest :one
 INSERT INTO requests (requester_id, beneficiary_id, source_channel, external_event_id, provider, edge_key,
-  entitlement, scope_hash, duration_seconds, reason, emergency, status, required_approvers, decision_id)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+  entitlement, scope_hash, duration_seconds, reason, emergency, status, required_approvers, decision_id,
+  approval_expires_at, extends_grant_id, template_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
 RETURNING *;
 
 -- name: GetRequest :one

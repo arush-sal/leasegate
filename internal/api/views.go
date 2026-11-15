@@ -33,8 +33,11 @@ type requestView struct {
 	UpdatedAt         time.Time         `json:"updated_at"`
 	Approval          *approvalView     `json:"approval,omitempty"`
 	GrantID           *uuid.UUID        `json:"grant_id,omitempty"`
-	IAMReview         *iampolicy.Review `json:"iam_review,omitempty"` // provider aws (single-request read)
-	EKSReview         *eksReview        `json:"eks_review,omitempty"` // provider eks (single-request read)
+	IAMReview         *iampolicy.Review `json:"iam_review,omitempty"`          // provider aws (single-request read)
+	EKSReview         *eksReview        `json:"eks_review,omitempty"`          // provider eks (single-request read)
+	ApprovalExpiresAt *time.Time        `json:"approval_expires_at,omitempty"` // FLOW-002 deadline while PENDING_APPROVAL
+	ExtendsGrantID    *uuid.UUID        `json:"extends_grant_id,omitempty"`    // FLOW-003 extension of this grant
+	TemplateID        *string           `json:"template_id,omitempty"`         // FLOW-004 emergency template
 }
 
 type approvalView struct {
@@ -51,7 +54,7 @@ type approvalView struct {
 func viewRequest(r db.Request) requestView {
 	return requestView{nil, r.ID, r.Version, r.RequesterID, r.BeneficiaryID, r.SourceChannel, r.Provider, r.EdgeKey,
 		jsontext.Value(r.Entitlement), r.DurationSeconds, r.Reason, r.Emergency, r.Status, r.StatusReason,
-		nonNil(r.RequiredApprovers), r.CreatedAt, r.UpdatedAt, nil, nil, nil, nil}
+		nonNil(r.RequiredApprovers), r.CreatedAt, r.UpdatedAt, nil, nil, nil, nil, r.ApprovalExpiresAt, r.ExtendsGrantID, r.TemplateID}
 }
 
 func viewApproval(a db.Approval) *approvalView {
