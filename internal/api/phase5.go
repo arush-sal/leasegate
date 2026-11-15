@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"encoding/json/v2"
 	"net/http"
 	"strings"
@@ -171,11 +172,10 @@ func (s *server) listNotifications(w http.ResponseWriter, r *http.Request, p ses
 			GrantID   *uuid.UUID `json:"grant_id"`
 			Status    string     `json:"status"`
 			State     string     `json:"state"`
+			To        string     `json:"to"` // worker grant transitions
 		}
 		_ = json.Unmarshal(n.Payload, &pl) // server-written payload; unknown members ignored
-		if pl.Status == "" {
-			pl.Status = pl.State
-		}
+		pl.Status = cmp.Or(pl.Status, pl.To, pl.State)
 		return notificationView{n.ID, n.Topic, pl.RequestID, pl.GrantID, pl.Status, n.State, n.CreatedAt}
 	}, func(n db.ListNotificationsRow) uuid.UUID { return n.ID }))
 	return nil

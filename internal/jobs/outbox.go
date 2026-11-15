@@ -109,12 +109,17 @@ func (d *Dispatcher) deliver(ctx context.Context, row db.Outbox) error {
 			return err
 		}
 		ev := jsonb(map[string]any{"owner": d.Owner, "attempt": row.Attempts})
+		// Every grant step reaches the portal; external channels only the ones a person acts on.
+		external := row.Topic != audit.TopicGrantStateChanged || slices.Contains(sinkGrantStates, payloadStr(row, "to", "state"))
 		for _, rc := range recipients {
 			if err := q.EnsureDelivery(ctx, db.EnsureDeliveryParams{OutboxID: row.ID, Channel: "portal", RecipientID: rc,
 				Template: row.Topic, Evidence: ev}); err != nil {
 				return err
 			}
 			for _, sk := range d.Sinks {
+				if !external {
+					break
+				}
 				// A ticket tracker updates the originating ticket once per message.
 				if sk.Channel() == notifyJira && (r.SourceChannel != notifyJira || rc != r.RequesterID) {
 					continue
@@ -195,18 +200,24 @@ func (d *Dispatcher) send(ctx context.Context, row db.Outbox, req db.Request) er
 // maxReason bounds the reason a notification carries (links, not content).
 const maxReason = 280
 
-func (d *Dispatcher) notification(row db.Outbox, req db.Request, p db.PendingDeliveriesRow) notify.Notification {
+// sinkGrantStates are the grant states sent to external channels.
+var sinkGrantStates = []string{"ACTIVE", "INVITED", "BLOCKED", "CANCELLED", "REVOKED", "REVOKE_OVERDUE"}
+
+// payloadStr is the first non-empty string member of the outbox payload.
+func payloadStr(row db.Outbox, keys ...string) string {
 	var pl map[string]any
-	_ = json.Unmarshal(row.Payload, &pl)
-	str := func(keys ...string) string {
-		for _, k := range keys {
-			if v, ok := pl[k].(string); ok && v != "" {
-				return v
-			}
+	_ = json.Unmarshal(row.Payload, &pl) // server-written payload
+	for _, k := range keys {
+		if v, ok := pl[k].(string); ok && v != "" {
+			return v
 		}
-		return ""
 	}
-	n := notify.Notification{DeliveryID: p.ID, Topic: row.Topic, RequestID: &req.ID, Status: str("status", "state"),
+	return ""
+}
+
+func (d *Dispatcher) notification(row db.Outbox, req db.Request, p db.PendingDeliveriesRow) notify.Notification {
+	str := func(keys ...string) string { return payloadStr(row, keys...) }
+	n := notify.Notification{DeliveryID: p.ID, Topic: row.Topic, RequestID: &req.ID, Status: str("status", "to", "state"),
 		Recipient:     notify.Recipient{IdentityID: p.RecipientID, Email: p.Email, SlackUserID: p.SlackUserID},
 		Reason:        str("reason", "reason_code"),
 		Link:          strings.TrimSuffix(d.PublicURL, "/") + "/requests/" + req.ID.String(),
