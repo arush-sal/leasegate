@@ -78,19 +78,41 @@ type errorBody struct {
 	CorrelationID string           `json:"correlation_id,omitempty"`
 }
 
+// publicMessage is the fixed client text per code. Guard, policy and store
+// errors carry canonical keys and internal wording: the client gets only the
+// code and this text; the detail stays in the denial audit (T-28) and, for a
+// server fault, the server log.
+var publicMessage = map[domain.ErrorCode]string{
+	domain.ErrCodeProtectedTerraform:     "the target is Terraform-managed and cannot be changed",
+	domain.ErrCodeOwnershipUnknown:       "ownership of the target could not be verified",
+	domain.ErrCodeAlreadyHasAccess:       "the access already exists",
+	domain.ErrCodeRevokeUnsafe:           "the access is not a revocable LeaseGate grant",
+	domain.ErrCodePolicyEvaluationError:  "policy evaluation failed",
+	domain.ErrCodeNotAuthorized:          "not authorized",
+	domain.ErrCodeInvalidRequest:         "invalid request",
+	domain.ErrCodePolicyDenied:           "denied by policy",
+	domain.ErrCodeNotFound:               "not found",
+	domain.ErrCodeConcurrentStateChanged: "the state changed; reload and retry",
+	codeInternal:                         "internal error",
+}
+
 func (s *server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	status, code := classify(err)
-	msg := err.Error()
+	ctx := r.Context()
+	msg := publicMessage[code]
 	var ae *apiError
-	if errors.As(err, &ae) {
-		msg = ae.msg
-	}
-	if status == http.StatusInternalServerError {
-		s.d.Logger.ErrorContext(r.Context(), "api: internal error", "error", err, "correlation_id", correlationID(r.Context()),
+	switch {
+	case status == http.StatusInternalServerError:
+		s.d.Logger.ErrorContext(ctx, "api: internal error", "error", err, "correlation_id", correlationID(ctx),
 			"method", r.Method, "path", r.URL.Path)
-		msg = "internal error"
+		msg = publicMessage[codeInternal]
+	case errors.As(err, &ae): // built by the API from caller input; safe as is
+		msg = ae.msg
+	default:
+		s.d.Logger.InfoContext(ctx, "api: request refused", "code", code, "correlation_id", correlationID(ctx),
+			"method", r.Method, "path", r.URL.Path)
 	}
-	writeJSON(w, status, errorBody{code, msg, correlationID(r.Context())})
+	writeJSON(w, status, errorBody{code, msg, correlationID(ctx)})
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

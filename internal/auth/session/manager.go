@@ -15,6 +15,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -27,6 +28,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/arush-sal/leasegate/internal/audit"
 	"github.com/arush-sal/leasegate/internal/auth/oidc"
 	authpolicy "github.com/arush-sal/leasegate/internal/auth/policy"
 	"github.com/arush-sal/leasegate/internal/domain"
@@ -41,6 +43,16 @@ type Config = struct {
 }
 
 const authRequestTTL = 10 * time.Minute
+
+// codeInternal answers server faults (api.codeInternal; ADR-0009).
+const codeInternal domain.ErrorCode = "INTERNAL_ERROR"
+
+// Login denial reason codes (audit_events.reason of session.login.denied).
+const (
+	denyPolicy   = "POLICY_DENIED"
+	denyOIDC     = "OIDC_FAILED"
+	denyDisabled = "IDENTITY_DISABLED"
+)
 
 // CookieName and LoginCookieName name the session and pre-login cookies. __Host- needs Secure, so the
 // dev-only insecure mode drops the prefix with it.
@@ -133,7 +145,7 @@ func (m *Manager) login(w http.ResponseWriter, r *http.Request) {
 	ar, err := m.oc.AuthStart()
 	tok, err2 := randToken()
 	if err != nil || err2 != nil {
-		writeErr(w, http.StatusInternalServerError, domain.ErrCodeInvalidRequest, "login unavailable")
+		writeErr(w, http.StatusInternalServerError, codeInternal, "login unavailable")
 		return
 	}
 	now := m.now()
@@ -142,7 +154,7 @@ func (m *Manager) login(w http.ResponseWriter, r *http.Request) {
 	if err := q.CreateAuthRequest(r.Context(), db.CreateAuthRequestParams{TokenHash: hash(tok), State: ar.State, Nonce: ar.Nonce,
 		Verifier: ar.Verifier, ReturnTo: safeReturnTo(r.URL.Query().Get("return_to")), ExpiresAt: now.Add(authRequestTTL)}); err != nil {
 		slog.Error("auth request insert", "err", err)
-		writeErr(w, http.StatusInternalServerError, domain.ErrCodeInvalidRequest, "login unavailable")
+		writeErr(w, http.StatusInternalServerError, codeInternal, "login unavailable")
 		return
 	}
 	m.setCookie(w, LoginCookieName(m.cfg.InsecureDevCookies), tok, int(authRequestTTL/time.Second))
@@ -156,45 +168,91 @@ func (m *Manager) callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	m.setCookie(w, LoginCookieName(m.cfg.InsecureDevCookies), "", -1)
-	q := db.New(m.st.Pool)
+	ctx, q := r.Context(), db.New(m.st.Pool)
 	// Deleting on read makes the callback single-use, even when later checks fail.
-	row, err := q.ConsumeAuthRequest(r.Context(), db.ConsumeAuthRequestParams{TokenHash: hash(lc.Value), Now: m.now()})
-	if err != nil {
+	row, err := q.ConsumeAuthRequest(ctx, db.ConsumeAuthRequestParams{TokenHash: hash(lc.Value), Now: m.now()})
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
 		writeErr(w, http.StatusBadRequest, domain.ErrCodeInvalidRequest, "login not started or already used")
+		return
+	case err != nil:
+		slog.Error("auth request consume", "err", err)
+		writeErr(w, http.StatusInternalServerError, codeInternal, "login unavailable")
 		return
 	}
 	qv := r.URL.Query()
-	id, err := m.oc.Complete(r.Context(), oidc.AuthRequest{State: row.State, Nonce: row.Nonce, Verifier: row.Verifier}, qv.Get("state"), qv.Get("code"))
+	id, err := m.oc.Complete(ctx, oidc.AuthRequest{State: row.State, Nonce: row.Nonce, Verifier: row.Verifier}, qv.Get("state"), qv.Get("code"))
 	if err != nil {
 		slog.Warn("oidc login failed", "err", err)
+		m.auditDenied(ctx, q, denyOIDC, nil, "")
 		writeErr(w, http.StatusBadRequest, domain.ErrCodeInvalidRequest, "login failed")
 		return
 	}
-	d := m.pol.Evaluate(r.Context(), id)
+	d := m.pol.Evaluate(ctx, id)
 	if !d.Allowed {
-		slog.Warn("login denied", "email", id.Email, "reason", d.Reason)
+		slog.Warn("login denied", "reason", d.Reason)
+		m.auditDenied(ctx, q, denyPolicy, id, d.Reason)
 		writeErr(w, http.StatusForbidden, domain.ErrCodeNotAuthorized, "not permitted to use LeaseGate")
 		return
 	}
-	ident, err := q.UpsertIdentity(r.Context(), db.UpsertIdentityParams{Issuer: m.oc.Issuer(), Subject: id.Subject,
-		UpstreamSubject: nonEmpty(id.UpstreamSubject), ConnectorID: id.Connector, Email: id.Email, VerifiedDomain: nonEmpty(id.HostedDomain)})
-	if err != nil {
-		slog.Error("identity upsert", "err", err)
-		writeErr(w, http.StatusInternalServerError, domain.ErrCodeInvalidRequest, "login unavailable")
-		return
-	}
-	if ident.Status != "active" {
-		writeErr(w, http.StatusForbidden, domain.ErrCodeNotAuthorized, "identity disabled")
-		return
-	}
-	tok, _, err := m.Issue(r.Context(), q, ident.ID, d)
-	if err != nil {
+	// Identity upsert (which locks the identity row), session and audit commit together.
+	var tok string
+	disabled := false
+	err = m.st.InTx(ctx, func(ctx context.Context, _ pgx.Tx, q *db.Queries) error {
+		ident, err := q.UpsertIdentity(ctx, db.UpsertIdentityParams{Issuer: m.oc.Issuer(), Subject: id.Subject,
+			UpstreamSubject: nonEmpty(id.UpstreamSubject), ConnectorID: id.Connector, Email: id.Email, VerifiedDomain: nonEmpty(id.HostedDomain)})
+		if err != nil {
+			return err
+		}
+		if ident.Status != "active" {
+			disabled = true
+			return m.appendDenied(ctx, q, denyDisabled, id, "")
+		}
+		if tok, _, err = m.Issue(ctx, q, ident.ID, d); err != nil {
+			return err
+		}
+		_, err = audit.Append(ctx, q, audit.Event{EntityType: "identity", EntityID: ident.ID, Action: "session.login",
+			ActorID: &ident.ID, ActorKind: domain.ActorUser, Origin: audit.OriginWeb,
+			After: map[string]any{"roles": roleStrings(rolesFor(d))}, OccurredAt: m.now()})
+		return err
+	})
+	switch {
+	case err != nil:
 		slog.Error("session issue", "err", err)
-		writeErr(w, http.StatusInternalServerError, domain.ErrCodeInvalidRequest, "login unavailable")
+		writeErr(w, http.StatusInternalServerError, codeInternal, "login unavailable")
+		return
+	case disabled:
+		writeErr(w, http.StatusForbidden, domain.ErrCodeNotAuthorized, "identity disabled")
 		return
 	}
 	m.setCookie(w, CookieName(m.cfg.InsecureDevCookies), tok, int(m.cfg.AbsoluteTTL/time.Second))
 	http.Redirect(w, r, row.ReturnTo, http.StatusFound)
+}
+
+func sha256Hex(s string) string { return "sha256:" + hex.EncodeToString(hash(s)) }
+
+// appendDenied audits a refused login on its own "login" entity. Only
+// hashes of the issuer-scoped subject and the lowercased email are stored.
+func (m *Manager) appendDenied(ctx context.Context, q *db.Queries, code string, id *oidc.Identity, policyReason string) error {
+	after := map[string]any{"code": code}
+	if id != nil {
+		after["subject_sha256"] = sha256Hex(m.oc.Issuer() + "\n" + id.Subject)
+		after["email_sha256"] = sha256Hex(strings.ToLower(id.Email))
+	}
+	if policyReason != "" {
+		after["policy_reason"] = policyReason // fixed policy wording, no PII
+	}
+	_, err := audit.Append(ctx, q, audit.Event{EntityType: "login", EntityID: uuid.New(), Action: "session.login.denied",
+		ActorKind: domain.ActorUser, Origin: audit.OriginWeb, Reason: code, After: after, OccurredAt: m.now()})
+	return err
+}
+
+// auditDenied records a denial outside any session write; the login is
+// refused either way, so a failure is only logged.
+func (m *Manager) auditDenied(ctx context.Context, q *db.Queries, code string, id *oidc.Identity, policyReason string) {
+	if err := m.appendDenied(ctx, q, code, id, policyReason); err != nil {
+		slog.Error("login denial audit", "err", err)
+	}
 }
 
 func nonEmpty(s string) *string {
@@ -284,7 +342,7 @@ func (m *Manager) RequireSession(next http.Handler) http.Handler {
 			return
 		} else if err != nil {
 			slog.Error("session lookup", "err", err)
-			writeErr(w, http.StatusInternalServerError, domain.ErrCodeInvalidRequest, "session lookup failed")
+			writeErr(w, http.StatusInternalServerError, codeInternal, "session lookup failed")
 			return
 		}
 		if s.RevokedAt != nil || !now.Before(s.IdleExpiresAt) || !now.Before(s.AbsoluteExpiresAt) || s.IdentityStatus != "active" {
@@ -303,7 +361,7 @@ func (m *Manager) RequireSession(next http.Handler) http.Handler {
 			roles, groups, verified = roleStrings(rolesFor(d)), append([]string{}, d.Groups...), &now
 			if err := q.UpdateSessionRoles(ctx, db.UpdateSessionRolesParams{ID: s.ID, Roles: roles, Groups: groups, GroupsVerifiedAt: verified}); err != nil {
 				slog.Error("session role refresh", "err", err)
-				writeErr(w, http.StatusInternalServerError, domain.ErrCodeInvalidRequest, "session refresh failed")
+				writeErr(w, http.StatusInternalServerError, codeInternal, "session refresh failed")
 				return
 			}
 		}
@@ -363,8 +421,20 @@ func (m *Manager) logout(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnauthorized, domain.ErrCodeNotAuthorized, "authentication required")
 		return
 	}
-	if err := db.New(m.st.Pool).RevokeSession(r.Context(), db.RevokeSessionParams{Now: m.now(), ID: p.SessionID}); err != nil {
-		writeErr(w, http.StatusInternalServerError, domain.ErrCodeInvalidRequest, "logout failed")
+	err := m.st.InTx(r.Context(), func(ctx context.Context, _ pgx.Tx, q *db.Queries) error {
+		if _, err := q.LockIdentity(ctx, p.IdentityID); err != nil { // serializes the identity's audit chain
+			return err
+		}
+		if err := q.RevokeSession(ctx, db.RevokeSessionParams{Now: m.now(), ID: p.SessionID}); err != nil {
+			return err
+		}
+		_, err := audit.Append(ctx, q, audit.Event{EntityType: "identity", EntityID: p.IdentityID, Action: "session.logout",
+			ActorID: &p.IdentityID, ActorKind: domain.ActorUser, Origin: audit.OriginWeb, OccurredAt: m.now()})
+		return err
+	})
+	if err != nil {
+		slog.Error("logout", "err", err)
+		writeErr(w, http.StatusInternalServerError, codeInternal, "logout failed")
 		return
 	}
 	m.setCookie(w, CookieName(m.cfg.InsecureDevCookies), "", -1)

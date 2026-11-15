@@ -427,7 +427,7 @@ func precheck(stored, given int32, legal func() error) error {
 		return errf(http.StatusConflict, domain.ErrCodeConcurrentStateChanged, "version %d is stale; current is %d", given, stored)
 	}
 	if err := legal(); err != nil {
-		return errf(http.StatusConflict, domain.ErrCodeConcurrentStateChanged, "%v", err)
+		return errf(http.StatusConflict, domain.ErrCodeConcurrentStateChanged, "the operation is not allowed in the current state")
 	}
 	return nil
 }

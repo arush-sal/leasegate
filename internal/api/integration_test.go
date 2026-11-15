@@ -280,6 +280,14 @@ func TestT02EvidenceClassificationThroughAPI(t *testing.T) {
 		if r.Code != http.StatusForbidden || r.errCode(t) != want {
 			t.Errorf("%s = %d %s, want 403 %s", edge, r.Code, r.Body, want)
 		}
+		// The client sees the code and a fixed message; the canonical keys and
+		// guard wording stay in the denial audit.
+		if b := string(r.Body); strings.Contains(b, "mock/") || strings.Contains(b, "guard:") {
+			t.Errorf("%s: response leaks guard detail: %s", edge, b)
+		}
+	}
+	if n := e.count(`SELECT count(*) FROM audit_events WHERE action = 'request.create.denied' AND reason LIKE '%guard:%mock/s1/%'`); n != 5 {
+		t.Fatalf("denial audits with guard detail = %d, want 5", n)
 	}
 	if n := e.count(`SELECT count(*) FROM requests`); n != 0 {
 		t.Fatalf("%d requests stored", n)
@@ -419,6 +427,50 @@ func TestIdempotentReplay(t *testing.T) {
 	}
 	if n := e.count(`SELECT count(*) FROM grants`) + e.count(`SELECT count(*) FROM river_job`); n != 2 {
 		t.Fatalf("approve replay rows = %d, want one grant and one job", n)
+	}
+}
+
+// An expired key does not replay: after expires_at the same key is a fresh
+// write (new operation), even with another body, and the expired row is gone.
+func TestIdempotencyKeyExpiry(t *testing.T) {
+	e := newEnv(t)
+	c := e.as("requester")
+	key := uuid.NewString()
+	a := c.postKey("/api/v1/requests", requestBody(edgeSafe, ""), key)
+	if a.Code != http.StatusAccepted {
+		t.Fatalf("create = %d %s", a.Code, a.Body)
+	}
+	e.exec(`UPDATE idempotency_keys SET expires_at = now() - interval '1 second'`)
+	b := c.postKey("/api/v1/requests", requestBody(edgeSafe2, ""), key)
+	if b.Code != http.StatusAccepted || b.json(t)["operation_id"] == a.json(t)["operation_id"] {
+		t.Fatalf("expired key replayed or conflicted: %d %s / %s", b.Code, a.Body, b.Body)
+	}
+	if n := e.count(`SELECT count(*) FROM requests`); n != 2 {
+		t.Fatalf("requests = %d, want 2", n)
+	}
+	if n := e.count(`SELECT count(*) FROM idempotency_keys WHERE idempotency_key = $1 AND expires_at > now()`, key) +
+		e.count(`SELECT count(*) FROM idempotency_keys WHERE expires_at <= now()`); n != 1 {
+		t.Fatalf("idempotency rows = %d, want only the fresh one", n)
+	}
+	// The fresh key replays as usual.
+	if r := c.postKey("/api/v1/requests", requestBody(edgeSafe2, ""), key); r.Code != http.StatusAccepted || string(r.Body) != string(b.Body) {
+		t.Fatalf("fresh key replay = %d %s", r.Code, r.Body)
+	}
+}
+
+// The sweep deletes only expired keys.
+func TestSweepExpiredIdempotencyKeys(t *testing.T) {
+	e := newEnv(t)
+	for _, name := range []string{"requester", "requester2"} {
+		e.as(name).post("/api/v1/requests", requestBody(edgeSafe, ""))
+	}
+	e.exec(`UPDATE idempotency_keys SET expires_at = now() - interval '1 second' WHERE actor_id = $1`, e.ids["requester"].IdentityID)
+	n, err := db.New(e.pool).SweepExpiredIdempotencyKeys(context.Background(), time.Now())
+	if err != nil || n != 1 {
+		t.Fatalf("swept %d, %v; want 1", n, err)
+	}
+	if n := e.count(`SELECT count(*) FROM idempotency_keys WHERE actor_id = $1`, e.ids["requester2"].IdentityID); n != 1 {
+		t.Fatal("live key swept")
 	}
 }
 
@@ -617,13 +669,22 @@ func TestAdminRevoke(t *testing.T) {
 	e := newEnv(t)
 	_, grantID := e.approvedGrant(edgeSafe)
 	path := "/api/v1/admin/grants/" + grantID + "/revoke"
-	if r := e.as("admin").post(path, `{"version":1,"reason":"offboarding"}`); r.Code != http.StatusConflict {
-		t.Fatalf("revoke of PLANNED grant with stale version = %d %s", r.Code, r.Body)
-	}
-	if r := e.as("admin").post(path, `{"version":1,"reason":"offboarding"}`); r.Code != http.StatusConflict {
+	if r := e.as("admin").post(path, `{"version":1,"reason":"offboarding"}`); r.Code != http.StatusConflict || r.errCode(t) != "CONCURRENT_STATE_CHANGED" {
 		t.Fatalf("revoke non-active = %d %s", r.Code, r.Body)
 	}
 	e.activate(grantID, edgeSafe)
+	// A stale version on an ACTIVE grant is refused before policy: no state
+	// change, decision or job.
+	if r := e.as("admin").post(path, `{"version":1,"reason":"offboarding"}`); r.Code != http.StatusConflict || r.errCode(t) != "CONCURRENT_STATE_CHANGED" {
+		t.Fatalf("revoke with stale version = %d %s", r.Code, r.Body)
+	}
+	if n := e.count(`SELECT count(*) FROM grants WHERE id = $1 AND state = 'ACTIVE' AND version = 2`, grantID); n != 1 {
+		t.Fatal("stale-version revoke changed the grant")
+	}
+	if n := e.count(`SELECT count(*) FROM river_job WHERE kind = 'revoke_grant'`) +
+		e.count(`SELECT count(*) FROM policy_decisions WHERE entrypoint = $1`, string(policy.EntrypointAdmin)); n != 0 {
+		t.Fatalf("stale-version revoke left %d jobs/decisions", n)
+	}
 	if r := e.as("admin").post(path, `{"version":2,"reason":" "}`); r.Code != http.StatusBadRequest {
 		t.Fatalf("revoke without reason = %d %s", r.Code, r.Body)
 	}

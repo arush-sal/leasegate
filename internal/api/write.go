@@ -20,8 +20,9 @@ import (
 	"github.com/arush-sal/leasegate/internal/storage/postgres/db"
 )
 
-// idempotencyTTL is how long a key's stored response is kept for replay.
-// ponytail: expired rows are never swept and still replay; add a sweeper with the outbox janitor.
+// idempotencyTTL is how long a key's stored response is kept for replay. An
+// expired key is a fresh write; SweepExpiredIdempotencyKeys removes the rest.
+// ponytail: nothing schedules the sweep yet; run it from a periodic job once one exists.
 const idempotencyTTL = 24 * time.Hour
 
 // decode strictly reads a write body into v: unknown, miscased or duplicate
@@ -78,7 +79,7 @@ func newOp(r *http.Request, p session.Principal, typ string, raw []byte) op {
 // retry never re-evaluates or re-records.
 func (s *server) replay(ctx context.Context, w http.ResponseWriter, o op) (bool, error) {
 	row, err := db.New(s.d.Store.Pool).GetIdempotencyKey(ctx, db.GetIdempotencyKeyParams{
-		ActorID: o.actor, IdempotencyKey: o.key, OperationType: o.typ})
+		ActorID: o.actor, IdempotencyKey: o.key, OperationType: o.typ, Now: s.d.Now()})
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return false, nil
@@ -125,9 +126,14 @@ func (s *server) commit(ctx context.Context, w http.ResponseWriter, o op, fn txF
 	var body []byte
 	var claimed db.ClaimIdempotencyKeyRow
 	err := s.d.Store.InTx(ctx, func(ctx context.Context, tx pgx.Tx, q *db.Queries) error {
+		now := s.d.Now()
+		if err := q.DeleteExpiredIdempotencyKey(ctx, db.DeleteExpiredIdempotencyKeyParams{ActorID: o.actor, IdempotencyKey: o.key,
+			OperationType: o.typ, Now: now}); err != nil {
+			return err
+		}
 		var err error
 		claimed, err = q.ClaimIdempotencyKey(ctx, db.ClaimIdempotencyKeyParams{ActorID: o.actor, IdempotencyKey: o.key,
-			OperationType: o.typ, RequestHash: o.hash, ExpiresAt: s.d.Now().Add(idempotencyTTL)})
+			OperationType: o.typ, RequestHash: o.hash, ExpiresAt: now.Add(idempotencyTTL)})
 		if err != nil {
 			return err
 		}

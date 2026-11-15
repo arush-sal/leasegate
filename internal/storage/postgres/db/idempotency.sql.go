@@ -79,3 +79,39 @@ func (q *Queries) CompleteIdempotencyKey(ctx context.Context, arg CompleteIdempo
 	_, err := q.db.Exec(ctx, completeIdempotencyKey, arg.ID, arg.ResponseStatus, arg.ResponseBody)
 	return err
 }
+
+const deleteExpiredIdempotencyKey = `-- name: DeleteExpiredIdempotencyKey :exec
+DELETE FROM idempotency_keys
+WHERE actor_id = $1 AND idempotency_key = $2 AND operation_type = $3 AND expires_at <= $4::timestamptz
+`
+
+type DeleteExpiredIdempotencyKeyParams struct {
+	ActorID        uuid.UUID
+	IdempotencyKey string
+	OperationType  string
+	Now            time.Time
+}
+
+// Run in the claim transaction so an expired key is claimed afresh.
+func (q *Queries) DeleteExpiredIdempotencyKey(ctx context.Context, arg DeleteExpiredIdempotencyKeyParams) error {
+	_, err := q.db.Exec(ctx, deleteExpiredIdempotencyKey,
+		arg.ActorID,
+		arg.IdempotencyKey,
+		arg.OperationType,
+		arg.Now,
+	)
+	return err
+}
+
+const sweepExpiredIdempotencyKeys = `-- name: SweepExpiredIdempotencyKeys :execrows
+DELETE FROM idempotency_keys WHERE expires_at <= $1::timestamptz
+`
+
+// Expired keys never replay (GetIdempotencyKey filters them); this removes them.
+func (q *Queries) SweepExpiredIdempotencyKeys(ctx context.Context, now time.Time) (int64, error) {
+	result, err := q.db.Exec(ctx, sweepExpiredIdempotencyKeys, now)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
