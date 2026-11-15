@@ -388,3 +388,38 @@ func TestSecondGrantReadsInflightWrite(t *testing.T) {
 		t.Fatalf("assignments %s", s)
 	}
 }
+
+// SEC-003 on rollback: an APPLY op still INTENT never wrote, so a matching
+// edge present at rollback is not ours. It is never adopted (recordOwned would
+// refuse it and retry forever); the grant goes to the ambiguous hold and the
+// edge is left alone.
+func TestRollbackIntentApplyNotAdopted(t *testing.T) {
+	e := jobstest.New(t, "")
+	w := e.Worker(jobstest.Fast)
+	edge := e.ManageableEdge("rb-intent")
+	g := e.Grant(edge, time.Hour)
+	e.Mock.ReadbackLag(1000)
+	var snooze *river.JobSnoozeError
+	if err := w.Provision(ctx, g.ID); !errors.As(err, &snooze) {
+		t.Fatalf("want snooze in VERIFYING, got %v", err)
+	}
+	e.Mock.ReadbackLag(0)
+	// Out of band: the op never sent its write; an identical edge exists.
+	if _, err := e.Pool.Exec(ctx, `UPDATE provider_operations SET state = 'INTENT' WHERE grant_id = $1`, g.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.Mock.Seed(edge, expectedAttrs(e))
+	var cancel *river.JobCancelError
+	if err := w.Revoke(ctx, g.ID, jobs.RevokeRollback); !errors.As(err, &cancel) {
+		t.Fatalf("want ambiguous hold (job cancel), got %v", err)
+	}
+	if s, r := e.State(g.ID); s != string(domain.GrantRevokeOverdue) || r != string(domain.ReasonAmbiguousOwnership) {
+		t.Fatalf("grant %s/%s, want REVOKE_OVERDUE/AMBIGUOUS_OWNERSHIP", s, r)
+	}
+	if n := e.Count(`SELECT count(*) FROM provider_assignments WHERE broker_created OR removable OR state = 'PRESENT_VERIFIED'`); n != 0 {
+		t.Fatal("unwritten edge recorded as owned")
+	}
+	if v, _ := e.Mock.Inspect(ctx, providers.Target{EdgeKey: edge}); !v.Present || e.Mock.Calls("Revoke") != 0 {
+		t.Fatal("external edge was touched")
+	}
+}
