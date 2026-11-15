@@ -43,7 +43,9 @@ it is intentionally absent until then, so the workflow refuses to publish.
 The key file is the release trust root, so `.github/CODEOWNERS` requires owner review for it. The workflow also rejects a
 signed tag object replayed under another name (embedded tag name must equal the ref) or one not peeling to the pushed SHA.
 
-Before the first release, confirm every pinned SHA belongs to its stated tag (notably `actions/download-artifact` v8.0.2,
+**Release blocker:** the `actions/download-artifact` pin (v8.0.2, `9000827c...`) has not been verified online.
+Before the first tag, verify that the SHA belongs to the stated tag in the upstream repository (not a fork).
+More generally, before the first release, confirm every pinned SHA belongs to its stated tag (notably `actions/download-artifact` v8.0.2,
 copied from another local repo) by running `zizmor` online (impostor-commit and ref-confusion audits) and record the result here.
 
 The `build` job (read-only, runs `npm ci`) uploads the web bundles; `publish` (the only job with write tokens) downloads

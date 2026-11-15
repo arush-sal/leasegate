@@ -1,0 +1,6 @@
+# Used by the application misconfig scan (security.yml, trivy-config). Without these values the chart does not
+# render (required values), so Trivy would silently skip its templates.
+misconfiguration:
+  helm:
+    values:
+      - deploy/helm/leasegate/ci/demo-values.yaml

@@ -7,7 +7,7 @@ updates:
     groups:
       actions: {patterns: ["*"]}
   - package-ecosystem: gomod
-    directories: [/, /docs, /tools, /tools/goreleaser, /tools/golangci-lint, /tools/osv-scanner]
+    directories: [/, /docs, /tools, /tools/goreleaser, /tools/golangci-lint, /tools/osv-scanner, /tools/go-licenses]
     schedule: {interval: weekly}
     cooldown: {default-days: 7}
     groups:
