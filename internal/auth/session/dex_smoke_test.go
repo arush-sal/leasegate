@@ -57,7 +57,7 @@ func TestDexSessionSmoke(t *testing.T) {
 		}
 		pol := authpolicy.New(authpolicy.Config{AllowedDomains: []string{"example.com"}, AllowedConnectors: connectors,
 			AllowedGroups: []string{"eng@example.com"}}, gv)
-		m := session.NewManager(store, oc, pol, session.Config{IdleTTL: 30 * time.Minute, AbsoluteTTL: time.Hour, InsecureDevCookies: true}, pub, nil)
+		m := session.NewManager(store, oc, pol, session.Config{IdleTTL: 30 * time.Minute, AbsoluteTTL: time.Hour, InsecureDevCookies: true}, pub, nil, nil)
 		authMux := http.NewServeMux()
 		m.Routes(authMux)
 		// The real public handler: GET /api/v1/me is internal/api behind the session.

@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -41,6 +42,7 @@ func worker(args []string, _, stderr io.Writer) int {
 		return 1
 	}
 	log := observability.NewLogger(stderr, cfg.LogLevel)
+	slog.SetDefault(log) // nothing may log around the redacting logger
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	st, err := postgres.Open(ctx, cfg.DatabaseURL)

@@ -97,7 +97,7 @@ func TestRequestApproveActiveExpireRevoked(t *testing.T) {
 	authz := &policy.Authorizer{Engine: engine, Guard: e.Guard()}
 	pol := authpolicy.New(authpolicy.Config{CacheTTL: time.Hour}, &authpolicy.FakeGroupVerifier{})
 	m := session.NewManager(e.Store, nil, pol, session.Config{IdleTTL: time.Hour, AbsoluteTTL: time.Hour},
-		&url.URL{Scheme: "http", Host: "127.0.0.1"}, nil)
+		&url.URL{Scheme: "http", Host: "127.0.0.1"}, nil, nil)
 	auth := http.NewServeMux()
 	m.Routes(auth)
 	ui, _ := webui.FS()

@@ -26,6 +26,7 @@ import (
 	"github.com/arush-sal/leasegate/internal/auth/oidc"
 	authpolicy "github.com/arush-sal/leasegate/internal/auth/policy"
 	"github.com/arush-sal/leasegate/internal/domain"
+	"github.com/arush-sal/leasegate/internal/observability"
 	"github.com/arush-sal/leasegate/internal/storage/postgres"
 	"github.com/arush-sal/leasegate/internal/storage/postgres/db"
 	"github.com/arush-sal/leasegate/internal/storage/postgres/pgtest"
@@ -54,14 +55,15 @@ func (f *fakeAuth) Complete(_ context.Context, ar oidc.AuthRequest, gotState, _ 
 }
 
 type env struct {
-	t   *testing.T
-	m   *Manager
-	st  *postgres.Store
-	fa  *fakeAuth
-	gv  *authpolicy.FakeGroupVerifier
-	now time.Time
-	key string
-	h   http.Handler
+	t    *testing.T
+	m    *Manager
+	st   *postgres.Store
+	fa   *fakeAuth
+	gv   *authpolicy.FakeGroupVerifier
+	now  time.Time
+	key  string
+	h    http.Handler
+	logs *syncBuf // the manager's (production, redacting) logger output
 }
 
 func (e *env) clock() time.Time { return e.now }
@@ -82,7 +84,8 @@ func newEnv(t *testing.T, mut func(*authpolicy.Config, *Config)) *env {
 		mut(&pc, &sc)
 	}
 	pub, _ := url.Parse("https://leasegate.example.com")
-	e.m = newManager(e.st, e.fa, authpolicy.New(pc, e.gv), sc, pub, e.clock)
+	e.logs = &syncBuf{}
+	e.m = newManager(e.st, e.fa, authpolicy.New(pc, e.gv), sc, pub, e.clock, observability.NewLogger(e.logs, slog.LevelDebug))
 	mux := http.NewServeMux()
 	e.m.Routes(mux)
 	mux.Handle("GET /api/v1/me", e.m.RequireSession(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -527,6 +530,15 @@ func TestServerFaultsAreInternalError(t *testing.T) {
 	assertInternalError(t, "session lookup", e.do("GET", "/api/v1/me", []*http.Cookie{sc}, nil))
 	assertInternalError(t, "login start", e.do("GET", "/auth/login", nil, nil))
 	assertInternalError(t, "callback", e.do("GET", "/auth/callback?code=x&state="+url.QueryEscape(state), []*http.Cookie{pre}, nil))
+	// DB faults are logged by error class and correlation id, never error text.
+	for _, line := range strings.Split(strings.TrimSpace(e.logs.String()), "\n") {
+		if !strings.Contains(line, `"error_class":"`) || !strings.Contains(line, `"correlation_id":"`) || strings.Contains(line, "closed pool") {
+			t.Errorf("fault log line: %s", line)
+		}
+	}
+	if n := strings.Count(e.logs.String(), `"error_class"`); n < 3 {
+		t.Errorf("want the 3 faults logged, got %d: %s", n, e.logs)
+	}
 }
 
 type auditRow struct {
@@ -637,16 +649,12 @@ func TestLoginAndLogoutAudited(t *testing.T) {
 
 // A policy-denied login is logged without the caller's email or subject.
 func TestPolicyDeniedLoginLogRedacted(t *testing.T) {
-	var buf syncBuf
-	old := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
-	t.Cleanup(func() { slog.SetDefault(old) })
 	e := newEnv(t, nil)
 	e.fa.id = &oidc.Identity{Subject: "sub-bob", Email: "bob@example.com", Connector: "google"}
 	if w, _ := e.login(); w.Code != 403 {
 		t.Fatalf("bob = %d", w.Code)
 	}
-	out := buf.String()
+	out := e.logs.String()
 	if !strings.Contains(out, "login denied") {
 		t.Fatalf("denial not logged: %q", out)
 	}
@@ -725,6 +733,44 @@ func TestCachedGroupAnswerKeepsLookupTime(t *testing.T) {
 		p := e.principal(sc)
 		if p.Has(domain.RoleAdmin) || e.now.Sub(p.GroupsVerifiedAt) > 5*time.Minute {
 			t.Errorf("%s session after group removal: roles %v verified %v (now %v)", name, p.Roles, p.GroupsVerifiedAt, e.now)
+		}
+	}
+}
+
+// Codex P1 #5: a token endpoint error body (oauth2.RetrieveError carries it in
+// Error()) never reaches the log; the callback logs a fixed error class.
+func TestTokenExchangeFailureLogHasNoUpstreamBody(t *testing.T) {
+	const secret = "upstream-diag-secret-7f3a9c"
+	var srv *httptest.Server
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"issuer": srv.URL, "authorization_endpoint": srv.URL + "/auth",
+			"token_endpoint": srv.URL + "/token", "jwks_uri": srv.URL + "/keys", "id_token_signing_alg_values_supported": []string{"RS256"}})
+	})
+	mux.HandleFunc("POST /token", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = fmt.Fprintf(w, `{"error":"invalid_grant","error_description":"refresh_token=%s","error_uri":"https://idp.test/%s"}`, secret, secret)
+	})
+	srv = httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	oc, err := oidc.New(context.Background(), oidc.Config{Issuer: srv.URL, ClientID: "leasegate",
+		ClientSecret: "client-secret-xyz", RedirectURL: "https://leasegate.example.com/auth/callback"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := newEnv(t, nil)
+	e.m.oc = oc
+	if w, c := e.login(); w.Code != http.StatusBadRequest || c != nil {
+		t.Fatalf("callback with failing token endpoint: %d cookie=%v", w.Code, c)
+	}
+	out := e.logs.String()
+	if !strings.Contains(out, "oidc login failed") || !strings.Contains(out, oidc.ErrCodeExchange.Error()) || !strings.Contains(out, `"correlation_id":"`) {
+		t.Fatalf("failure not logged with its class: %q", out)
+	}
+	for _, leak := range []string{secret, "invalid_grant", "refresh_token", "client-secret-xyz"} {
+		if strings.Contains(out, leak) {
+			t.Errorf("log leaks %q: %s", leak, out)
 		}
 	}
 }

@@ -13,7 +13,6 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
-	"regexp"
 	"slices"
 	"strconv"
 	"sync"
@@ -152,7 +151,7 @@ func New(d Deps) http.Handler {
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, errf(http.StatusNotFound, domain.ErrCodeNotFound, "no such API route"))
 	})
-	return correlate(mux)
+	return observability.Correlate(mux)
 }
 
 func (s *server) wrap(rt route) http.Handler {
@@ -236,27 +235,6 @@ func (l *limiter) allow(id uuid.UUID, now time.Time) (time.Duration, bool) {
 	}
 	b.seen = now
 	return time.Minute / time.Duration(l.per), b.lim.AllowN(now, 1)
-}
-
-type correlationKey struct{}
-
-var safeCorrelation = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,64}$`)
-
-// correlate echoes a safe X-Correlation-ID or mints one (spec 10: correlation ID on every write).
-func correlate(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		id := r.Header.Get("X-Correlation-ID")
-		if !safeCorrelation.MatchString(id) {
-			id = uuid.NewString()
-		}
-		w.Header().Set("X-Correlation-ID", id)
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), correlationKey{}, id)))
-	})
-}
-
-func correlationID(ctx context.Context) string {
-	id, _ := ctx.Value(correlationKey{}).(string)
-	return id
 }
 
 // privileged principals read every request and grant.

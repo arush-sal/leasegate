@@ -16,6 +16,7 @@ import (
 
 	"github.com/arush-sal/leasegate/internal/domain"
 	"github.com/arush-sal/leasegate/internal/guard"
+	"github.com/arush-sal/leasegate/internal/observability"
 	"github.com/arush-sal/leasegate/internal/policy"
 )
 
@@ -71,12 +72,12 @@ func TestFailHidesInternalErrorText(t *testing.T) {
 func TestErrClassDropsDetail(t *testing.T) {
 	root := errors.New("secret mock/s1/res/x")
 	for _, err := range []error{root, fmt.Errorf("ctx: %w", root), errors.Join(fmt.Errorf("a: %w", root), root)} {
-		if c := errClass(err); c != "*errors.errorString" {
-			t.Errorf("errClass(%v) = %q", err, c)
+		if c := observability.ErrClass(err); c != "*errors.errorString" {
+			t.Errorf("observability.ErrClass(%v) = %q", err, c)
 		}
 	}
-	if c := errClass(&apiError{}); c != "*api.apiError" {
-		t.Errorf("errClass(apiError) = %q", c)
+	if c := observability.ErrClass(&apiError{}); c != "*api.apiError" {
+		t.Errorf("observability.ErrClass(apiError) = %q", c)
 	}
 }
 

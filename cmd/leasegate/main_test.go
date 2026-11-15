@@ -79,7 +79,7 @@ func TestServeSessions(t *testing.T) {
 	cfg.PublicURL = &url.URL{Scheme: "http", Host: "127.0.0.1:8080"}
 	cfg.Session.IdleTTL, cfg.Session.AbsoluteTTL = time.Hour, time.Hour
 	cfg.OIDC.Issuer = "http://127.0.0.1:1/unreachable"
-	if _, _, err := newSessions(t.Context(), cfg, &postgres.Store{}); err == nil {
+	if _, _, err := newSessions(t.Context(), cfg, &postgres.Store{}, nil); err == nil {
 		t.Fatal("unreachable issuer accepted")
 	}
 
@@ -92,7 +92,7 @@ func TestServeSessions(t *testing.T) {
 	t.Cleanup(idp.Close)
 	issuer = idp.URL
 	cfg.OIDC.Issuer = issuer
-	s, auth, err := newSessions(t.Context(), cfg, &postgres.Store{})
+	s, auth, err := newSessions(t.Context(), cfg, &postgres.Store{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

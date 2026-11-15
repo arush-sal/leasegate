@@ -68,6 +68,9 @@ func TestComplete(t *testing.T) {
 				if id != nil {
 					t.Fatal("identity must be nil on error")
 				}
+				if Class(err) == "oidc: unclassified" {
+					t.Fatalf("error has no fixed log class: %v", err)
+				}
 				return
 			}
 			if err != nil {
