@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/riverqueue/river"
 
 	"github.com/arush-sal/leasegate/internal/audit"
 	"github.com/arush-sal/leasegate/internal/domain"
@@ -25,7 +26,14 @@ import (
 // requester actor with roles (nil: no actor recorded), plus its PLANNED grant.
 func snapshotGrant(t *testing.T, e *jobstest.Env, edge string, roles []string, emergency bool) db.Grant {
 	t.Helper()
-	ent, _ := json.Marshal(jobstest.Entitlement)
+	return snapshotGrantFor(t, e, edge, roles, emergency, e.User, jobstest.Entitlement)
+}
+
+// snapshotGrantFor is snapshotGrant for beneficiary and entitlement.
+func snapshotGrantFor(t *testing.T, e *jobstest.Env, edge string, roles []string, emergency bool, beneficiary uuid.UUID,
+	entl domain.Entitlement) db.Grant {
+	t.Helper()
+	ent, _ := json.Marshal(entl)
 	secs := int64(3600)
 	action, entrypoint := policy.ActionRequestCreate, policy.EntrypointRequest
 	if emergency { // what the API records for POST admin/emergency-grants
@@ -45,8 +53,8 @@ func snapshotGrant(t *testing.T, e *jobstest.Env, edge string, roles []string, e
 		if err := audit.RecordDecision(ctx, q, rec); err != nil {
 			return err
 		}
-		scope := domain.Scope{Provider: domain.ProviderMock, EdgeKey: edge, Entitlement: jobstest.Entitlement, BeneficiaryID: e.User}
-		req, err := q.InsertRequest(ctx, db.InsertRequestParams{RequesterID: e.User, BeneficiaryID: e.User, SourceChannel: "web",
+		scope := domain.Scope{Provider: domain.ProviderMock, EdgeKey: edge, Entitlement: entl, BeneficiaryID: beneficiary}
+		req, err := q.InsertRequest(ctx, db.InsertRequestParams{RequesterID: e.User, BeneficiaryID: beneficiary, SourceChannel: "web",
 			Provider: "mock", EdgeKey: edge, Entitlement: ent, ScopeHash: domain.ApprovedDiffHash(scope, 0), DurationSeconds: secs,
 			Reason: "incident", Emergency: emergency, Status: string(domain.RequestApproved), RequiredApprovers: []string{}, DecisionID: &rec.ID})
 		if err != nil {
@@ -261,5 +269,62 @@ func TestSharedEdgePolicyAuthorizer(t *testing.T) {
 	}
 	if n := e.Mock.Calls("Apply"); n != 1 {
 		t.Fatalf("Apply %d after external grants, want 1", n)
+	}
+}
+
+// Codex P1 re-review #3 (T-05): only an assignment that is exactly this
+// grant's expected post-state is shared. A grant on the same edge key with a
+// different entitlement or beneficiary never gets a share reference, so the
+// first grant's expiry still removes the edge (REVOKED, one Revoke) instead
+// of RELEASED with the access left in place.
+func TestShareRequiresExpectedPostState(t *testing.T) {
+	for name, mk := range map[string]func(e *jobstest.Env, edge string) db.Grant{
+		"different entitlement": func(e *jobstest.Env, edge string) db.Grant {
+			return snapshotGrantFor(t, e, edge, []string{"requester"}, false, e.User, domain.Entitlement{Kind: jobstest.Entitlement.Kind, Permission: "write"})
+		},
+		"different beneficiary": func(e *jobstest.Env, edge string) db.Grant {
+			return snapshotGrantFor(t, e, edge, []string{"requester"}, false, e.Admin, jobstest.Entitlement)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := jobstest.New(t, "")
+			engine, err := policy.Load(ctx, policies.Bundle, 2*time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			w := e.Worker(jobstest.Fast)
+			w.Authorizer = jobs.PolicyAuthorizer{Store: e.Store, Authz: &policy.Authorizer{Engine: engine, Guard: e.Guard()}}
+			edge := e.ManageableEdge("share-mismatch")
+			first := snapshotGrant(t, e, edge, []string{"requester"}, false)
+			if err := w.Provision(ctx, first.ID); err != nil {
+				t.Fatal(err)
+			}
+			if s, r := e.State(first.ID); s != string(domain.GrantActive) {
+				t.Fatalf("first %s/%s, want ACTIVE", s, r)
+			}
+			second := mk(e, edge)
+			var snooze *river.JobSnoozeError
+			if err := w.Provision(ctx, second.ID); err != nil && !errors.As(err, &snooze) {
+				t.Fatal(err)
+			}
+			if s, r := e.State(second.ID); s != string(domain.GrantBlocked) || r != string(domain.ReasonScopeConflict) {
+				t.Fatalf("second %s/%s, want BLOCKED/SCOPE_CONFLICT", s, r)
+			}
+			if n := e.Count(`SELECT count(*) FROM grant_assignment_refs WHERE grant_id = $1`, second.ID); n != 0 {
+				t.Fatal("mismatched grant got a share reference")
+			}
+			if err := w.Revoke(ctx, first.ID, jobs.RevokeExpire); err != nil {
+				t.Fatal(err)
+			}
+			if s, r := e.State(first.ID); s != string(domain.GrantRevoked) {
+				t.Fatalf("first expiry %s/%s, want REVOKED", s, r)
+			}
+			if n := e.Mock.Calls("Revoke"); n != 1 {
+				t.Fatalf("Revoke %d, want 1", n)
+			}
+			if n := e.Mock.Calls("Apply"); n != 1 {
+				t.Fatalf("Apply %d, want 1", n)
+			}
+		})
 	}
 }

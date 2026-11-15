@@ -144,6 +144,18 @@ func (w *Worker) preflight(ctx context.Context, g db.Grant) error {
 				ptr(denyRecord("DENY", "DENY", snap, gerr, string(domain.ReasonAlreadyHasAccess))),
 				func(ctx context.Context, q *db.Queries) error { return recordObserved(ctx, q, g, obs) })
 		}
+		// Edge keys do not bind principal or entitlement: share only an edge
+		// that is exactly this grant's own expected post-state, or a grant
+		// that can never verify would keep another grant's edge alive. The
+		// share tx re-checks the hash under the edge lock.
+		v, err := p.VerifyApply(ctx, w.operation(db.ProviderOperation{}, providers.OpApply, t, ent, g))
+		if err != nil {
+			return err
+		}
+		if !v.Present || !v.MatchesExpected || v.Observed.Hash != obs.Hash {
+			return w.block(ctx, g, domain.ReasonScopeConflict,
+				ptr(denyRecord("DENY", "DENY", snap, gerr, string(domain.ReasonScopeConflict))), nil)
+		}
 		// The share path of the guard: every hard check of a grant, on a
 		// verified broker-owned assignment, and no provider write.
 		gop.Share = true
