@@ -78,7 +78,6 @@ docs:
 lint-workflows:
 	$(call script,scripts/lint-workflows.sh)
 
-# Fails until W6 adds the lint:openapi script; joins `lint` then.
 lint-openapi:
 	$(NVM) npm --prefix apps/web run lint:openapi
 
@@ -107,6 +106,7 @@ lint:
 	$(GOLANGCI) run $(GOPKGS)
 	$(GOLANGCI) run --build-tags integration $(GOPKGS) ./tests/...
 	$(NVM) cd apps/web && npm run lint
+	$(MAKE) lint-openapi
 
 security:
 	$(GO_TOOL) govulncheck $(GOPKGS)
