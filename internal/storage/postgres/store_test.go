@@ -36,10 +36,11 @@ func identity(t *testing.T, q *db.Queries) db.Identity {
 
 func request(t *testing.T, q *db.Queries, who uuid.UUID) db.Request {
 	t.Helper()
+	deadline := time.Now().Add(time.Hour) // pending rows must carry an approval deadline
 	r, err := q.InsertRequest(context.Background(), db.InsertRequestParams{
 		RequesterID: who, BeneficiaryID: who, SourceChannel: "web", Provider: "mock", EdgeKey: "mock/s/edge/1",
 		Entitlement: []byte(`{"kind":"k","permission":"read"}`), ScopeHash: "sha256:x", DurationSeconds: 3600,
-		Status: string(domain.RequestPendingApproval), RequiredApprovers: []string{},
+		Status: string(domain.RequestPendingApproval), RequiredApprovers: []string{}, ApprovalExpiresAt: &deadline,
 	})
 	if err != nil {
 		t.Fatal(err)
