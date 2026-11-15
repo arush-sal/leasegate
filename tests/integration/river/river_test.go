@@ -689,3 +689,23 @@ func TestDiscovery(t *testing.T) {
 		t.Fatalf("tag-protected parent gave %s", r)
 	}
 }
+
+// A write whose readback never verifies is held VERIFY_TIMEOUT with an alert
+// and is never ACTIVE (CORE-005: no claim without verified access).
+func TestVerifyTimeoutNeverActive(t *testing.T) {
+	e := jobstest.New(t, "")
+	o := jobstest.Fast
+	o.VerifyTimeout = 300 * time.Millisecond
+	w := e.Worker(o)
+	g := e.Grant(e.ManageableEdge("vt"), time.Hour)
+	e.Mock.ReadbackLag(1000)
+	jobstest.Start(t, w)
+	e.Insert(jobs.ProvisionArgs{GrantID: g.ID}, nil)
+	jobstest.Eventually(t, 20*time.Second, "provision cancelled", func() bool { return jobState(e, "provision_grant") == "cancelled" })
+	if s, r := e.State(g.ID); s != string(domain.GrantVerifying) || r != string(domain.ReasonVerifyTimeout) {
+		t.Fatalf("grant %s/%s, want VERIFYING/VERIFY_TIMEOUT", s, r)
+	}
+	if n := e.Count(`SELECT count(*) FROM grants WHERE activated_at IS NOT NULL`); n != 0 {
+		t.Fatal("unverified grant has an activation time")
+	}
+}
