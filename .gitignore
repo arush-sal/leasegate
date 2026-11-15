@@ -12,3 +12,4 @@ coverage.*
 .hugo_build.lock
 .env
 .env.*
+/.license-out/

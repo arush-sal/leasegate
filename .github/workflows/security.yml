@@ -45,8 +45,9 @@ jobs:
           node-version-file: .nvmrc
           cache: ${{ inputs.cache != false && 'npm' || '' }}
           cache-dependency-path: apps/web/package-lock.json
-      # govulncheck + osv-scanner (Go and npm lockfiles, tool modules), all pinned through go.mod tool directives.
+      # govulncheck + osv-scanner (Go and npm lockfiles, tool modules), pinned through go.mod tool directives; license-inventory uses go-licenses@v2.0.1 via go run (evidence only, logs).
       - run: make security
+      - run: make license-inventory
 
   trivy:
     name: trivy-${{ matrix.target.name }}
@@ -60,7 +61,7 @@ jobs:
         target:
           - name: application
             path: .
-            scanners: vuln,secret
+            scanners: vuln,secret,misconfig
             skip-dirs: .git,node_modules
           - name: github-actions
             path: .github/workflows
