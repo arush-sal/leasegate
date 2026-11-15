@@ -214,8 +214,9 @@ func (a *Authorizer) Authorize(ctx context.Context, actor Actor, req Request) (D
 
 // AuthorizeApproval decides approve/reject of a stored request. Go refuses,
 // independently of OPA, an approver who is the requester or the beneficiary
-// without the self_approver role (T-28), an approved duration outside
-// (0, decision max], and a blank rejection reason. The caller checks the
+// without the self_approver role (T-28), group verification older than
+// MaxRoleAge, an approved duration outside (0, min(requested, decision max)],
+// and a blank rejection reason. The caller checks the
 // request version. No provider guard runs: approving never mutates a provider.
 func (a *Authorizer) AuthorizeApproval(ctx context.Context, actor Actor, ap Approval) (Decision, error) {
 	if a == nil {
@@ -230,6 +231,10 @@ func (a *Authorizer) AuthorizeApproval(ctx context.Context, actor Actor, ap Appr
 		if err := validDuration(duration); err != nil {
 			return denied(EntrypointApproval, ap.Action, err)
 		}
+		// An approver may only shorten (ADR-0009 item 7), whatever the policy allows.
+		if duration > ap.RequestedDurationSeconds {
+			hardErr = fmt.Errorf("%w: approved %ds > requested %ds", ErrDurationExceedsPolicy, duration, ap.RequestedDurationSeconds)
+		}
 	case ActionApprovalReject:
 		duration = ap.RequestedDurationSeconds
 		if strings.TrimSpace(ap.Reason) == "" {
@@ -242,6 +247,8 @@ func (a *Authorizer) AuthorizeApproval(ctx context.Context, actor Actor, ap Appr
 		hardErr = errors.Join(hardErr, ErrSelfApproval)
 	}
 	evaluatedAt := a.now()
+	// Approver authority comes from directory groups, which are never served stale (ADR-0005).
+	hardErr = errors.Join(hardErr, a.roleFresh(actor, evaluatedAt))
 	info := RequestInfo{ID: ap.RequestID, RequesterSub: ap.RequesterSub, BeneficiarySub: ap.BeneficiarySub,
 		RequiredApprovers: nonNil(ap.RequiredApprovers), RequestedDurationSeconds: ap.RequestedDurationSeconds}
 	op := guard.Operation{ResourceKeys: ap.ResourceKeys, EdgeKey: ap.EdgeKey}

@@ -30,6 +30,8 @@ func approval(action policy.Action) policy.Approval {
 	}
 }
 
+func withVerified(a policy.Actor, at time.Time) policy.Actor { a.GroupsVerifiedAt = at; return a }
+
 func withApproval(ap policy.Approval, f func(*policy.Approval)) policy.Approval { f(&ap); return ap }
 
 // T-28 with an allow-all policy: Go still refuses self approval, oversized and
@@ -68,6 +70,19 @@ func TestAuthorizeApprovalGoHardChecks(t *testing.T) {
 			ap: withApproval(approval(policy.ActionApprovalReject), func(ap *policy.Approval) { ap.Reason = " \t" }),
 		},
 		{name: "unknown action", actor: approver, ap: approval("approval.everything"), want: policy.ErrInvalidRequest},
+		{
+			name: "approved longer than requested", actor: approver, want: policy.ErrDurationExceedsPolicy,
+			ap: withApproval(approval(policy.ActionApprovalApprove), func(ap *policy.Approval) { ap.ApprovedDurationSeconds = 21601 }),
+		},
+		{
+			name: "approve with stale groups", actor: withVerified(approver, now.Add(-6*time.Minute)), want: policy.ErrRoleStale,
+			ap: approval(policy.ActionApprovalApprove),
+		},
+		{
+			name: "reject with stale groups", actor: withVerified(approver, now.Add(-6*time.Minute)), want: policy.ErrRoleStale,
+			ap: approval(policy.ActionApprovalReject),
+		},
+		{name: "approve with unverified groups", actor: withVerified(approver, time.Time{}), ap: approval(policy.ActionApprovalApprove), want: policy.ErrRoleStale},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d, err := a.AuthorizeApproval(context.Background(), tc.actor, tc.ap)
