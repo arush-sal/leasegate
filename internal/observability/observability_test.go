@@ -70,6 +70,14 @@ func TestHealth(t *testing.T) {
 	if c := get(observability.NewHealth(map[string]observability.Check{"db": ok}).Ready()); c != http.StatusOK {
 		t.Errorf("ready %d", c)
 	}
+	// Same body as httpserver's default probes, so wiring Health in changes nothing for clients.
+	for _, h := range []http.Handler{observability.NewHealth(nil).Live(), observability.NewHealth(map[string]observability.Check{"db": ok}).Ready()} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+		if rec.Body.String() != "{\"status\":\"ok\"}\n" {
+			t.Errorf("probe body %q", rec.Body.String())
+		}
+	}
 }
 
 func logLine(t *testing.T, f func(l *slog.Logger)) string {

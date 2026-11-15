@@ -210,7 +210,7 @@ func NewHealth(checks map[string]Check) *Health { return &Health{checks: checks}
 func (h *Health) Live() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"status":"ok"}`)
+		_, _ = io.WriteString(w, `{"status":"ok"}`+"\n")
 	})
 }
 
@@ -230,10 +230,10 @@ func (h *Health) Ready() http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		if len(h.checks) == 0 || len(failed) > 0 {
 			w.WriteHeader(http.StatusServiceUnavailable)
-			_, _ = fmt.Fprintf(w, `{"status":"unavailable","failed":%s}`, strconv.Quote(strings.Join(failed, ",")))
+			_, _ = fmt.Fprintf(w, `{"status":"unavailable","failed":%s}`+"\n", strconv.Quote(strings.Join(failed, ",")))
 			return
 		}
-		_, _ = io.WriteString(w, `{"status":"ok"}`)
+		_, _ = io.WriteString(w, `{"status":"ok"}`+"\n")
 	})
 }
 
