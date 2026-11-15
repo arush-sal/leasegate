@@ -4,7 +4,7 @@
 // oidc.Identity has no groups field, and Google ID tokens have none anyway.
 // Group membership comes only from an injected GroupVerifier.
 //
-// Production GroupVerifier (not implemented in Phase 0): Google Admin SDK
+// Production GroupVerifier (internal/auth/googledir): Google Admin SDK
 // Directory API members.hasMember(groupKey, memberKey), scope
 // https://www.googleapis.com/auth/admin.directory.group.member.readonly,
 // via a service account with domain-wide delegation impersonating an admin
