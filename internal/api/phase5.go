@@ -181,11 +181,10 @@ func (s *server) listNotifications(w http.ResponseWriter, r *http.Request, p ses
 	return nil
 }
 
-func (s *server) getSlackLink(w http.ResponseWriter, _ *http.Request, _ session.Principal) error {
-	writeJSON(w, http.StatusOK, map[string]any{"linked": false})
-	return nil
+func (s *server) getSlackLink(w http.ResponseWriter, r *http.Request, p session.Principal) error {
+	return s.slackLinkState(w, r, p)
 }
 
-func (s *server) startSlackLink(http.ResponseWriter, *http.Request, session.Principal) error {
-	return notYet("Slack account linking")
+func (s *server) startSlackLink(w http.ResponseWriter, r *http.Request, p session.Principal) error {
+	return s.issueSlackLink(w, r, p)
 }
