@@ -202,8 +202,9 @@ func (q *Queries) InsertActiveMapping(ctx context.Context, arg InsertActiveMappi
 
 const insertApprovedScope = `-- name: InsertApprovedScope :one
 INSERT INTO approved_provider_scopes (provider, scope_key, status, approved_by, approved_at, allowed_catalogs,
-  protect_tag_key, protect_tag_value)
-VALUES ($1, $2, 'approved', $3, $4, $5, $6, $7)
+  protect_tag_key, protect_tag_value, eks_config)
+VALUES ($1, $2, 'approved', $3, $4, $5, $6, $7,
+  $8)
 ON CONFLICT (provider, scope_key) DO NOTHING
 RETURNING id, provider, scope_key, external_id, status, approved_by, approved_at, allowed_catalogs, protect_tag_key, protect_tag_value, created_at, updated_at, eks_config
 `
@@ -216,6 +217,7 @@ type InsertApprovedScopeParams struct {
 	AllowedCatalogs []string
 	ProtectTagKey   *string
 	ProtectTagValue *string
+	EksConfig       []byte
 }
 
 // Zero rows: the (provider, scope_key) is already registered.
@@ -228,6 +230,7 @@ func (q *Queries) InsertApprovedScope(ctx context.Context, arg InsertApprovedSco
 		arg.AllowedCatalogs,
 		arg.ProtectTagKey,
 		arg.ProtectTagValue,
+		arg.EksConfig,
 	)
 	var i ApprovedProviderScope
 	err := row.Scan(

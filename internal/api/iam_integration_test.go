@@ -20,6 +20,7 @@ import (
 	"github.com/arush-sal/leasegate/internal/domain"
 	"github.com/arush-sal/leasegate/internal/iampolicy"
 	"github.com/arush-sal/leasegate/internal/providers/awsiam"
+	"github.com/arush-sal/leasegate/internal/providers/eks"
 )
 
 // AWS fixture (account 111122223333) seeded by seedAWS.
@@ -40,12 +41,12 @@ const (
 	devsPol   = acctKey + "/iam/group-policy/devs/" + broadARN // observed only
 )
 
+// deriveIAM derives IAM and EKS edge parents like cmd/leasegate deriveParents.
 func deriveIAM(k string) ([]string, bool) {
-	e, err := awsiam.ParseEdgeKey(k)
-	if err != nil {
-		return nil, false
+	if p, ok := awsiam.DeriveParents(k); ok {
+		return p, true
 	}
-	return e.ParentKeys(), true
+	return eks.DeriveParents(k)
 }
 
 var testCatalog = []api.CatalogItem{{ID: "devs", Provider: "aws", Title: "Developers", Description: "group", TargetKey: devs,

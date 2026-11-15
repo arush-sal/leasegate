@@ -18,6 +18,7 @@ import (
 	"github.com/arush-sal/leasegate/internal/jobs"
 	"github.com/arush-sal/leasegate/internal/policy"
 	"github.com/arush-sal/leasegate/internal/providers/awsiam"
+	"github.com/arush-sal/leasegate/internal/providers/eks"
 	"github.com/arush-sal/leasegate/internal/storage/postgres"
 	"github.com/arush-sal/leasegate/internal/storage/postgres/db"
 )
@@ -47,6 +48,8 @@ func (b createBody) validate() error {
 		return bad("entitlement kind and permission required")
 	case b.Entitlement.IAM != nil && b.Provider != string(domain.ProviderAWS):
 		return bad("entitlement.iam is only for provider aws")
+	case b.Entitlement.EKS != nil && !isEKS(b.Provider):
+		return bad("entitlement.eks is only for provider eks")
 	case len(b.Reason) > 2000:
 		return bad("reason too long")
 	case b.DurationSeconds != nil && *b.DurationSeconds <= 0:
@@ -56,8 +59,8 @@ func (b createBody) validate() error {
 }
 
 // scopeKeys derives an edge's canonical parent keys from the resources table
-// (T-31). An AWS IAM edge need not exist yet: without a row its parents come
-// from the key grammar (awsiam.Edge.ParentKeys). Any other unknown edge keeps
+// (T-31). An AWS IAM or EKS association edge need not exist yet: without a
+// row its parents come from the key grammar (awsiam/eks Edge.ParentKeys). Any other unknown edge keeps
 // only its own key so the guard reports OWNERSHIP_UNKNOWN for it; a provider
 // mismatch is a caller error.
 func (s *server) scopeKeys(ctx context.Context, provider, edgeKey string) ([]string, error) {
@@ -65,6 +68,9 @@ func (s *server) scopeKeys(ctx context.Context, provider, edgeKey string) ([]str
 	switch {
 	case errors.Is(err, pgx.ErrNoRows) || (err == nil && row.Kind != "edge"):
 		if e, perr := awsiam.ParseEdgeKey(edgeKey); isAWS(provider) && perr == nil {
+			return e.ParentKeys(), nil
+		}
+		if e, perr := eks.ParseEdgeKey(edgeKey); isEKS(provider) && perr == nil {
 			return e.ParentKeys(), nil
 		}
 		return []string{edgeKey}, nil
@@ -149,6 +155,11 @@ func (s *server) create(w http.ResponseWriter, r *http.Request, p session.Princi
 			return err
 		}
 		iam = &policy.IAMContext{Review: rv}
+	}
+	if isEKS(b.Provider) {
+		if _, err := s.eksCheck(ctx, db.New(s.d.Store.Pool), b.EdgeKey, domain.Entitlement(b.Entitlement), benID); err != nil {
+			return err
+		}
 	}
 	d, err := s.d.Authz.Authorize(ctx, p.Actor(), policy.Request{Action: action, Provider: b.Provider, ResourceKeys: keys,
 		EdgeKey: b.EdgeKey, Entitlement: b.Entitlement, DurationSeconds: duration, Reason: b.Reason, Beneficiary: ben, IAM: iam})
@@ -310,6 +321,11 @@ func (s *server) getRequest(w http.ResponseWriter, r *http.Request, p session.Pr
 			v.IAMReview = &rv
 		}
 	}
+	if isEKS(req.Provider) {
+		if rv, err := requestEKSReview(ctx, q, req); err == nil {
+			v.EKSReview = rv
+		}
+	}
 	writeJSON(w, http.StatusOK, v)
 	return nil
 }
@@ -416,6 +432,13 @@ func (s *server) decideRequest(w http.ResponseWriter, r *http.Request, p session
 		iam = &policy.IAMContext{Review: rv, Acknowledged: acked && rv.RequiresAck}
 	} else if b.AcknowledgedReviewDigest != "" {
 		return errf(http.StatusBadRequest, domain.ErrCodeInvalidRequest, "acknowledged_review_digest is only for approving an aws request")
+	}
+	// An eks approval re-runs the hard checks: the allowlist, mapping or
+	// observed associations may have changed since submission.
+	if isEKS(req.Provider) && action == policy.ActionApprovalApprove {
+		if _, err := s.eksCheck(ctx, db.New(s.d.Store.Pool), req.EdgeKey, ent, req.BeneficiaryID); err != nil {
+			return err
+		}
 	}
 	d, err := s.d.Authz.AuthorizeApproval(ctx, p.Actor(), policy.Approval{
 		Action: action, RequestID: req.ID.String(), RequesterSub: requesterSub, BeneficiarySub: beneficiarySub,
