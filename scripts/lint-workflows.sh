@@ -41,20 +41,26 @@ assert_structure() {
   rel="$dir/release.yml"; tst="$dir/test.yml"; sec="$dir/security.yml"
   need() { grep -qE -- "$2" "$1" || { echo "$1: missing $3" >&2; fail=1; }; }
   b="$(jobblock "$rel" publish)"
-  if grep -qE 'setup-node|npm |build-web' <<<"$b"; then echo "$rel: publish job must not run node/npm/build-web" >&2; fail=1; fi
+  if grep -qE 'setup-node|npm |npx |build-web|make (snapshot|release-proof|build|build-embedded|build-standalone)' <<<"$b"; then echo "$rel: publish job must not run node/npm/build-web" >&2; fail=1; fi
   for j in $(grep -E '^  [A-Za-z0-9_-]+:' "$rel" | tr -d ' :'); do
     [ "$j" = publish ] && continue
     if jobblock "$rel" "$j" | grep -qE '(contents|id-token|attestations|packages):[[:space:]]*write'; then
       echo "$rel: job $j has write/id-token permissions (only publish may)" >&2; fail=1; fi
   done
+  grep -qE '^    needs:[[:space:]]*(build|\[[^]]*\bbuild\b[^]]*\])[[:space:]]*$' <<<"$(jobblock "$rel" publish)" || { echo "$rel: publish must need build" >&2; fail=1; }
   b="$(jobblock "$rel" verify-tag)"
-  for j in 'git verify-tag' '-s "\$keys"' 'tag object name mismatch' '\^\{commit\}'; do
+  for j in 'git verify-tag "refs/tags/\$TAG"' 'merge-base --is-ancestor .*origin/master' 'cat-file -t "refs/tags/\$TAG"\)" = tag' '-s "\$keys"' 'tag object name mismatch' '\^\{commit\}'; do
     grep -qE -- "$j" <<<"$b" || { echo "$rel: verify-tag missing /$j/" >&2; fail=1; }
   done
   need "$tst" 'make test-dex' 'a job running make test-dex'
   need "$tst" 'make build-chart' 'a job running make build-chart'
   need "$sec" 'scanners:.*misconfig' 'trivy misconfig scanner on the application target'
   need "$sec" 'make license-inventory' 'make license-inventory'
+  need "$sec" 'trivy-config:[[:space:]]*\$\{\{[[:space:]]*matrix\.target\.config' 'trivy-config wired to the matrix target config'
+  need "$sec" 'config:[[:space:]]*trivy\.yaml' 'application target config: trivy.yaml'
+  tcfg="${WF_TRIVY_CONFIG:-trivy.yaml}"
+  grep -qE 'ci/demo-values\.yaml' "$tcfg" 2>/dev/null || { echo "$tcfg: missing Helm demo-values.yaml (chart would not be scanned)" >&2; fail=1; }
+  grep -qE '^[[:space:]]*helm:' "$tcfg" 2>/dev/null || { echo "$tcfg: missing misconfiguration.helm values" >&2; fail=1; }
   return $fail
 }
 
@@ -93,7 +99,9 @@ jobs:
     steps:
       - run: |
           [ -s "$keys" ] || exit 1
-          git verify-tag "$TAG"
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/master || exit 1
+          [ "$(git cat-file -t "refs/tags/$TAG")" = tag ] || exit 1
+          git verify-tag "refs/tags/$TAG"
           [ "$x" = "$TAG" ] || { echo 'tag object name mismatch' >&2; exit 1; }
           [ "$(git rev-parse "refs/tags/$TAG^{commit}")" = "$GITHUB_SHA" ] || exit 1
   build:
@@ -102,6 +110,7 @@ jobs:
     steps:
       - run: make build-web
   publish:
+    needs: build
     permissions:
       contents: write
       id-token: write
@@ -109,20 +118,31 @@ jobs:
       - run: make release
 Y
     printf 'jobs:\n  dex:\n    steps:\n      - run: make test-dex\n  helm:\n    steps:\n      - run: make build-chart\n' >"$s/test.yml"
-    printf '    scanners: vuln,secret,misconfig\n    - run: make license-inventory\n' >"$s/security.yml"; }
+    printf '    scanners: vuln,secret,misconfig\n    config: trivy.yaml\n    trivy-config: ${{ matrix.target.config }}\n    - run: make license-inventory\n' >"$s/security.yml"
+    printf 'misconfiguration:\n  helm:\n    values:\n      - deploy/helm/leasegate/ci/demo-values.yaml\n' >"$s/trivy.yaml"; }
   st_expect() { # st_expect <pass|fail> <name> [file sed-expr]
     mk_st; [ -z "${3:-}" ] || sed -i -E "$4" "$s/$3"
-    if WF_DIR="$s" assert_structure >/dev/null 2>&1; then
+    if WF_DIR="$s" WF_TRIVY_CONFIG="$s/trivy.yaml" assert_structure >/dev/null 2>&1; then
       [ "$1" = pass ] || { echo "self-test: $2 should fail" >&2; ok=1; }
     else [ "$1" = fail ] || { echo "self-test: $2 should pass" >&2; ok=1; }; fi
   }
   st_expect pass st-good
   st_expect fail st-publish-npm release.yml 's/make release/npm ci/'
-  st_expect fail st-build-write release.yml '0,/contents: read/s//contents: write/;/^  build:/,/^  publish:/s/contents: read/contents: write/'
+  st_expect fail st-build-write release.yml '/^  build:/,/^  publish:/s/contents: read/contents: write/'
   st_expect fail st-no-verify-tag release.yml '/git verify-tag/d'
   st_expect fail st-no-keys-guard release.yml '/-s "\$keys"/d'
   st_expect fail st-no-name-check release.yml '/name mismatch/d'
   st_expect fail st-no-peel-check release.yml '/\^\{commit\}/d'
+  st_expect fail st-publish-npx release.yml 's/make release/npx vite build/'
+  st_expect fail st-publish-make-build release.yml 's/make release/make build-embedded/'
+  st_expect fail st-publish-make-snapshot release.yml 's/make release/make snapshot/'
+  st_expect fail st-publish-no-needs-build release.yml '/^    needs: build$/d'
+  st_expect fail st-no-ancestor release.yml '/merge-base --is-ancestor/d'
+  st_expect fail st-no-annotated release.yml '/cat-file -t/d'
+  st_expect fail st-verify-bare-tag release.yml 's#git verify-tag "refs/tags/\$TAG"#git verify-tag "$TAG"#'
+  st_expect fail st-no-trivy-config security.yml '/trivy-config:/d'
+  st_expect fail st-no-app-config security.yml '/^    config: trivy.yaml/d'
+  st_expect fail st-no-helm-values trivy.yaml '/demo-values/d'
   st_expect fail st-no-dex test.yml '/test-dex/d'
   st_expect fail st-no-chart test.yml '/build-chart/d'
   st_expect fail st-no-misconfig security.yml 's/,misconfig//'

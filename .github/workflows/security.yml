@@ -45,7 +45,7 @@ jobs:
           node-version-file: .nvmrc
           cache: ${{ inputs.cache != false && 'npm' || '' }}
           cache-dependency-path: apps/web/package-lock.json
-      # govulncheck + osv-scanner (Go and npm lockfiles, tool modules), pinned through go.mod tool directives; license-inventory uses go-licenses@v2.0.1 via go run (evidence only, logs).
+      # govulncheck + osv-scanner (Go and npm lockfiles, tool modules), pinned through go.mod tool directives; license-inventory builds go-licenses v2.0.1 from tools/go-licenses (pinned) and fails on disallowed or unknown licenses.
       - run: make security
       - run: make license-inventory
 
@@ -63,10 +63,12 @@ jobs:
             path: .
             scanners: vuln,secret,misconfig
             skip-dirs: .git,node_modules
+            config: trivy.yaml
           - name: github-actions
             path: .github/workflows
             scanners: secret
             skip-dirs: ""
+            config: ""
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -78,6 +80,8 @@ jobs:
           scan-ref: ${{ matrix.target.path }}
           scanners: ${{ matrix.target.scanners }}
           skip-dirs: ${{ matrix.target.skip-dirs }}
+          # trivy.yaml feeds the Helm demo values so chart templates render and are scanned.
+          trivy-config: ${{ matrix.target.config }}
           severity: HIGH,CRITICAL
           exit-code: "1"
           # No GitHub-hosted database or cache writes are required for a read-only scan.

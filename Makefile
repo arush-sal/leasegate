@@ -114,9 +114,9 @@ security:
 	# Tool modules have no packages of their own, so govulncheck call analysis cannot run there.
 	# Exceptions for them live in tools/**/osv-scanner.toml (owner-approved, time-limited).
 	$(OSV) scan source --no-call-analysis=go -L tools/go.mod \
-		-L tools/goreleaser/go.mod -L tools/golangci-lint/go.mod -L tools/osv-scanner/go.mod -L docs/go.mod
+		-L tools/goreleaser/go.mod -L tools/golangci-lint/go.mod -L tools/osv-scanner/go.mod -L tools/go-licenses/go.mod -L docs/go.mod
 
-# Evidence only (not a compliance pass); output lands in .license-out/ (git-ignored).
+# Fails on disallowed/unknown licenses (allow-list in script); evidence only, not a compliance pass; output lands in .license-out/ (git-ignored).
 license-inventory:
 	$(call script,scripts/license-inventory.sh)
 
