@@ -160,6 +160,9 @@ func (s *server) submit(ctx context.Context, p session.Principal, o op, b create
 	if emergency {
 		action, kind, duration = policy.ActionEmergencyCreate, domain.ActorAdmin, 3600
 	}
+	if o.extends != nil {
+		action = policy.ActionExtensionCreate
+	}
 	if b.DurationSeconds != nil {
 		duration = *b.DurationSeconds
 	}
@@ -260,6 +263,9 @@ func (s *server) submit(ctx context.Context, p session.Principal, o op, b create
 		e := s.event(o, p, kind, "request", req.ID, "request.created")
 		if emergency {
 			e.Action = "request.emergency_created"
+		}
+		if o.extends != nil {
+			e.Action = "request.extension_created"
 		}
 		e.After, e.DecisionID, e.Reason = viewRequest(req), &rec.ID, b.Reason
 		if _, err := audit.Append(ctx, q, e); err != nil {

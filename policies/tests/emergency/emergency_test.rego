@@ -89,11 +89,14 @@ test_missing_daily_cap_data_denied if {
 
 # FLOW-004 emergency templates are aws catalog items: aws is allowed within its permission map.
 test_aws_template_allowed if {
+	review := {"requires_ack": false, "digest": "sha256:x", "trust": null, "analyses": []}
+	edge := "aws/111122223333/iam/group-member/devs/bob"
 	f := object.union(data.fixtures.allow.emergency.admin_one_hour, {
-		"resource": {"provider": "aws", "resource_keys": ["aws/111122223333/iam/group/devs"], "edge_key": "aws/111122223333/iam/group-member/devs/bob"},
+		"resource": {"provider": "aws", "resource_keys": ["aws/111122223333/iam/group/devs"], "edge_key": edge},
 		"entitlement": {"kind": "iam_group_member", "permission": "member"},
-		"iam": {"acknowledged": false, "review": {"requires_ack": false, "digest": "sha256:x", "trust": null, "analyses": []}},
+		"iam": {"acknowledged": false, "review": review},
 	})
 	emergency.decision.allow with input as f
-	not emergency.decision.allow with input as object.union(f, {"entitlement": {"kind": "iam_group_member", "permission": "attach"}})
+	attach := {"entitlement": {"kind": "iam_group_member", "permission": "attach"}}
+	not emergency.decision.allow with input as object.union(f, attach)
 }

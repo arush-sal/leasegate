@@ -114,3 +114,16 @@ test_unknown_github_kind_denied if {
 	])
 	not request.decision.allow with input as f
 }
+
+# FLOW-003: an extension is a new request that needs approval and shares the
+# grant's verified broker-owned edge; a plain request onto it stays denied.
+test_extension_shares_verified_edge if {
+	base := data.fixtures.allow.request.mock_read
+	shared := object.union(base.ownership, {"provider_edge": "BROKER_OWNED_VERIFIED"})
+	f := object.union(base, {"action": "extension.create", "ownership": shared})
+	d := request.decision with input as f
+	d.allow
+	d.requires_approval
+	not request.decision.allow with input as object.union(f, {"action": "request.create"})
+	not request.decision.allow with input as object.union(base, {"action": "extension.create"})
+}

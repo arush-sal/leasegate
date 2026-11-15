@@ -26,6 +26,7 @@
     "action": {
       "enum": [
         "request.create",
+        "extension.create",
         "emergency.create",
         "admin.revoke",
         "approval.approve",

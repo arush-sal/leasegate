@@ -27,6 +27,7 @@ type Action string
 // Supported actions.
 const (
 	ActionRequestCreate      Action = "request.create"
+	ActionExtensionCreate    Action = "extension.create" // FLOW-003: a new request sharing the grant's edge
 	ActionEmergencyCreate    Action = "emergency.create"
 	ActionAdminRevoke        Action = "admin.revoke"
 	ActionApprovalApprove    Action = "approval.approve"
@@ -225,6 +226,10 @@ func (a *Authorizer) Authorize(ctx context.Context, actor Actor, req Request) (D
 	switch req.Action {
 	case ActionRequestCreate:
 		ep = EntrypointRequest
+	case ActionExtensionCreate:
+		// The guard's share path: the edge must be an exact verified
+		// broker-owned assignment, never written (T-05).
+		ep, op.Share = EntrypointRequest, true
 	case ActionEmergencyCreate:
 		ep, op.Emergency = EntrypointEmergency, true
 	case ActionAdminRevoke:

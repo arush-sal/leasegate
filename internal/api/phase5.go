@@ -1,10 +1,14 @@
 package api
 
 import (
+	"encoding/json/v2"
 	"net/http"
+	"strings"
 
 	"github.com/arush-sal/leasegate/internal/auth/session"
 	"github.com/arush-sal/leasegate/internal/domain"
+	"github.com/arush-sal/leasegate/internal/policy"
+	"github.com/arush-sal/leasegate/internal/storage/postgres/db"
 )
 
 // AdminConfig is GET /admin/config: the effective non-secret configuration.
@@ -36,8 +40,60 @@ func notYet(what string) error {
 	return errf(http.StatusServiceUnavailable, domain.ErrCodeProviderUnavailable, "%s is not implemented yet", what)
 }
 
-func (s *server) extendGrant(http.ResponseWriter, *http.Request, session.Principal) error {
-	return notYet("grant extension")
+type extendBody struct {
+	Version         int32  `json:"version"`
+	DurationSeconds int64  `json:"duration_seconds"`
+	Reason          string `json:"reason"`
+}
+
+// extendGrant is FLOW-003 extension: a new PENDING_APPROVAL request for the
+// same scope as an ACTIVE grant (requester or beneficiary), authorized as
+// extension.create. Once approved its grant shares the broker-owned edge, so
+// the old grant's expiry releases only its own reference.
+func (s *server) extendGrant(w http.ResponseWriter, r *http.Request, p session.Principal) error {
+	id, err := pathID(r)
+	if err != nil {
+		return err
+	}
+	var b extendBody
+	raw, err := decode(r, &b)
+	if err != nil {
+		return err
+	}
+	switch {
+	case b.DurationSeconds <= 0:
+		return errf(http.StatusBadRequest, domain.ErrCodeInvalidRequest, "duration_seconds must be positive")
+	case strings.TrimSpace(b.Reason) == "":
+		return errf(http.StatusBadRequest, domain.ErrCodeInvalidRequest, "a reason is required")
+	}
+	ctx := r.Context()
+	o := newOp(r, p, "grant.extend", raw)
+	if acc, done, err := s.replayed(ctx, o); done || err != nil {
+		return respond(w, acc, err)
+	}
+	q := db.New(s.d.Store.Pool)
+	g, err := q.GetGrant(ctx, id)
+	if err != nil {
+		return found(err)
+	}
+	req, err := q.GetRequest(ctx, g.RequestID)
+	if err != nil {
+		return found(err)
+	}
+	if req.BeneficiaryID != p.IdentityID && req.RequesterID != p.IdentityID {
+		return domain.ErrNotFound
+	}
+	if g.Version != b.Version || g.State != string(domain.GrantActive) {
+		return errf(http.StatusConflict, domain.ErrCodeConcurrentStateChanged, "only the current version of an ACTIVE grant can be extended")
+	}
+	o.extends = &g.ID
+	var ent policy.Entitlement
+	if err := json.Unmarshal(g.Entitlement, &ent); err != nil {
+		return err
+	}
+	acc, err := s.submit(ctx, p, o, createBody{Provider: g.Provider, EdgeKey: g.EdgeKey, Entitlement: ent,
+		DurationSeconds: &b.DurationSeconds, Reason: b.Reason, BeneficiaryID: &req.BeneficiaryID}, false)
+	return respond(w, acc, err)
 }
 
 func (s *server) listProtectedResources(w http.ResponseWriter, _ *http.Request, _ session.Principal) error {
