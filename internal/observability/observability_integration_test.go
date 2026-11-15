@@ -1,0 +1,130 @@
+//go:build integration
+
+package observability_test
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/arush-sal/leasegate/internal/observability"
+	"github.com/arush-sal/leasegate/internal/storage/postgres/pgtest"
+	"github.com/arush-sal/leasegate/migrations"
+)
+
+func mustExec(t *testing.T, pool *pgxpool.Pool, sql string, args ...any) {
+	t.Helper()
+	if _, err := pool.Exec(context.Background(), sql, args...); err != nil {
+		t.Fatalf("%v\n%s", err, sql)
+	}
+}
+
+// seedGrant inserts a request+grant. activatedAgo < 0 means never activated.
+func seedGrant(t *testing.T, pool *pgxpool.Pool, ident uuid.UUID, state string, activatedAgo time.Duration) uuid.UUID {
+	t.Helper()
+	rid, gid := uuid.New(), uuid.New()
+	mustExec(t, pool, `INSERT INTO requests (id, requester_id, beneficiary_id, source_channel, provider, edge_key, entitlement, scope_hash, duration_seconds, status)
+		VALUES ($1::uuid,$2::uuid,$2::uuid,'web','mock','e:'||$1::text,'{}','h',3600,'APPROVED')`, rid, ident)
+	if activatedAgo < 0 {
+		mustExec(t, pool, `INSERT INTO grants (id, request_id, state, provider, edge_key, entitlement, approved_duration_seconds, approved_diff_hash)
+			VALUES ($1::uuid,$2::uuid,$3::text,'mock','e:'||$2::uuid::text,'{}',3600,'d')`, gid, rid, state)
+		return gid
+	}
+	mustExec(t, pool, `INSERT INTO grants (id, request_id, state, provider, edge_key, entitlement, approved_duration_seconds, approved_diff_hash, activated_at, expires_at, revoke_verified_at)
+		VALUES ($1::uuid,$2::uuid,$3::text,'mock','e:'||$2::uuid::text,'{}',3600,'d', now() - $4::interval, now() - $4::interval + interval '3600 seconds',
+		        CASE WHEN $3='REVOKED' THEN now() END)`, gid, rid, state, activatedAgo.String())
+	return gid
+}
+
+func TestDBCollectorSeededValues(t *testing.T) {
+	pool := pgtest.Migrated(t)
+	ident := uuid.New()
+	mustExec(t, pool, `INSERT INTO identities (id, issuer, subject, connector_id, email) VALUES ($1,'i','s','c','a@example.com')`, ident)
+	for range 2 {
+		rid := uuid.New()
+		mustExec(t, pool, `INSERT INTO requests (id, requester_id, beneficiary_id, source_channel, provider, edge_key, entitlement, scope_hash, duration_seconds, status)
+			VALUES ($1::uuid,$2::uuid,$2::uuid,'web','mock','p:'||$1::text,'{}','h',3600,'PENDING_APPROVAL')`, rid, ident)
+	}
+	live := seedGrant(t, pool, ident, "ACTIVE", 10*time.Minute)
+	seedGrant(t, pool, ident, "ACTIVE", 2*time.Hour)         // expired, still ACTIVE
+	seedGrant(t, pool, ident, "REVOKE_OVERDUE", 3*time.Hour) // expired, overdue
+	seedGrant(t, pool, ident, "REVOKED", 3*time.Hour)        // done: counts nowhere
+	seedGrant(t, pool, ident, "PLANNED", -1)                 // not active
+	for i, ack := range []bool{false, true, false} {
+		mustExec(t, pool, `INSERT INTO job_dead_letters (river_job_id, kind, args, acknowledged_by, acknowledged_at)
+			VALUES ($1,'k','{}', CASE WHEN $2 THEN $3::uuid END, CASE WHEN $2 THEN now() END)`, i+1, ack, ident)
+	}
+	for _, rs := range []string{"OPEN", "OPEN", "RESOLVED"} {
+		mustExec(t, pool, `INSERT INTO drift_events (provider, edge_key, kind, review_status) VALUES ('mock','e','k',$1)`, rs)
+	}
+	var orphan, owned uuid.UUID = uuid.New(), uuid.New()
+	mustExec(t, pool, `INSERT INTO provider_assignments (id, provider, edge_key, broker_created, state) VALUES ($1,'mock','o','t','PRESENT_VERIFIED'),($2,'mock','w','t','PRESENT_VERIFIED')`, orphan, owned)
+	mustExec(t, pool, `INSERT INTO provider_assignments (provider, edge_key, broker_created, state, removable) VALUES ('mock','gone','t','REMOVED_VERIFIED', false)`)
+	mustExec(t, pool, `INSERT INTO grant_assignment_refs (grant_id, assignment_id) VALUES ($1,$2)`, live, owned)
+
+	reg := prometheus.NewPedanticRegistry()
+	observability.RegisterDBCollector(reg, pool)
+	want := map[string]float64{"requests_pending": 2, "grants_active": 2, "grants_expired_unrevoked": 2, "revocation_overdue": 1,
+		"jobs_deadlettered": 2, "drift_events": 2, "orphaned_temporary_resources": 1}
+	fams, err := reg.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]float64{}
+	for _, f := range fams {
+		got[f.GetName()] = f.GetMetric()[0].GetGauge().GetValue()
+	}
+	for k, v := range want {
+		if got["leasegate_"+k] != v {
+			t.Errorf("leasegate_%s = %v, want %v", k, got["leasegate_"+k], v)
+		}
+	}
+	if n := len(fams); n != 7 {
+		t.Errorf("%d series, want 7", n)
+	}
+}
+
+func TestDBCollectorFailsVisiblyWhenDBDown(t *testing.T) {
+	pool := pgtest.Migrated(t)
+	reg := prometheus.NewPedanticRegistry()
+	observability.RegisterDBCollector(reg, pool)
+	pool.Close()
+	if _, err := reg.Gather(); err == nil {
+		t.Error("scrape with DB down must error, not report zeros")
+	}
+}
+
+func TestReadinessChecks(t *testing.T) {
+	ctx := context.Background()
+	pool := pgtest.Migrated(t)
+	latest := int64(7)
+	if err := observability.DBCheck(pool)(ctx); err != nil {
+		t.Error(err)
+	}
+	if err := observability.MigrationsCheck(pool, latest)(ctx); err != nil {
+		t.Errorf("migrated DB not ready: %v", err)
+	}
+	if observability.MigrationsCheck(pool, latest+1)(ctx) == nil {
+		t.Error("migrations behind must fail readiness")
+	}
+	// Fresh DB: no goose table at all.
+	fresh, err := pgxpool.New(ctx, pgtest.NewDB(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fresh.Close()
+	if observability.MigrationsCheck(fresh, latest)(ctx) == nil {
+		t.Error("unmigrated DB must fail readiness")
+	}
+	if v, err := observability.LatestMigration(migrations.FS); err != nil || v != latest {
+		t.Errorf("LatestMigration = %d, %v", v, err)
+	}
+	pool.Close()
+	if observability.DBCheck(pool)(ctx) == nil {
+		t.Error("DB down must fail readiness")
+	}
+}
