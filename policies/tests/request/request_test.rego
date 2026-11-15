@@ -54,7 +54,7 @@ test_other_entrypoint_inputs_denied if {
 }
 
 test_other_schema_version_denied if {
-	f := object.union(data.fixtures.allow.request.github_read, {"schema_version": "2"})
+	f := object.union(data.fixtures.allow.request.github_read, {"schema_version": "1"})
 	not request.decision.allow with input as f
 }
 
@@ -72,4 +72,22 @@ test_existing_edge_denied if {
 		}})
 		not request.decision.allow with input as f
 	}
+}
+
+test_mock_provider_limit if {
+	d := request.decision with input as data.fixtures.allow.request.mock_read
+	d.max_duration_seconds == 86400
+}
+
+test_missing_request_object_denied if {
+	f := object.remove(data.fixtures.allow.request.github_read, ["request"])
+	not request.decision.allow with input as f
+}
+
+test_groups_must_be_array if {
+	f := json.patch(
+		data.fixtures.allow.request.github_read,
+		[{"op": "replace", "path": "/actor/groups", "value": "group:x"}],
+	)
+	not request.decision.allow with input as f
 }

@@ -88,6 +88,8 @@ func TestDecisionsMatchDecisionSchema(t *testing.T) {
 		{"deny/request/terraform_protected", policy.EntrypointRequest},
 		{"allow/emergency/admin_one_hour", policy.EntrypointEmergency},
 		{"allow/admin/revoke_broker_owned", policy.EntrypointAdmin},
+		{"allow/approval/approver_in_group", policy.EntrypointApproval},
+		{"allow/provision/github_read", policy.EntrypointProvision},
 	} {
 		d := e.Evaluate(context.Background(), tc.ep, readFixture(t, tc.fixture))
 		out := map[string]any{

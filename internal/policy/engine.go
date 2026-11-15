@@ -7,7 +7,6 @@ package policy
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
@@ -19,9 +18,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/open-policy-agent/opa/v1/ast"
 	"github.com/open-policy-agent/opa/v1/loader"
 	"github.com/open-policy-agent/opa/v1/rego"
+	"github.com/open-policy-agent/opa/v1/storage"
 	"github.com/open-policy-agent/opa/v1/storage/inmem"
 
 	"github.com/arush-sal/leasegate/internal/guard"
@@ -35,9 +36,17 @@ const (
 	EntrypointRequest   Entrypoint = "data.leasegate.request.decision"
 	EntrypointEmergency Entrypoint = "data.leasegate.emergency.decision"
 	EntrypointAdmin     Entrypoint = "data.leasegate.admin.decision"
+	EntrypointApproval  Entrypoint = "data.leasegate.approval.decision"
+	EntrypointProvision Entrypoint = "data.leasegate.provision.decision"
 )
 
-var entrypoints = []Entrypoint{EntrypointRequest, EntrypointEmergency, EntrypointAdmin}
+var entrypoints = []Entrypoint{EntrypointRequest, EntrypointEmergency, EntrypointAdmin, EntrypointApproval, EntrypointProvision}
+
+// SchemaVersion is the Input contract version (schemas/policy-input.json).
+// Load rejects a bundle whose data.leasegate.lib.input_schema_version differs.
+const SchemaVersion = "2"
+
+const schemaVersionRef = "data.leasegate.lib.input_schema_version"
 
 // Code is the decision outcome recorded in audit.
 type Code string
@@ -59,6 +68,7 @@ type Input struct {
 	Action          Action      `json:"action"`
 	Actor           Actor       `json:"actor"`
 	Beneficiary     Principal   `json:"beneficiary"`
+	Request         RequestInfo `json:"request"`
 	Resource        Resource    `json:"resource"`
 	Entitlement     Entitlement `json:"entitlement"`
 	DurationSeconds int64       `json:"duration_seconds"`
@@ -71,7 +81,18 @@ type Input struct {
 type Actor struct {
 	GoogleSub        string    `json:"google_sub"`
 	Roles            []string  `json:"roles"`
+	Groups           []string  `json:"groups"` // "group:<email>", directory-verified
 	GroupsVerifiedAt time.Time `json:"groups_verified_at"`
+}
+
+// RequestInfo describes the request under decision. ID is empty before the
+// request exists (request.create, emergency.create).
+type RequestInfo struct {
+	ID                       string   `json:"id"`
+	RequesterSub             string   `json:"requester_sub"`
+	BeneficiarySub           string   `json:"beneficiary_sub"`
+	RequiredApprovers        []string `json:"required_approvers"`
+	RequestedDurationSeconds int64    `json:"requested_duration_seconds"`
 }
 
 // Principal identifies a beneficiary.
@@ -123,6 +144,8 @@ type Decision struct {
 	Constraints        Constraints `json:"constraints"`
 	Reasons            []string    `json:"reasons"`
 	Err                error       `json:"-"`
+	Input              Input       `json:"-"` // what was evaluated (audit evidence)
+	guard              string      // PASS | DENY; empty when the guard did not run
 }
 
 // rawDecision is the Rego output contract (schemas/policy-decision.json).
@@ -166,6 +189,9 @@ func Load(ctx context.Context, fsys fs.FS, timeout time.Duration) (*Engine, erro
 		return nil, fmt.Errorf("policy: compile bundle: %w", compiler.Errors)
 	}
 	store := inmem.NewFromObject(res.Documents)
+	if err := checkSchema(ctx, compiler, store); err != nil {
+		return nil, err
+	}
 
 	e := &Engine{queries: map[Entrypoint]rego.PreparedEvalQuery{}, digest: digest, timeout: timeout}
 	for _, ep := range entrypoints {
@@ -189,6 +215,19 @@ func Load(ctx context.Context, fsys fs.FS, timeout time.Duration) (*Engine, erro
 		e.queries[ep] = pq
 	}
 	return e, nil
+}
+
+// checkSchema requires the bundle to declare exactly SchemaVersion, so an API
+// or worker never evaluates a bundle written for another input contract.
+func checkSchema(ctx context.Context, c *ast.Compiler, store storage.Store) error {
+	rs, err := rego.New(rego.Query(schemaVersionRef), rego.Compiler(c), rego.Store(store)).Eval(ctx)
+	if err != nil {
+		return fmt.Errorf("policy: input schema version: %w", err)
+	}
+	if len(rs) != 1 || len(rs[0].Expressions) != 1 || rs[0].Expressions[0].Value != SchemaVersion {
+		return fmt.Errorf("policy: bundle input schema version is not %q (%s)", SchemaVersion, schemaVersionRef)
+	}
+	return nil
 }
 
 // Digest is the bundle sha256: for every regular file, sorted by path in byte
@@ -241,7 +280,7 @@ func (e *Engine) Digest() string {
 // Evaluate runs one entrypoint. It never returns an error and never panics:
 // failures come back as a deny with Code DENY_POLICY_ERROR and Err set.
 func (e *Engine) Evaluate(ctx context.Context, ep Entrypoint, in Input) (d Decision) {
-	d = Decision{ID: rand.Text(), Entrypoint: ep, PolicyRevision: e.Digest()}
+	d = Decision{ID: uuid.Must(uuid.NewV7()).String(), Entrypoint: ep, PolicyRevision: e.Digest(), Input: in}
 	defer func() {
 		if r := recover(); r != nil {
 			d = policyError(d, fmt.Errorf("panic: %v", r))
@@ -255,6 +294,7 @@ func (e *Engine) Evaluate(ctx context.Context, ep Entrypoint, in Input) (d Decis
 		return policyError(d, fmt.Errorf("unknown entrypoint %s", ep))
 	}
 	in.Context.DecisionID = d.ID
+	d.Input = in
 
 	ctx, cancel := context.WithTimeout(ctx, e.timeout)
 	defer cancel()
