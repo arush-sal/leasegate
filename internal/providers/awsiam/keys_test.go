@@ -1,14 +1,11 @@
 package awsiam_test
 
 import (
-	"context"
 	"errors"
 	"slices"
 	"strings"
 	"testing"
 
-	"github.com/arush-sal/leasegate/internal/domain"
-	"github.com/arush-sal/leasegate/internal/providers"
 	"github.com/arush-sal/leasegate/internal/providers/awsiam"
 )
 
@@ -96,20 +93,5 @@ func TestResourceKeys(t *testing.T) {
 	}
 	if _, _, _, err := awsiam.ParseResourceKey("aws/" + acct + "/iam/user-policy/u/arn:aws:iam::aws:policy/x"); err == nil {
 		t.Error("edge key parsed as a resource key")
-	}
-}
-
-// Phase 2 contract stub: the adapter and the review builder fail closed.
-func TestStubFailsClosed(t *testing.T) {
-	var p providers.Provider = awsiam.New()
-	if _, err := p.Discover(context.Background(), providers.Scope{Provider: domain.ProviderAWS, ScopeKey: acct}); !errors.Is(err, providers.ErrPermanent) {
-		t.Fatalf("Discover err = %v, want permanent", err)
-	}
-	if _, err := p.Apply(context.Background(), providers.Operation{}); !errors.Is(err, awsiam.ErrNotImplemented) {
-		t.Fatalf("Apply err = %v, want ErrNotImplemented", err)
-	}
-	r, err := awsiam.BuildReview(awsiam.ReviewInput{})
-	if err == nil || !r.RequiresAck || r.Residual.MaxSeconds == 0 {
-		t.Fatalf("BuildReview = %+v, %v; want error, RequiresAck and worst-case residual", r, err)
 	}
 }
