@@ -26,11 +26,14 @@ type openAPIOperation struct {
 	OperationID string                 `yaml:"operationId"`
 	Security    *[]map[string][]string `yaml:"security"`
 	Responses   map[string]any         `yaml:"responses"`
+	RequestBody map[string]any         `yaml:"requestBody"`
+	Parameters  []map[string]any       `yaml:"parameters"`
 }
 
 type specOp struct {
 	method, path string
 	public       bool
+	op           openAPIOperation
 }
 
 func loadSpec(t *testing.T) []specOp {
@@ -55,7 +58,7 @@ func loadSpec(t *testing.T) []specOp {
 			if op.OperationID == "" || len(op.Responses) == 0 {
 				t.Errorf("%s %s: operationId and responses required", m, p)
 			}
-			ops = append(ops, specOp{strings.ToUpper(m), p, op.Security != nil && len(*op.Security) == 0})
+			ops = append(ops, specOp{strings.ToUpper(m), p, op.Security != nil && len(*op.Security) == 0, op})
 		}
 	}
 	return ops
@@ -293,5 +296,35 @@ func TestMeAndVersionAuthenticated(t *testing.T) {
 	}
 	if r := c.get("/api/v1/requests/not-a-uuid"); r.Code != http.StatusBadRequest {
 		t.Fatalf("bad id = %d, want 400", r.Code)
+	}
+}
+
+// Every write documents its body, the CSRF and idempotency headers, the 202
+// Accepted shape and the write-path errors (spec 10).
+func TestOpenAPIWritesDocumented(t *testing.T) {
+	for _, o := range loadSpec(t) {
+		if o.method != http.MethodPost {
+			continue
+		}
+		name := o.method + " " + o.path
+		if o.op.RequestBody == nil {
+			t.Errorf("%s: no requestBody", name)
+		}
+		var refs []string
+		for _, p := range o.op.Parameters {
+			if r, ok := p["$ref"].(string); ok {
+				refs = append(refs, r)
+			}
+		}
+		for _, want := range []string{"#/components/parameters/IdempotencyKey", "#/components/parameters/CSRFToken"} {
+			if !slices.Contains(refs, want) {
+				t.Errorf("%s: missing parameter %s", name, want)
+			}
+		}
+		for _, code := range []string{"202", "400", "401", "403", "409", "413", "429"} {
+			if _, ok := o.op.Responses[code]; !ok {
+				t.Errorf("%s: missing response %s", name, code)
+			}
+		}
 	}
 }
