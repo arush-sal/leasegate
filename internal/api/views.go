@@ -9,28 +9,30 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/arush-sal/leasegate/internal/domain"
+	"github.com/arush-sal/leasegate/internal/iampolicy"
 	"github.com/arush-sal/leasegate/internal/storage/postgres/db"
 )
 
 type requestView struct {
-	ID                uuid.UUID      `json:"id"`
-	Version           int32          `json:"version"`
-	RequesterID       uuid.UUID      `json:"requester_id"`
-	BeneficiaryID     uuid.UUID      `json:"beneficiary_id"`
-	SourceChannel     string         `json:"source_channel"`
-	Provider          string         `json:"provider"`
-	EdgeKey           string         `json:"edge_key"`
-	Entitlement       jsontext.Value `json:"entitlement"`
-	DurationSeconds   int64          `json:"duration_seconds"`
-	Reason            string         `json:"reason"`
-	Emergency         bool           `json:"emergency"`
-	Status            string         `json:"status"`
-	StatusReason      *string        `json:"status_reason,omitempty"`
-	RequiredApprovers []string       `json:"required_approvers"`
-	CreatedAt         time.Time      `json:"created_at"`
-	UpdatedAt         time.Time      `json:"updated_at"`
-	Approval          *approvalView  `json:"approval,omitempty"`
-	GrantID           *uuid.UUID     `json:"grant_id,omitempty"`
+	ID                uuid.UUID         `json:"id"`
+	Version           int32             `json:"version"`
+	RequesterID       uuid.UUID         `json:"requester_id"`
+	BeneficiaryID     uuid.UUID         `json:"beneficiary_id"`
+	SourceChannel     string            `json:"source_channel"`
+	Provider          string            `json:"provider"`
+	EdgeKey           string            `json:"edge_key"`
+	Entitlement       jsontext.Value    `json:"entitlement"`
+	DurationSeconds   int64             `json:"duration_seconds"`
+	Reason            string            `json:"reason"`
+	Emergency         bool              `json:"emergency"`
+	Status            string            `json:"status"`
+	StatusReason      *string           `json:"status_reason,omitempty"`
+	RequiredApprovers []string          `json:"required_approvers"`
+	CreatedAt         time.Time         `json:"created_at"`
+	UpdatedAt         time.Time         `json:"updated_at"`
+	Approval          *approvalView     `json:"approval,omitempty"`
+	GrantID           *uuid.UUID        `json:"grant_id,omitempty"`
+	IAMReview         *iampolicy.Review `json:"iam_review,omitempty"` // provider aws (single-request read)
 }
 
 type approvalView struct {
@@ -40,16 +42,19 @@ type approvalView struct {
 	RejectionReason         *string   `json:"rejection_reason,omitempty"`
 	PolicyRevision          string    `json:"policy_revision"`
 	DecidedAt               time.Time `json:"decided_at"`
+	IAMReviewDigest         *string   `json:"iam_review_digest,omitempty"`
+	BroaderScopeAcked       bool      `json:"broader_scope_acknowledged"`
 }
 
 func viewRequest(r db.Request) requestView {
 	return requestView{r.ID, r.Version, r.RequesterID, r.BeneficiaryID, r.SourceChannel, r.Provider, r.EdgeKey,
 		jsontext.Value(r.Entitlement), r.DurationSeconds, r.Reason, r.Emergency, r.Status, r.StatusReason,
-		nonNil(r.RequiredApprovers), r.CreatedAt, r.UpdatedAt, nil, nil}
+		nonNil(r.RequiredApprovers), r.CreatedAt, r.UpdatedAt, nil, nil, nil}
 }
 
 func viewApproval(a db.Approval) *approvalView {
-	return &approvalView{a.Decision, a.ApproverID, a.ApprovedDurationSeconds, a.RejectionReason, a.PolicyRevision, a.DecidedAt}
+	return &approvalView{a.Decision, a.ApproverID, a.ApprovedDurationSeconds, a.RejectionReason, a.PolicyRevision, a.DecidedAt,
+		a.IamReviewDigest, a.BroaderScopeAcknowledged}
 }
 
 type grantView struct {
@@ -72,12 +77,13 @@ type grantView struct {
 	OverdueAt               *time.Time     `json:"overdue_at,omitempty"`
 	CreatedAt               time.Time      `json:"created_at"`
 	UpdatedAt               time.Time      `json:"updated_at"`
+	ResidualExposure        *residualView  `json:"residual_exposure,omitempty"` // provider aws (single-grant read)
 }
 
 func viewGrant(g db.Grant) grantView {
 	return grantView{g.ID, g.RequestID, g.Version, g.State, g.ReasonCode, g.Provider, g.EdgeKey, jsontext.Value(g.Entitlement),
 		g.ApprovedDurationSeconds, g.Emergency, g.ActivatedAt, g.ExpiresAt, g.EarlyRevokedAt, g.EarlyRevokedBy,
-		g.EarlyRevokeReason, g.RevokeVerifiedAt, g.OverdueAt, g.CreatedAt, g.UpdatedAt}
+		g.EarlyRevokeReason, g.RevokeVerifiedAt, g.OverdueAt, g.CreatedAt, g.UpdatedAt, nil}
 }
 
 type auditView struct {

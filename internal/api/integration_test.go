@@ -132,13 +132,14 @@ func newEnv(t *testing.T, opts ...envOpt) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g, err := guard.New(postgres.NewGuardStore(q), 24*time.Hour, time.Now)
+	g, err := guard.New(guard.DerivedParents{Store: postgres.NewGuardStore(q), Derive: deriveIAM}, 24*time.Hour, time.Now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	d := api.Deps{
 		Store: &postgres.Store{Pool: pool}, Authz: &policy.Authorizer{Engine: engine, Guard: g},
 		Jobs: ins, Sessions: e.s, Now: time.Now, WritesPerMinute: 1000, DefaultDuration: 6 * time.Hour,
+		BuildReview: fakeReview, Catalog: testCatalog,
 	}
 	for _, o := range opts {
 		o(&d)
@@ -279,7 +280,7 @@ func TestT01ProtectedTargetDeniedThroughAPI(t *testing.T) {
 
 func allowAllBundle() fstest.MapFS {
 	m := fstest.MapFS{"leasegate/lib/schema.rego": {Data: []byte("package leasegate.lib\n\ninput_schema_version := \"" + policy.SchemaVersion + "\"\n")}}
-	for _, pkg := range []string{"request", "emergency", "admin", "approval", "provision"} {
+	for _, pkg := range []string{"request", "emergency", "admin", "approval", "provision", "configuration"} {
 		m["leasegate/"+pkg+"/p.rego"] = &fstest.MapFile{Data: []byte("package leasegate." + pkg + `
 
 decision := {"allow": true, "requires_approval": false, "required_approvers": [], "max_duration_seconds": 86400, "constraints": {}, "reasons": ["allow-all"]}

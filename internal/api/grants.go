@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"net/http"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -49,12 +50,33 @@ func (s *server) getGrant(w http.ResponseWriter, r *http.Request, p session.Prin
 	if err != nil {
 		return err
 	}
-	g, _, err := s.visibleGrant(r.Context(), p, id)
+	ctx := r.Context()
+	g, req, err := s.visibleGrant(ctx, p, id)
 	if err != nil {
 		return err
 	}
-	writeJSON(w, http.StatusOK, viewGrant(g))
+	v := viewGrant(g)
+	if isAWS(g.Provider) {
+		v.ResidualExposure = s.residual(ctx, req, g)
+	}
+	writeJSON(w, http.StatusOK, v)
 	return nil
+}
+
+// residual discloses the STS/propagation exposure left after a verified
+// revoke (IAM-005, T-08): from the rebuilt review, else the 12 h worst case.
+// until is revoke_verified_at + max_seconds once the revoke is verified.
+func (s *server) residual(ctx context.Context, req db.Request, g db.Grant) *residualView {
+	res := worstResidual
+	if rv, err := s.requestReview(ctx, db.New(s.d.Store.Pool), req); err == nil {
+		res = rv.Residual
+	}
+	v := &residualView{Residual: res}
+	if g.RevokeVerifiedAt != nil {
+		u := g.RevokeVerifiedAt.Add(time.Duration(res.MaxSeconds) * time.Second).UTC().Format(time.RFC3339)
+		v.Until = &u
+	}
+	return v
 }
 
 type revokeBody struct {

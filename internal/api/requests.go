@@ -14,8 +14,10 @@ import (
 	"github.com/arush-sal/leasegate/internal/audit"
 	"github.com/arush-sal/leasegate/internal/auth/session"
 	"github.com/arush-sal/leasegate/internal/domain"
+	"github.com/arush-sal/leasegate/internal/iampolicy"
 	"github.com/arush-sal/leasegate/internal/jobs"
 	"github.com/arush-sal/leasegate/internal/policy"
+	"github.com/arush-sal/leasegate/internal/providers/awsiam"
 	"github.com/arush-sal/leasegate/internal/storage/postgres"
 	"github.com/arush-sal/leasegate/internal/storage/postgres/db"
 )
@@ -43,8 +45,8 @@ func (b createBody) validate() error {
 		return bad("edge_key must be 1-512 characters without whitespace")
 	case b.Entitlement.Kind == "" || b.Entitlement.Permission == "" || len(b.Entitlement.Kind) > 128 || len(b.Entitlement.Permission) > 128:
 		return bad("entitlement kind and permission required")
-	case b.Entitlement.IAM != nil: // Phase 2 stub: workstream B validates IAM detail (iampolicy.Parse, edge/kind match)
-		return bad("entitlement.iam is not supported yet")
+	case b.Entitlement.IAM != nil && b.Provider != string(domain.ProviderAWS):
+		return bad("entitlement.iam is only for provider aws")
 	case len(b.Reason) > 2000:
 		return bad("reason too long")
 	case b.DurationSeconds != nil && *b.DurationSeconds <= 0:
@@ -54,12 +56,17 @@ func (b createBody) validate() error {
 }
 
 // scopeKeys derives an edge's canonical parent keys from the resources table
-// (T-31). An unknown edge keeps only its own key so the guard reports
-// OWNERSHIP_UNKNOWN for it; a provider mismatch is a caller error.
+// (T-31). An AWS IAM edge need not exist yet: without a row its parents come
+// from the key grammar (awsiam.Edge.ParentKeys). Any other unknown edge keeps
+// only its own key so the guard reports OWNERSHIP_UNKNOWN for it; a provider
+// mismatch is a caller error.
 func (s *server) scopeKeys(ctx context.Context, provider, edgeKey string) ([]string, error) {
 	row, err := db.New(s.d.Store.Pool).ResourceByKey(ctx, edgeKey)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows) || (err == nil && row.Kind != "edge"):
+		if e, perr := awsiam.ParseEdgeKey(edgeKey); isAWS(provider) && perr == nil {
+			return e.ParentKeys(), nil
+		}
 		return []string{edgeKey}, nil
 	case err != nil:
 		return nil, err
@@ -135,8 +142,16 @@ func (s *server) create(w http.ResponseWriter, r *http.Request, p session.Princi
 	if err != nil {
 		return err
 	}
+	var iam *policy.IAMContext
+	if isAWS(b.Provider) {
+		rv, err := s.iamReview(ctx, db.New(s.d.Store.Pool), b.EdgeKey, domain.Entitlement(b.Entitlement), benID)
+		if err != nil {
+			return err
+		}
+		iam = &policy.IAMContext{Review: rv}
+	}
 	d, err := s.d.Authz.Authorize(ctx, p.Actor(), policy.Request{Action: action, Provider: b.Provider, ResourceKeys: keys,
-		EdgeKey: b.EdgeKey, Entitlement: b.Entitlement, DurationSeconds: duration, Reason: b.Reason, Beneficiary: ben})
+		EdgeKey: b.EdgeKey, Entitlement: b.Entitlement, DurationSeconds: duration, Reason: b.Reason, Beneficiary: ben, IAM: iam})
 	if err != nil {
 		return s.denied(ctx, o, p, kind, d, err, "identity", p.IdentityID, typ)
 	}
@@ -289,14 +304,31 @@ func (s *server) getRequest(w http.ResponseWriter, r *http.Request, p session.Pr
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
+	if isAWS(req.Provider) {
+		// The review as it would be acknowledged now; absent when it cannot be built.
+		if rv, err := s.requestReview(ctx, q, req); err == nil {
+			v.IAMReview = &rv
+		}
+	}
 	writeJSON(w, http.StatusOK, v)
 	return nil
+}
+
+// requestReview rebuilds a stored aws request's IAM review from current evidence.
+func (s *server) requestReview(ctx context.Context, q *db.Queries, req db.Request) (iampolicy.Review, error) {
+	var ent domain.Entitlement
+	if err := json.Unmarshal(req.Entitlement, &ent); err != nil {
+		return iampolicy.Review{}, err
+	}
+	return s.iamReview(ctx, q, req.EdgeKey, ent, req.BeneficiaryID)
 }
 
 type decisionBody struct {
 	Version                 int32  `json:"version"`
 	ApprovedDurationSeconds int64  `json:"approved_duration_seconds"` // approve only; 0 = as requested
 	Reason                  string `json:"reason"`
+	// AcknowledgedReviewDigest is the iam_review.digest the approver saw (approve, provider aws).
+	AcknowledgedReviewDigest string `json:"acknowledged_review_digest"`
 }
 
 func (s *server) approveRequest(w http.ResponseWriter, r *http.Request, p session.Principal) error {
@@ -368,11 +400,28 @@ func (s *server) decideRequest(w http.ResponseWriter, r *http.Request, p session
 	if approved == 0 {
 		approved = req.DurationSeconds
 	}
+	// IAM-003: an aws approval binds the review rebuilt now; broader or
+	// unverified scope needs the approver to acknowledge exactly its digest.
+	var iam *policy.IAMContext
+	if isAWS(req.Provider) && action == policy.ActionApprovalApprove {
+		rv, err := s.iamReview(ctx, db.New(s.d.Store.Pool), req.EdgeKey, ent, req.BeneficiaryID)
+		if err != nil {
+			return err
+		}
+		acked := b.AcknowledgedReviewDigest != "" && b.AcknowledgedReviewDigest == rv.Digest
+		if (b.AcknowledgedReviewDigest != "" && !acked) || (rv.RequiresAck && !acked) {
+			return errf(http.StatusConflict, domain.ErrCodeBroaderScopeRequiresAck,
+				"acknowledge the current IAM review (acknowledged_review_digest = %s)", rv.Digest)
+		}
+		iam = &policy.IAMContext{Review: rv, Acknowledged: acked && rv.RequiresAck}
+	} else if b.AcknowledgedReviewDigest != "" {
+		return errf(http.StatusBadRequest, domain.ErrCodeInvalidRequest, "acknowledged_review_digest is only for approving an aws request")
+	}
 	d, err := s.d.Authz.AuthorizeApproval(ctx, p.Actor(), policy.Approval{
 		Action: action, RequestID: req.ID.String(), RequesterSub: requesterSub, BeneficiarySub: beneficiarySub,
 		RequiredApprovers: req.RequiredApprovers, Provider: req.Provider, ResourceKeys: keys, EdgeKey: req.EdgeKey,
 		Entitlement: policy.Entitlement(ent), RequestedDurationSeconds: req.DurationSeconds, ApprovedDurationSeconds: approved,
-		Reason: b.Reason,
+		Reason: b.Reason, IAM: iam,
 	})
 	if err != nil {
 		return s.denied(ctx, o, p, domain.ActorUser, d, err, "request", req.ID, typ)
@@ -389,6 +438,9 @@ func (s *server) decideRequest(w http.ResponseWriter, r *http.Request, p session
 		patch := postgres.RequestPatch{}
 		ap := db.InsertApprovalParams{RequestID: req.ID, ApproverID: p.IdentityID, Decision: decision, RequestVersion: b.Version,
 			DecisionID: &rec.ID, PolicyRevision: d.PolicyRevision}
+		if iam != nil {
+			ap.IamReviewDigest, ap.BroaderScopeAcknowledged = &iam.Review.Digest, iam.Acknowledged
+		}
 		if action == policy.ActionApprovalReject {
 			patch.StatusReason, ap.RejectionReason = &b.Reason, &b.Reason
 		} else {

@@ -563,7 +563,7 @@ export interface components {
             canonical_document?: string;
             /** @description The iam_custom_policy edge for the beneficiary's mapped IAM user. */
             edge_key?: string;
-            /** @description Discovered existing policies that cover requested_action (IAM-003 reuse), broader ones flagged. */
+            /** @description Reserved; not returned yet (existing-policy reuse search). */
             matches?: components["schemas"]["IAMSourceAnalysis"][];
         };
         /** @description Resource keys, ownership, actor and status are derived by the server; sending them is 400. */
@@ -642,6 +642,7 @@ export interface components {
             approval?: components["schemas"]["Approval"];
             /** Format: uuid */
             grant_id?: string;
+            /** @description Provider aws, GET /requests/{id} only: the review rebuilt from current discovery evidence (what an approver acknowledges now); absent when it cannot be built. */
             iam_review?: components["schemas"]["IAMReview"];
         };
         /**
@@ -680,6 +681,7 @@ export interface components {
             created_at: string;
             /** Format: date-time */
             updated_at: string;
+            /** @description Provider aws, GET /grants/{id} only. Falls back to the 12 h STS worst case when the review cannot be rebuilt. */
             residual_exposure?: components["schemas"]["ResidualExposure"];
         };
         AuditEvent: {

@@ -305,7 +305,7 @@ components:
         edge_key: {type: string, description: "The iam_custom_policy edge for the beneficiary's mapped IAM user."}
         matches:
           type: array
-          description: Discovered existing policies that cover requested_action (IAM-003 reuse), broader ones flagged.
+          description: Reserved; not returned yet (existing-policy reuse search).
           items: {$ref: '#/components/schemas/IAMSourceAnalysis'}
     CreateRequest:
       type: object
@@ -396,7 +396,9 @@ components:
         updated_at: {type: string, format: date-time}
         approval: {$ref: '#/components/schemas/Approval'}
         grant_id: {type: string, format: uuid}
-        iam_review: {$ref: '#/components/schemas/IAMReview'}
+        iam_review:
+          description: 'Provider aws, GET /requests/{id} only: the review rebuilt from current discovery evidence (what an approver acknowledges now); absent when it cannot be built.'
+          allOf: [{$ref: '#/components/schemas/IAMReview'}]
     Grant:
       type: object
       description: |
@@ -428,7 +430,9 @@ components:
         overdue_at: {type: string, format: date-time}
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
-        residual_exposure: {$ref: '#/components/schemas/ResidualExposure'}
+        residual_exposure:
+          description: 'Provider aws, GET /grants/{id} only. Falls back to the 12 h STS worst case when the review cannot be rebuilt.'
+          allOf: [{$ref: '#/components/schemas/ResidualExposure'}]
     AuditEvent:
       type: object
       required: [id, entity_type, entity_id, seq, actor_kind, origin, action, reason, payload, correlation_id,
