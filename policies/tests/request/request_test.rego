@@ -28,7 +28,7 @@ test_allow_fixtures if {
 test_allow_decision_contract if {
 	d := request.decision with input as data.fixtures.allow.request.github_read
 	d.requires_approval == true
-	d.required_approvers == ["group:platform-approvers"]
+	d.required_approvers == ["group:platform-approvers@example.com"]
 	d.max_duration_seconds == 86400
 	d.constraints == {"allowed_github_permissions": ["read", "triage", "write"]}
 }

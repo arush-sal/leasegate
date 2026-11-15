@@ -15,15 +15,15 @@ import (
 )
 
 var (
-	approver     = policy.Actor{GoogleSub: "sub-approver-1", Roles: []string{"approver"}, Groups: []string{"group:platform-approvers"}, GroupsVerifiedAt: now}
-	selfApprover = policy.Actor{GoogleSub: "sub-requester-1", Roles: []string{"requester", "approver", "self_approver"}, Groups: []string{"group:platform-approvers"}, GroupsVerifiedAt: now}
+	approver     = policy.Actor{GoogleSub: "sub-approver-1", Roles: []string{"approver"}, Groups: []string{"group:platform-approvers@example.com"}, GroupsVerifiedAt: now}
+	selfApprover = policy.Actor{GoogleSub: "sub-requester-1", Roles: []string{"requester", "approver", "self_approver"}, Groups: []string{"group:platform-approvers@example.com"}, GroupsVerifiedAt: now}
 )
 
 func approval(action policy.Action) policy.Approval {
 	return policy.Approval{
 		Action: action, RequestID: "0193f000-0000-7000-8000-000000000001",
 		RequesterSub: "sub-requester-1", BeneficiarySub: "sub-requester-1",
-		RequiredApprovers: []string{"group:platform-approvers"},
+		RequiredApprovers: []string{"group:platform-approvers@example.com"},
 		Provider:          "github", ResourceKeys: []string{repo}, EdgeKey: edge,
 		Entitlement:              policy.Entitlement{Kind: "repository_collaborator", Permission: "read"},
 		RequestedDurationSeconds: 21600, ApprovedDurationSeconds: 21600, Reason: "looks fine",
@@ -128,7 +128,7 @@ func TestAuthorizeApprovalRealPolicy(t *testing.T) {
 func provision() policy.Provision {
 	return policy.Provision{
 		GrantID: "0193f000-0000-7000-8000-000000000002", RequestID: "0193f000-0000-7000-8000-000000000001",
-		Beneficiary: policy.Principal{GoogleSub: "sub-requester-1"}, RequiredApprovers: []string{"group:platform-approvers"},
+		Beneficiary: policy.Principal{GoogleSub: "sub-requester-1"}, RequiredApprovers: []string{"group:platform-approvers@example.com"},
 		Provider: "github", ResourceKeys: []string{repo}, EdgeKey: edge,
 		Entitlement:             policy.Entitlement{Kind: "repository_collaborator", Permission: "read"},
 		ApprovedDurationSeconds: 21600, RequestedDurationSeconds: 21600, Reason: "debug ci",

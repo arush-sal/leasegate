@@ -106,7 +106,7 @@ func TestRequestApproveActiveExpireRevoked(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	alice := login(t, e, m, "alice", authpolicy.Decision{Requester: true})
-	bob := login(t, e, m, "approver", authpolicy.Decision{Approver: true, Groups: []string{"group:platform-approvers"}})
+	bob := login(t, e, m, "approver", authpolicy.Decision{Approver: true, Groups: []string{"group:platform-approvers@example.com"}})
 
 	if code, _ := (user{}).do(t, http.MethodGet, srv.URL+"/api/v1/version", ""); code != http.StatusUnauthorized {
 		t.Fatalf("unauthenticated version = %d", code)

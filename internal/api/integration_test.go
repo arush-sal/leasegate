@@ -95,7 +95,7 @@ func newEnv(t *testing.T, opts ...envOpt) *env {
 		p := session.Principal{SessionID: uuid.New(), IdentityID: id.ID, Issuer: id.Issuer, Subject: id.Subject,
 			Email: id.Email, Roles: roles, GroupsVerifiedAt: time.Now()}
 		if name != "outsider" {
-			p.Groups = []string{"group:platform-approvers"}
+			p.Groups = []string{"group:platform-approvers@example.com"}
 		}
 		e.ids[name] = p
 	}
@@ -303,7 +303,7 @@ func TestRequestApproveLifecycle(t *testing.T) {
 		created["status_url"] != "/api/v1/operations/"+created["operation_id"].(string) {
 		t.Fatalf("create = %v", created)
 	}
-	if n := e.count(`SELECT count(*) FROM requests WHERE id = $1 AND duration_seconds = 21600 AND required_approvers = '{group:platform-approvers}' AND decision_id IS NOT NULL`, reqID); n != 1 {
+	if n := e.count(`SELECT count(*) FROM requests WHERE id = $1 AND duration_seconds = 21600 AND required_approvers = '{group:platform-approvers@example.com}' AND decision_id IS NOT NULL`, reqID); n != 1 {
 		t.Fatal("request row not stored with the 6h default and the policy approvers")
 	}
 	if n := e.count(`SELECT count(*) FROM outbox WHERE topic = 'request.created'`); n != 1 {
