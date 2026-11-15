@@ -4,10 +4,11 @@ package observability_test
 
 import (
 	"context"
-	"encoding/json"
 	"os"
 	"testing"
 
+	"github.com/arush-sal/leasegate/internal/auth"
+	"github.com/arush-sal/leasegate/internal/config"
 	"github.com/arush-sal/leasegate/internal/guard"
 	"github.com/arush-sal/leasegate/internal/storage/postgres"
 	"github.com/arush-sal/leasegate/internal/storage/postgres/db"
@@ -47,13 +48,27 @@ func TestDevSeedClassification(t *testing.T) {
 	}
 }
 
+// The dev directory loads through the real static verifier and grants the
+// dev roles that scripts/dev.sh configures (alice admin + approver, bob not).
 func TestDevGroupsJSONParses(t *testing.T) {
-	b, err := os.ReadFile("../../tests/fixtures/dev/groups.json")
+	var cfg config.Config
+	cfg.Env, cfg.Directory.Mode, cfg.Directory.StaticFile = config.EnvDev, "static", "../../tests/fixtures/dev/groups.json"
+	gv, err := auth.NewGroupVerifier(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var g struct{ Users map[string][]string }
-	if err := json.Unmarshal(b, &g); err != nil || len(g.Users["alice@example.com"]) == 0 {
-		t.Errorf("groups.json: %v %v", err, g)
+	for _, c := range []struct {
+		group, email string
+		want         bool
+	}{
+		{"group:platform-approvers@example.com", "alice@example.com", true},
+		{"group:admins@example.com", "alice@example.com", true},
+		{"group:engineers@example.com", "bob@example.com", true},
+		{"group:platform-approvers@example.com", "bob@example.com", false},
+		{"group:auditors@example.com", "carol@example.com", true},
+	} {
+		if ok, err := gv.IsMember(context.Background(), c.group, c.email); err != nil || ok != c.want {
+			t.Errorf("%s in %s = %v %v, want %v", c.email, c.group, ok, err, c.want)
+		}
 	}
 }

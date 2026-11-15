@@ -39,9 +39,9 @@ dev_env() {
   export LEASEGATE_SESSION_INSECURE_DEV_COOKIES=true
   export LEASEGATE_DIRECTORY_MODE=static LEASEGATE_DIRECTORY_STATIC_FILE="$root/tests/fixtures/dev/groups.json"
   export LEASEGATE_AUTH_ALLOWED_DOMAINS=example.com LEASEGATE_AUTH_ALLOWED_CONNECTORS=local
-  export LEASEGATE_AUTH_ADMIN_GROUPS=admins@example.com LEASEGATE_AUTH_APPROVER_GROUPS=approvers@example.com
+  export LEASEGATE_AUTH_ADMIN_GROUPS=admins@example.com LEASEGATE_AUTH_APPROVER_GROUPS=platform-approvers@example.com
   export LEASEGATE_AUTH_AUDITOR_GROUPS=auditors@example.com
-  export LEASEGATE_AUTH_ALLOWED_GROUPS=engineers@example.com,admins@example.com,approvers@example.com,auditors@example.com
+  export LEASEGATE_AUTH_ALLOWED_GROUPS=engineers@example.com,admins@example.com,platform-approvers@example.com,auditors@example.com
   export LEASEGATE_LOG_LEVEL=debug
 }
 
