@@ -12,7 +12,7 @@ export default defineConfig(({ mode }) => ({
     outDir: mode === "standalone" ? "dist-standalone" : "dist-embedded",
     emptyOutDir: true,
   },
-  // Dev only: same-origin /api/v1 is proxied to a local backend.
-  server: { proxy: { "/api": "http://localhost:8080" } },
+  // Dev only: same-origin /api/v1 and the /auth login flow are proxied to a local backend.
+  server: { proxy: { "/api": "http://localhost:8080", "/auth": "http://localhost:8080" } },
   test: { environment: "jsdom", setupFiles: ["./src/setup-tests.ts"] },
 }));
