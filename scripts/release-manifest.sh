@@ -44,23 +44,31 @@ for b in "${bins[@]}"; do
 done
 
 # Images (local snapshot images; digests are local build ids, not registry digests). 3 images x 2 platforms.
+# Each name is resolved once to its immutable image ID, which must equal the digest GoReleaser recorded in artifacts.json
+# (a retagged image fails here); every later inspect/run uses that ID, never the mutable name.
+# arm64 images run only if qemu-aarch64 binfmt is registered; otherwise label check only and executed=false is recorded.
 imgjson='[]'; nimg=0
 while IFS=$'\t' read -r name digest; do
   nimg=$((nimg+1))
-  lbl="$(docker image inspect "$name" --format '{{index .Config.Labels "org.opencontainers.image.revision"}} {{index .Config.Labels "io.leasegate.policy-digest"}}')" || { bad "$name: image not found locally"; continue; }
+  id="$(docker image inspect "$name" --format '{{.Id}}')" || { bad "$name: image not found locally"; continue; }
+  [ "$id" = "$digest" ] || { bad "$name: local image ID $id != GoReleaser digest $digest (retagged or rebuilt?)"; continue; }
+  lbl="$(docker image inspect "$id" --format '{{index .Config.Labels "org.opencontainers.image.revision"}} {{index .Config.Labels "io.leasegate.policy-digest"}}')" || { bad "$name: inspect by ID failed"; continue; }
   [ "$lbl" = "$sha $policy" ] || bad "$name labels: $lbl"
-  if [[ "$name" == *-amd64 ]]; then # only the host platform can run
-    iout="$(docker run --rm --network none "$name" version)" || { bad "$name: run version failed"; continue; }
+  executed=false; plat=()
+  if [[ "$name" == *-amd64 ]]; then executed=true
+  elif [ -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ]; then executed=true; plat=(--platform linux/arm64); fi
+  if $executed; then
+    iout="$(docker run --rm --network none "${plat[@]}" "$id" version)" || { bad "$name: run version failed"; continue; }
     check_ver "$name" "$iout"
-  fi
-  id="$(docker image inspect "$name" --format '{{.Id}}')"
-  imgjson="$(jq -c --arg n "$name" --arg d "$digest" --arg i "$id" '. + [{name:$n, goreleaser_digest:$d, image_id:$i}]' <<<"$imgjson")"
+  else echo "NOTE: $name not executed (no qemu-aarch64 binfmt); labels and ID only" >&2; fi
+  imgjson="$(jq -c --arg n "$name" --arg d "$digest" --arg i "$id" --argjson e "$executed" '. + [{name:$n, goreleaser_digest:$d, image_id:$i, executed:$e}]' <<<"$imgjson")"
 done < <(jq -er '.[]|select(.type=="Docker Image")|[.name,.extra.Digest]|@tsv' $dist/artifacts.json)
 [ $nimg -eq 6 ] || bad "expected 6 images (embedded, headless, web x amd64, arm64), found $nimg"
 
 # Web bundles: archived standalone bundle and staged embed source must equal the built bundles.
 webarc=($dist/leasegate-web_*.tar.gz)
 if [ ${#webarc[@]} -eq 1 ]; then
+  grep -q "^$(sha256sum "${webarc[0]}" | cut -d' ' -f1)  $(basename "${webarc[0]}")\$" $dist/checksums.txt || bad "web archive sha256 not listed in checksums.txt"
   mkdir "$tmp/web"; tar -xzf "${webarc[0]}" -C "$tmp/web"
   diff -r -x LICENSE "$tmp/web" apps/web/dist-standalone >/dev/null || bad "web archive differs from apps/web/dist-standalone"
 else bad "expected exactly 1 web archive, found ${#webarc[@]}"; fi
@@ -77,9 +85,10 @@ if [ -n "$chart" ]; then
 fi
 
 artifacts="$(awk '{print "{\"sha256\":\""$1"\",\"name\":\""$2"\"}"}' $dist/checksums.txt | jq -sc .)"
+node_v="$(node --version)"; [ "$node_v" = "v$(tr -d '[:space:]' < .nvmrc)" ] || bad "active node $node_v != .nvmrc v$(tr -d '[:space:]' < .nvmrc)"
 tool() { go list -m -f '{{.Version}}' -modfile="$1" "$2" 2>/dev/null || echo unknown; }
 tools="$(jq -nc \
-  --arg go "$(go env GOVERSION)" --arg node "$(tr -d "[:space:]" < .nvmrc) (.nvmrc pin; Vite builds via make build-web use it)" --arg helm "$(helm version --short)" \
+  --arg go "$(go env GOVERSION)" --arg node "$node_v" --arg npm "$(npm --version)" --arg helm "$(helm version --short)" \
   --arg docker "$(docker --version)" \
   --arg goreleaser "$(tool tools/goreleaser/go.mod github.com/goreleaser/goreleaser/v2)" \
   --arg golangci "$(tool tools/golangci-lint/go.mod github.com/golangci/golangci-lint/v2)" \

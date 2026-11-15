@@ -17,7 +17,7 @@ Source: branch `phase-0` at `c738695` (post review-fix merges), then `b688816`
 | `make test-policy` | 0 | `opa fmt --list --fail`, `opa check --strict`, `opa test` (24/24), `regal lint` (0 violations) |
 | `make test-integration` | 0 | throwaway `postgres:18.7` container on 127.0.0.1, River suite `ok` (33.7s), container removed |
 | `make lint` | 0 | gofmt, go vet, golangci-lint v2.15.0 (0 issues) |
-| `make security` | 2 | govulncheck clean; osv-scanner: app `go.mod` and `apps/web/package-lock.json` clean; 4 unfixable vulns in build-tool modules only (see below) |
+| `make security` | 2 | govulncheck clean; osv-scanner: app `go.mod` and `apps/web/package-lock.json` clean; 3 advisories across 4 package/module entries, all in build-tool modules only (see below) |
 | `make build` | 0 | `leasegate` (embedded_ui) + `leasegate-headless` |
 | `make build-chart` | 0 | helm lint both modes, `scripts/chart-test.sh`, package to `dist/chart` (not pushed) |
 | `make snapshot` | 0 | GoReleaser v2.20.2 `release --snapshot --clean --skip=sign,publish` |
