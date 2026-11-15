@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -208,5 +209,26 @@ func TestLatestMigrationVersion(t *testing.T) {
 	}
 	if _, err := observability.LatestMigration(fstest.MapFS{"x.go": {}}); err == nil {
 		t.Error("no migrations must error")
+	}
+}
+
+// Values that are neither strings nor plain maps are redacted too: URLs
+// (OIDC callback code/state), headers, and structs with secret fields.
+func TestRedactionNonStringValues(t *testing.T) {
+	u, _ := url.Parse("https://lg.example.com/auth/callback?code=LEAK1&state=LEAK2&ok=1")
+	type creds struct {
+		User     string
+		Password string
+		Nested   map[string][]string
+	}
+	out := logLine(t, func(l *slog.Logger) {
+		l.Info("m", "url", u, "u2", *u,
+			"hdr", http.Header{"Authorization": {"Bearer LEAK3"}, "Cookie": {"LEAK4"}, "Accept": {"text/plain"}},
+			"vals", map[string][]string{"token": {"LEAK5"}},
+			"c", creds{User: "alice", Password: "LEAK6", Nested: map[string][]string{"client_secret": {"LEAK7"}}},
+			"p", &creds{Password: "LEAK8"})
+	})
+	if strings.Contains(out, "LEAK") || !strings.Contains(out, "alice") || !strings.Contains(out, "text/plain") || !strings.Contains(out, "ok=1") {
+		t.Errorf("log line %s", out)
 	}
 }

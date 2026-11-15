@@ -5,12 +5,14 @@ package observability
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"sort"
@@ -49,7 +51,7 @@ func scrubString(s string) string {
 	})
 }
 
-// scrub redacts sensitive map keys and URL secrets inside string, error, map and slice values.
+// scrub redacts sensitive map keys and URL secrets inside any logged value.
 func scrub(v any) any {
 	switch x := v.(type) {
 	case string:
@@ -89,6 +91,23 @@ func scrub(v any) any {
 			}
 		}
 		return out
+	case fmt.Stringer: // *url.URL, uuid.UUID, ...
+		return scrubString(x.String())
+	case url.URL:
+		return scrubString(x.String())
+	}
+	// Fail closed for everything else (http.Header, structs, typed maps): scrub its JSON form.
+	b, err := json.Marshal(v)
+	if err != nil {
+		return redacted
+	}
+	var t any
+	if err := json.Unmarshal(b, &t); err != nil {
+		return redacted
+	}
+	switch t.(type) {
+	case string, []any, map[string]any:
+		return scrub(t)
 	}
 	return v
 }
