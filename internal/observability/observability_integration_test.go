@@ -61,7 +61,7 @@ func TestDBCollectorSeededValues(t *testing.T) {
 	for _, rs := range []string{"OPEN", "OPEN", "RESOLVED"} {
 		mustExec(t, pool, `INSERT INTO drift_events (provider, edge_key, kind, review_status) VALUES ('mock','e','k',$1)`, rs)
 	}
-	var orphan, owned uuid.UUID = uuid.New(), uuid.New()
+	orphan, owned := uuid.New(), uuid.New()
 	mustExec(t, pool, `INSERT INTO provider_assignments (id, provider, edge_key, broker_created, state) VALUES ($1,'mock','o','t','PRESENT_VERIFIED'),($2,'mock','w','t','PRESENT_VERIFIED')`, orphan, owned)
 	mustExec(t, pool, `INSERT INTO provider_assignments (provider, edge_key, broker_created, state, removable) VALUES ('mock','gone','t','REMOVED_VERIFIED', false)`)
 	mustExec(t, pool, `INSERT INTO grant_assignment_refs (grant_id, assignment_id) VALUES ($1,$2)`, live, owned)
