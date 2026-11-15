@@ -3,8 +3,16 @@
 # description: Input validation and helpers shared by every LeaseGate entrypoint.
 package leasegate.lib
 
-# limits are schema-validated, reviewed data (policies/data/limits.json).
+# limits is reviewed, embedded data (policies/data/limits.json). It is NOT yet
+# schema-validated at load (ADR-0002), so safety caps are also hard-coded here and in Go.
 limits := data.data.limits
+
+# emergency_hard_cap_seconds is the spec 7.1 emergency ceiling; data can lower it, never raise it.
+emergency_hard_cap_seconds := 3600
+
+# edge_absent holds when the target edge does not exist yet; any write onto an
+# existing edge is a provider upsert (GH-011, EKS K6b).
+edge_absent if input.ownership.provider_edge == "ABSENT"
 
 input_keys := {
 	"schema_version", "action", "actor", "beneficiary", "resource", "entitlement",

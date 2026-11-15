@@ -6,11 +6,11 @@
 package policy
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -193,8 +193,8 @@ func Load(ctx context.Context, fsys fs.FS, timeout time.Duration) (*Engine, erro
 
 // Digest is the bundle sha256: for every regular file, sorted by path in byte
 // order, a line "<hex sha256(content)>  <path>\n" (sha256sum format); the
-// digest is "sha256:" + hex sha256 of those lines. Shell equivalent, run in the
-// bundle root:  find . -type f | sed 's|^\./||' | LC_ALL=C sort | xargs sha256sum | sha256sum
+// digest is "sha256:" + hex sha256 of those lines. scripts/policy-digest.sh is
+// the shell equivalent for policies.Bundle (TestDigestMatchesReleaseScript).
 func Digest(fsys fs.FS) (string, error) {
 	var paths []string
 	err := fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
@@ -292,9 +292,9 @@ func decodeDecision(v any) (rawDecision, error) {
 	if err != nil {
 		return raw, err
 	}
-	dec := json.NewDecoder(bytes.NewReader(b))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&raw); err != nil {
+	// json/v2 matches names case-sensitively and rejects duplicates; v1 would
+	// accept "Allow" for "allow" even with DisallowUnknownFields.
+	if err := jsonv2.Unmarshal(b, &raw, jsonv2.RejectUnknownMembers(true)); err != nil {
 		return raw, fmt.Errorf("decision does not match contract: %w", err)
 	}
 	if raw.Allow == nil || raw.RequiresApproval == nil || raw.RequiredApprovers == nil ||

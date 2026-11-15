@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path"
 	"strings"
 	"sync"
@@ -41,7 +42,8 @@ func bundle(decision string) fstest.MapFS {
 const allowAll = `decision := {"allow": true, "requires_approval": false, "required_approvers": [], "max_duration_seconds": 86400, "constraints": {}, "reasons": ["allow-all"]}`
 
 func TestDigestMatchesShellAlgorithm(t *testing.T) {
-	// Expected value from: find . -type f | sed 's|^\./||' | LC_ALL=C sort | xargs sha256sum | sha256sum
+	// Expected value from scripts/policy-digest.sh's pipeline run in the FS root:
+	//   find a a.json b -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum
 	fsys := fstest.MapFS{
 		"b/x.rego": {Data: []byte("package b\n")},
 		"a.json":   {Data: []byte("{}\n")},
@@ -64,6 +66,29 @@ func TestDigestMatchesShellAlgorithm(t *testing.T) {
 func TestDigestRejectsNewlineInPath(t *testing.T) {
 	if _, err := policy.Digest(fstest.MapFS{"a\nb.rego": {Data: []byte("x")}}); err == nil {
 		t.Fatal("newline path accepted")
+	}
+}
+
+// The release script and the binary must agree byte for byte on the real bundle,
+// including files embed would skip without all: (names starting with . or _).
+func TestDigestMatchesReleaseScript(t *testing.T) {
+	out, err := exec.Command("../../scripts/policy-digest.sh").Output()
+	if err != nil {
+		t.Fatalf("policy-digest.sh: %v", err)
+	}
+	want, err := policy.Digest(policies.Bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(string(out)); got != want {
+		t.Fatalf("script digest %s != embedded bundle digest %s", got, want)
+	}
+	disk, err := policy.Digest(os.DirFS("../../policies"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if disk == want {
+		t.Fatal("test setup: policies/ on disk should include tests and fixtures, so differ from the bundle")
 	}
 }
 
@@ -120,6 +145,8 @@ func TestEvaluatePolicyErrors(t *testing.T) {
 		"allow not bool":             `decision := {"allow": "true", "requires_approval": false, "required_approvers": [], "max_duration_seconds": 1, "constraints": {}, "reasons": []}`,
 		"set instead of object":      `decision contains "allow"`,
 		"unknown field":              `decision := {"allow": true, "requires_approval": false, "required_approvers": [], "max_duration_seconds": 1, "constraints": {}, "reasons": [], "admin_override": true}`,
+		"miscased key":               `decision := {"Allow": true, "requires_approval": false, "required_approvers": [], "max_duration_seconds": 1, "constraints": {}, "reasons": []}`,
+		"miscased constraint key":    `decision := {"allow": true, "requires_approval": false, "required_approvers": [], "max_duration_seconds": 1, "constraints": {"Allowed_GitHub_Permissions": ["admin"]}, "reasons": []}`,
 		"unknown constraint":         `decision := {"allow": true, "requires_approval": false, "required_approvers": [], "max_duration_seconds": 1, "constraints": {"bypass_tf": true}, "reasons": []}`,
 		"missing reasons":            `decision := {"allow": true, "requires_approval": false, "required_approvers": [], "max_duration_seconds": 1, "constraints": {}}`,
 		"null approvers":             `decision := {"allow": true, "requires_approval": false, "required_approvers": null, "max_duration_seconds": 1, "constraints": {}, "reasons": []}`,
@@ -151,6 +178,10 @@ slow if {
 			}
 			if len(d.Reasons) == 0 || d.ID == "" || d.PolicyRevision != e.Digest() {
 				t.Fatalf("policy error not recorded: %+v", d)
+			}
+			// Without rego.StrictBuiltinErrors this would surface as "undefined decision".
+			if name == "builtin error" && !strings.Contains(d.Reasons[0], "eval_builtin_error") {
+				t.Fatalf("builtin error not surfaced: %q", d.Reasons[0])
 			}
 			t.Log(d.Reasons[0])
 		})

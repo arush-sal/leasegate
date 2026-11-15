@@ -7,5 +7,5 @@ import "embed"
 
 // Bundle holds leasegate/**/*.rego and data/*.json.
 //
-//go:embed leasegate data
+//go:embed all:leasegate all:data
 var Bundle embed.FS

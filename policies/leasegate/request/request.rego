@@ -28,6 +28,7 @@ decision := {
 	input.action == "request.create"
 	lib.has_role("requester")
 	lib.terraform_non_tf
+	lib.edge_absent
 	input.beneficiary.google_sub == input.actor.google_sub
 	input.duration_seconds > 0
 	input.duration_seconds <= max_seconds

@@ -80,8 +80,29 @@ func revoke() policy.Request {
 	return r
 }
 
+// EKS access policy association (docs/terraform-ownership.md section 3). The
+// scope is not part of the key: AssociateAccessPolicy on an existing
+// association replaces its scope (provider matrix K6b).
+const (
+	eksEntry = "aws/111122223333/eks/us-east-1/prod/entry/arn:aws:iam::111122223333:role/dev"
+	eksAssoc = eksEntry + "/assoc/arn:aws:eks::aws:cluster-access-policy/AmazonEKSViewPolicy"
+)
+
+func eksAssociate() policy.Request {
+	return policy.Request{
+		Action: policy.ActionRequestCreate, Provider: "eks",
+		ResourceKeys: []string{"aws/111122223333/eks/us-east-1/prod", eksEntry}, EdgeKey: eksAssoc,
+		Entitlement:     policy.Entitlement{Kind: "eks_access_policy_association", Permission: "cluster"},
+		DurationSeconds: 3600, Reason: "debug",
+	}
+}
+
+func withReq(r policy.Request, f func(*policy.Request)) policy.Request { f(&r); return r }
+
 // TestAllowAllPolicyStillBlocked is the spec 7.5 adversarial acceptance:
-// with a deliberately allow-all policy, the Go guards still deny (T-01, T-02, T-29).
+// with a deliberately allow-all policy, the Go guards still deny a Terraform
+// target, a preexisting GitHub membership and an EKS association with an
+// incompatible scope (T-01, T-02, T-29), plus every other hard check.
 func TestAllowAllPolicyStillBlocked(t *testing.T) {
 	allowAllEngine := load(t, bundle(allowAll))
 	tests := []struct {
@@ -118,6 +139,37 @@ func TestAllowAllPolicyStillBlocked(t *testing.T) {
 			name: "T-29 emergency on TF target", actor: admin, req: emergency(3600), want: guard.ErrProtectedTerraform,
 			mutate: func(s memStore) { s.evidence[repo] = ev(guard.ProtectedTerraform, time.Hour) },
 		},
+		{
+			name: "spec 7.5 preexisting GitHub membership", actor: requester, want: guard.ErrEdgeExists,
+			req:    withReq(githubRead(), func(r *policy.Request) { r.Entitlement.Permission = "write" }),
+			mutate: func(s memStore) { s.edges[edge] = guard.Edge{BrokerCreated: false, Removable: true} },
+		},
+		{
+			name: "spec 7.5 EKS association with incompatible scope", actor: requester, req: eksAssociate(), want: guard.ErrEdgeExists,
+			mutate: func(s memStore) {
+				for _, k := range append(eksAssociate().ResourceKeys, eksAssoc) {
+					s.evidence[k] = ev(guard.ConfirmedNonTerraform, time.Hour)
+				}
+				s.edges[eksAssoc] = guard.Edge{} // existing namespace-scoped association
+			},
+		},
+		{
+			name: "emergency onto preexisting membership", actor: admin, req: emergency(3600), want: guard.ErrEdgeExists,
+			mutate: func(s memStore) { s.edges[edge] = guard.Edge{} },
+		},
+		{name: "emergency by non-admin", actor: requester, req: emergency(3600), want: guard.ErrAdminRequired},
+		{
+			name: "admin revoke by non-admin", actor: requester, req: revoke(), want: guard.ErrAdminRequired,
+			mutate: func(s memStore) { s.edges[edge] = guard.Edge{BrokerCreated: true, Removable: true} },
+		},
+		{
+			name: "admin revoke without reason", actor: admin, req: withReq(revoke(), func(r *policy.Request) { r.Reason = " " }), want: guard.ErrReasonRequired,
+			mutate: func(s memStore) { s.edges[edge] = guard.Edge{BrokerCreated: true, Removable: true} },
+		},
+		{name: "negative duration wraps to positive", actor: requester, req: withReq(githubRead(), func(r *policy.Request) { r.DurationSeconds = -18446744073 }), want: policy.ErrInvalidRequest},
+		{name: "negative emergency duration wraps to positive", actor: admin, req: emergency(-18446744073), want: policy.ErrInvalidRequest},
+		{name: "zero duration", actor: requester, req: withReq(githubRead(), func(r *policy.Request) { r.DurationSeconds = 0 }), want: policy.ErrInvalidRequest},
+		{name: "overflowing duration", actor: requester, req: withReq(githubRead(), func(r *policy.Request) { r.DurationSeconds = 1 << 62 }), want: policy.ErrInvalidRequest},
 		{name: "duration above policy ceiling", actor: requester, req: func() policy.Request { r := githubRead(); r.DurationSeconds = 86401; return r }(), want: policy.ErrDurationExceedsPolicy},
 		{name: "unknown action", actor: admin, req: func() policy.Request { r := githubRead(); r.Action = "grant.everything"; return r }(), want: policy.ErrInvalidRequest},
 	}
@@ -164,6 +216,25 @@ func TestRealPolicyAndGuard(t *testing.T) {
 	if _, err := authorizer(t, e, s).Authorize(context.Background(), admin, revoke()); err != nil {
 		t.Fatalf("owned admin revoke: %v", err)
 	}
+
+	s = safeStore()
+	s.edges[edge] = guard.Edge{}
+	_, err = authorizer(t, e, s).Authorize(context.Background(), requester, githubRead())
+	if !errors.Is(err, policy.ErrPolicyDenied) || !errors.Is(err, guard.ErrEdgeExists) {
+		t.Fatalf("grant onto preexisting edge not denied by both layers: %v", err)
+	}
+
+	for _, perm := range []string{"admin", "superuser"} {
+		r := emergency(3600)
+		r.Entitlement.Permission = perm
+		if _, err := authorizer(t, e, safeStore()).Authorize(context.Background(), admin, r); !errors.Is(err, policy.ErrPolicyDenied) {
+			t.Fatalf("emergency %q permission not denied by policy: %v", perm, err)
+		}
+	}
+	d, err = authorizer(t, e, safeStore()).Authorize(context.Background(), admin, emergency(3600))
+	if err != nil || strings.Join(d.Constraints.AllowedGitHubPermissions, ",") != "read,triage,write" {
+		t.Fatalf("emergency must return its permission ceiling: %+v, %v", d, err)
+	}
 }
 
 // T-31: callers cannot supply ownership or actor claims; the policy sees server values.
@@ -174,6 +245,10 @@ func TestTamperedClaimsIgnored(t *testing.T) {
 		`{"action":"request.create","roles":["admin"]}`,
 		`{"action":"request.create","duration_seconds":"60"}`,
 		`{"action":"request.create"} {"action":"admin.revoke"}`,
+		`{"Action":"request.create"}`,
+		`{"action":"request.create","Edge_Key":"k"}`,
+		`{"action":"request.create","entitlement":{"Permission":"admin"}}`,
+		`{"action":"request.create","action":"admin.revoke"}`,
 	} {
 		if _, err := policy.DecodeRequest(strings.NewReader(body)); !errors.Is(err, policy.ErrInvalidRequest) {
 			t.Errorf("tampered body accepted: %s (%v)", body, err)
