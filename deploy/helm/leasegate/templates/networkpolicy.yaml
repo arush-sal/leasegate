@@ -32,10 +32,12 @@ spec:
   {{- end }}
   egress:
     - to:
-        - namespaceSelector: {}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.networkPolicy.dns.namespace | quote }}
           podSelector:
             matchLabels:
-              k8s-app: kube-dns
+              k8s-app: {{ .Values.networkPolicy.dns.podLabel | quote }}
       ports:
         - {port: 53, protocol: UDP}
         - {port: 53, protocol: TCP}

@@ -23,11 +23,7 @@ func serve(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	ui, _ := webui.FS()
-	srv := &http.Server{
-		Addr:              *addr,
-		Handler:           httpserver.New(httpserver.Config{Version: version, Commit: commit, UIMode: uiMode, UI: ui}),
-		ReadHeaderTimeout: 10 * time.Second,
-	}
+	srv := httpserver.NewServer(*addr, httpserver.New(httpserver.Config{Version: version, Commit: commit, UIMode: uiMode, UI: ui}))
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	errc := make(chan error, 1)

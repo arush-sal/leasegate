@@ -5,11 +5,13 @@ frontend:
   mode: embedded
 
 # Backend image (api, worker, migrate). Tag defaults to appVersion plus "-embedded" / "-headless".
-# Prefer digest in production (GitOps pins sha256); when set it wins over tag.
+# Prefer digests in production (GitOps pins sha256); the per-mode digest, when set, wins over tag.
 image:
   repository: ghcr.io/arush-sal/leasegate
   tag: ""
-  digest: ""
+  # Pin per variant: the digest used is the one for frontend.mode (the two images are different builds).
+  embedded: {digest: ""}
+  headless: {digest: ""}
   pullPolicy: IfNotPresent
 
 web:
@@ -70,6 +72,7 @@ networkPolicy:
   enabled: true
   ingressFrom: []   # raw "from" entries allowed to reach api/web port, e.g. the ingress controller namespace
   egress: []
+  dns: {namespace: kube-system, podLabel: kube-dns}   # DNS egress is limited to this namespace and k8s-app label
 
 podAnnotations: {}
 nodeSelector: {}

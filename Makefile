@@ -12,6 +12,13 @@ OSV         := go tool -modfile=tools/osv-scanner/go.mod osv-scanner
 
 COMMIT        := $(shell git rev-parse HEAD)
 POLICY_DIGEST := $(shell scripts/policy-digest.sh)
+# $(shell) swallows exit status: fail hard instead of building with an empty identity.
+ifeq ($(filter sha256:%,$(POLICY_DIGEST)),)
+$(error scripts/policy-digest.sh failed or printed no sha256 digest: '$(POLICY_DIGEST)')
+endif
+ifneq ($(words $(COMMIT)):$(shell printf '%s' '$(COMMIT)' | wc -c),1:40)
+$(error git rev-parse HEAD failed or is not a 40-char SHA: '$(COMMIT)')
+endif
 VERSION       ?= 0.0.0-dev
 LDFLAGS       := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.policyDigest=$(POLICY_DIGEST)
 export POLICY_DIGEST
@@ -27,8 +34,12 @@ NVM := source $${NVM_DIR:-$$HOME/.nvm}/nvm.sh >/dev/null 2>&1 && nvm use >/dev/n
 define not-implemented
 	@echo "make $@: not implemented in Phase 0" >&2; exit 1
 endef
-dev test-integration test-e2e verify-release sandbox-check:
+dev docker-local test-e2e verify-release sandbox-check:
 	$(not-implemented)
+
+# River OSS integration suite (CORE-006/OPS-001) against a throwaway PostgreSQL container.
+test-integration:
+	scripts/test-integration.sh
 
 setup:
 	$(NVM) cd apps/web && npm ci
@@ -71,11 +82,13 @@ build-standalone: build-web
 
 build: build-embedded build-standalone
 
+# Run after `make snapshot`: appVersion is stamped from dist/metadata.json so chart image tags match the built images.
 build-chart:
 	mkdir -p dist/chart
 	helm lint deploy/helm/leasegate -f deploy/helm/leasegate/ci/demo-values.yaml --set frontend.mode=embedded
 	helm lint deploy/helm/leasegate -f deploy/helm/leasegate/ci/demo-values.yaml --set frontend.mode=standalone
-	helm package deploy/helm/leasegate --destination dist/chart
+	scripts/chart-test.sh
+	helm package deploy/helm/leasegate --destination dist/chart --app-version "$$(jq -er .version dist/metadata.json)"
 	@echo "NOT pushed. Intended: helm push dist/chart/leasegate-0.1.0.tgz oci://ghcr.io/arush-sal/charts"
 
 # No publish, no signing. Builds archives, checksums, SBOMs and (host-loadable) images.
