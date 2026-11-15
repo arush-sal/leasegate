@@ -97,9 +97,10 @@ WHERE o.edge_key = @edge_key AND o.kind = 'APPLY' AND o.state IN ('INTENT', 'SEN
 -- name: RequestAdminAuthorized :one
 -- Whether the request's recorded server decision allowed an actor holding the
 -- admin role (for an emergency request: the emergency.create decision). The
--- worker guard's Admin comes only from this, never from a grant flag.
-SELECT (pd.allow AND pd.input_evidence->'actor'->'roles' @> '["admin"]'::jsonb
-        AND (NOT r.emergency OR pd.action = 'emergency.create'))::boolean AS admin
+-- worker guard's Admin comes only from this, never from a grant flag. No
+-- recorded roles is not admin (false, never NULL).
+SELECT coalesce(pd.allow AND pd.input_evidence->'actor'->'roles' @> '["admin"]'::jsonb
+        AND (NOT r.emergency OR pd.action = 'emergency.create'), false)::boolean AS admin
 FROM requests r JOIN policy_decisions pd ON pd.id = r.decision_id
 WHERE r.id = $1;
 

@@ -104,7 +104,7 @@ func (w *Worker) MarkOverdue(ctx context.Context) ([]uuid.UUID, error) {
 	return ids, nil
 }
 
-// AlertAtRisk emits a revoke.overdue alert, once per hold, for every grant
+// AlertAtRisk emits a grant.at_risk alert, once per hold, for every grant
 // held before ACTIVE with an at-risk reason (VERIFY_TIMEOUT,
 // AMBIGUOUS_OWNERSHIP): access may exist that no expiry will revoke. Pure SQL
 // plus outbox, like MarkOverdue.
@@ -112,12 +112,12 @@ func (w *Worker) AlertAtRisk(ctx context.Context) ([]uuid.UUID, error) {
 	var ids []uuid.UUID
 	err := w.Store.InTx(ctx, func(ctx context.Context, _ pgx.Tx, q *db.Queries) error {
 		ids = nil
-		rows, err := q.AtRiskGrants(ctx, db.AtRiskGrantsParams{Reasons: atRiskReasons, Topic: audit.TopicRevokeOverdue})
+		rows, err := q.AtRiskGrants(ctx, db.AtRiskGrantsParams{Reasons: atRiskReasons, Topic: audit.TopicGrantAtRisk})
 		if err != nil {
 			return err
 		}
 		for _, row := range rows {
-			if _, err := audit.Emit(ctx, q, audit.Message{Topic: audit.TopicRevokeOverdue, Key: row.ID.String(),
+			if _, err := audit.Emit(ctx, q, audit.Message{Topic: audit.TopicGrantAtRisk, Key: row.ID.String(),
 				Payload: map[string]any{"grant_id": row.ID, "state": row.State, "reason": row.ReasonCode}}); err != nil {
 				return err
 			}
@@ -258,4 +258,10 @@ func (w *Worker) expireInvites(ctx context.Context, c *river.Client[pgx.Tx]) (in
 func (w *Worker) ArchiveDiscarded(ctx context.Context) (int64, error) {
 	tag, err := w.Store.Pool.Exec(ctx, archiveDiscardedSQL)
 	return tag.RowsAffected(), err
+}
+
+// SweepIdempotencyKeys is the janitor tick: expired idempotency keys never
+// replay (the API filters them), this deletes them.
+func (w *Worker) SweepIdempotencyKeys(ctx context.Context) (int64, error) {
+	return w.q().SweepExpiredIdempotencyKeys(ctx, w.now())
 }

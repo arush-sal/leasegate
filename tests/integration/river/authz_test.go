@@ -22,7 +22,7 @@ import (
 )
 
 // snapshotGrant writes an APPROVED request whose server decision recorded the
-// requester actor with roles, plus its PLANNED grant.
+// requester actor with roles (nil: no actor recorded), plus its PLANNED grant.
 func snapshotGrant(t *testing.T, e *jobstest.Env, edge string, roles []string, emergency bool) db.Grant {
 	t.Helper()
 	ent, _ := json.Marshal(jobstest.Entitlement)
@@ -34,8 +34,12 @@ func snapshotGrant(t *testing.T, e *jobstest.Env, edge string, roles []string, e
 	in := policy.Input{SchemaVersion: policy.SchemaVersion, Action: action,
 		Actor:       policy.Actor{GoogleSub: "alice", Roles: roles, Groups: []string{}, GroupsVerifiedAt: time.Now()},
 		Beneficiary: policy.Principal{GoogleSub: "alice"}, DurationSeconds: secs}
+	var evidence any = in
+	if roles == nil { // a decision that recorded no actor at all
+		evidence = map[string]any{"action": string(action)}
+	}
 	rec := audit.DecisionRecord{ID: uuid.New(), Entrypoint: string(entrypoint), Action: string(action),
-		Code: "ALLOW", Allow: true, BundleSHA256: "sha256:test", InputDigest: "sha256:test", InputEvidence: in, GuardResult: "PASS", ActorID: &e.User}
+		Code: "ALLOW", Allow: true, BundleSHA256: "sha256:test", InputDigest: "sha256:test", InputEvidence: evidence, GuardResult: "PASS", ActorID: &e.User}
 	var g db.Grant
 	if err := e.Store.InTx(ctx, func(ctx context.Context, _ pgx.Tx, q *db.Queries) error {
 		if err := audit.RecordDecision(ctx, q, rec); err != nil {
@@ -168,6 +172,8 @@ func TestWorkerGuardAdminFromRecordedDecision(t *testing.T) {
 	}{
 		"emergency no admin": {[]string{"requester"}, domain.GrantBlocked, domain.ReasonPolicyDenied},
 		"emergency admin":    {[]string{"requester", "admin"}, domain.GrantActive, ""},
+		// No roles in the recorded evidence is not admin: deny, never a scan error.
+		"emergency no actor recorded": {nil, domain.GrantBlocked, domain.ReasonPolicyDenied},
 	} {
 		t.Run(name, func(t *testing.T) {
 			before := e.Mock.Calls("Apply")

@@ -637,15 +637,16 @@ func (q *Queries) ReleaseOperation(ctx context.Context, arg ReleaseOperationPara
 }
 
 const requestAdminAuthorized = `-- name: RequestAdminAuthorized :one
-SELECT (pd.allow AND pd.input_evidence->'actor'->'roles' @> '["admin"]'::jsonb
-        AND (NOT r.emergency OR pd.action = 'emergency.create'))::boolean AS admin
+SELECT coalesce(pd.allow AND pd.input_evidence->'actor'->'roles' @> '["admin"]'::jsonb
+        AND (NOT r.emergency OR pd.action = 'emergency.create'), false)::boolean AS admin
 FROM requests r JOIN policy_decisions pd ON pd.id = r.decision_id
 WHERE r.id = $1
 `
 
 // Whether the request's recorded server decision allowed an actor holding the
 // admin role (for an emergency request: the emergency.create decision). The
-// worker guard's Admin comes only from this, never from a grant flag.
+// worker guard's Admin comes only from this, never from a grant flag. No
+// recorded roles is not admin (false, never NULL).
 func (q *Queries) RequestAdminAuthorized(ctx context.Context, id uuid.UUID) (bool, error) {
 	row := q.db.QueryRow(ctx, requestAdminAuthorized, id)
 	var admin bool

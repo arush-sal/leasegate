@@ -134,7 +134,7 @@ func (w *Worker) revokeStep(ctx context.Context, g db.Grant) error {
 	if err != nil || shared {
 		return err
 	}
-	revOp, release, err := w.claim(ctx, revOp)
+	revOp, release, err := w.claim(ctx, g, revOp)
 	defer release()
 	if err != nil {
 		return err
@@ -241,8 +241,9 @@ func (w *Worker) revokeUnowned(ctx context.Context, g db.Grant, p providers.Prov
 }
 
 // ambiguous holds the grant REVOKE_OVERDUE with AMBIGUOUS_OWNERSHIP, marks the
-// assignment AMBIGUOUS (never removable) and opens a drift event for manual
-// review (Round 38 PROPOSED default).
+// assignment AMBIGUOUS (never removable) or, with none recorded, records the
+// present edge OBSERVED (never owned, never removable), and opens a drift
+// event for manual review (Round 38 PROPOSED default).
 func (w *Worker) ambiguous(ctx context.Context, g db.Grant, a *db.ProviderAssignment, obs providers.ObservedState) error {
 	cause := fmt.Errorf("jobs: edge %s readback %s differs from recorded post-state", g.EdgeKey, obs.Hash)
 	err := w.Store.InTx(ctx, func(ctx context.Context, _ pgx.Tx, q *db.Queries) error {
@@ -254,6 +255,10 @@ func (w *Worker) ambiguous(ctx context.Context, g db.Grant, a *db.ProviderAssign
 		if a != nil {
 			aid, expected = &a.ID, a.PostState
 			if err := q.SetAssignmentState(ctx, db.SetAssignmentStateParams{State: "AMBIGUOUS", ID: a.ID}); err != nil {
+				return err
+			}
+		} else if obs.Present {
+			if err := recordObserved(ctx, q, g, obs); err != nil {
 				return err
 			}
 		}
