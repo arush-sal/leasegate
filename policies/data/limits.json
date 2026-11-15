@@ -8,6 +8,7 @@
       "eks": 43200
     },
     "emergency_max_seconds": 3600,
+    "emergency_max_per_day": 3,
     "allowed_github_permissions": [
       "read",
       "triage",

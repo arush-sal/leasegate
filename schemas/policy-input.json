@@ -277,6 +277,20 @@
         }
       }
     },
+    "emergency": {
+      "description": "emergency.create only (Phase 5, FLOW-004): emergency requests for the beneficiary in the last 24 h, counted by the server under the beneficiary lock.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "recent_count"
+      ],
+      "properties": {
+        "recent_count": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
     "iam": {
       "description": "Provider aws only (null otherwise): the server-built IAM review (awsiam.BuildReview) and whether the approver acknowledged exactly its digest.",
       "oneOf": [

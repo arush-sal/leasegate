@@ -82,6 +82,13 @@ type Input struct {
 	Ownership       Ownership   `json:"ownership"`
 	Context         EvalContext `json:"context"`
 	IAM             *IAMContext `json:"iam"` // provider aws only; null otherwise (schema 3+)
+	// Emergency is emergency.create only (absent otherwise): FLOW-004 daily cap.
+	Emergency *EmergencyContext `json:"emergency,omitempty"`
+}
+
+// EmergencyContext is the server-counted emergency history of the beneficiary.
+type EmergencyContext struct {
+	RecentCount int `json:"recent_count"` // emergency requests in the last 24 h
 }
 
 // Actor is the authenticated session principal.

@@ -15,6 +15,7 @@ import (
 	"github.com/arush-sal/leasegate/internal/audit"
 	"github.com/arush-sal/leasegate/internal/auth/session"
 	"github.com/arush-sal/leasegate/internal/domain"
+	"github.com/arush-sal/leasegate/internal/guard"
 	"github.com/arush-sal/leasegate/internal/iampolicy"
 	"github.com/arush-sal/leasegate/internal/jobs"
 	"github.com/arush-sal/leasegate/internal/policy"
@@ -191,8 +192,21 @@ func (s *server) submit(ctx context.Context, p session.Principal, o op, b create
 			return accepted{}, err
 		}
 	}
+	recent := 0
+	if emergency {
+		if err := s.checkTemplate(ctx, b, benID); err != nil {
+			return accepted{}, err
+		}
+		if recent, err = s.recentEmergencies(ctx, db.New(s.d.Store.Pool), benID); err != nil {
+			return accepted{}, err
+		}
+	}
 	d, err := s.d.Authz.Authorize(ctx, p.Actor(), policy.Request{Action: action, Provider: b.Provider, ResourceKeys: keys,
-		EdgeKey: b.EdgeKey, Entitlement: b.Entitlement, DurationSeconds: duration, Reason: b.Reason, Beneficiary: ben, IAM: iam})
+		EdgeKey: b.EdgeKey, Entitlement: b.Entitlement, DurationSeconds: duration, Reason: b.Reason, Beneficiary: ben, IAM: iam,
+		EmergencyRecent: recent})
+	if emergency { // FLOW-004 Go cap, independent of OPA
+		err = errors.Join(err, guard.CheckEmergency(time.Duration(duration)*time.Second, recent, s.d.EmergencyMaxPerDay))
+	}
 	if err != nil {
 		return accepted{}, s.denied(ctx, o, p, kind, d, err, "identity", p.IdentityID, typ)
 	}
@@ -203,6 +217,18 @@ func (s *server) submit(ctx context.Context, p session.Principal, o op, b create
 	}
 	ent := domain.Entitlement(b.Entitlement)
 	return s.commitAcc(ctx, o, func(ctx context.Context, tx pgx.Tx, q *db.Queries) (accepted, error) {
+		if emergency { // recount under the beneficiary lock: concurrent emergencies cannot both pass the cap
+			if _, err := q.LockIdentity(ctx, benID); err != nil {
+				return accepted{}, err
+			}
+			n, err := s.recentEmergencies(ctx, q, benID)
+			if err != nil {
+				return accepted{}, err
+			}
+			if err := guard.CheckEmergency(time.Duration(duration)*time.Second, n, s.d.EmergencyMaxPerDay); err != nil {
+				return accepted{}, err
+			}
+		}
 		rec := d.Record(&p.IdentityID, nil)
 		if err := audit.RecordDecision(ctx, q, rec); err != nil {
 			return accepted{}, err
@@ -257,6 +283,35 @@ func (s *server) submit(ctx context.Context, p session.Principal, o op, b create
 			Payload: map[string]any{"request_id": req.ID, "status": req.Status, "required_approvers": approvers, "emergency": emergency}})
 		return acc, err
 	})
+}
+
+func (s *server) recentEmergencies(ctx context.Context, q *db.Queries, beneficiary uuid.UUID) (int, error) {
+	n, err := q.CountRecentEmergency(ctx, db.CountRecentEmergencyParams{BeneficiaryID: beneficiary, Since: s.d.Now().Add(-24 * time.Hour)})
+	return int(n), err
+}
+
+// checkTemplate: a template_id must name an emergency catalog template
+// whose request edge for the beneficiary is exactly the requested one.
+// ponytail: template_id stays optional for edges outside the aws catalog (mock, github).
+func (s *server) checkTemplate(ctx context.Context, b createBody, beneficiary uuid.UUID) error {
+	if b.TemplateID == "" {
+		return nil
+	}
+	bad := errf(http.StatusBadRequest, domain.ErrCodeInvalidRequest, "template_id must name an emergency template for this edge")
+	i := slices.IndexFunc(s.d.Catalog, func(it CatalogItem) bool { return it.ID == b.TemplateID && it.Emergency })
+	if i < 0 {
+		return bad
+	}
+	it := s.d.Catalog[i]
+	user, err := awsPrincipal(ctx, db.New(s.d.Store.Pool), beneficiary)
+	if err != nil {
+		return err
+	}
+	edge, ent, ok := iamRequestEdge(it.TargetKey, user)
+	if !ok || it.Provider != b.Provider || edge != b.EdgeKey || ent.Kind != b.Entitlement.Kind || ent.Permission != b.Entitlement.Permission {
+		return bad
+	}
+	return nil
 }
 
 // startGrant inserts the PLANNED grant for an approved request with its

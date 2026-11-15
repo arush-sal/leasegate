@@ -12,6 +12,23 @@ import (
 	"github.com/google/uuid"
 )
 
+const countRecentEmergency = `-- name: CountRecentEmergency :one
+SELECT count(*)::int FROM requests WHERE beneficiary_id = $1 AND emergency AND created_at > $2::timestamptz
+`
+
+type CountRecentEmergencyParams struct {
+	BeneficiaryID uuid.UUID
+	Since         time.Time
+}
+
+// FLOW-004: emergency requests for a beneficiary since @since (daily cap).
+func (q *Queries) CountRecentEmergency(ctx context.Context, arg CountRecentEmergencyParams) (int32, error) {
+	row := q.db.QueryRow(ctx, countRecentEmergency, arg.BeneficiaryID, arg.Since)
+	var column_1 int32
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const getRequest = `-- name: GetRequest :one
 SELECT id, version, requester_id, beneficiary_id, source_channel, external_event_id, provider, edge_key, entitlement, scope_hash, duration_seconds, reason, emergency, status, status_reason, required_approvers, decision_id, created_at, updated_at, approval_expires_at, reminded_at, extends_grant_id, template_id FROM requests WHERE id = $1
 `

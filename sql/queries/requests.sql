@@ -36,3 +36,7 @@ ORDER BY created_at LIMIT @lim;
 UPDATE requests SET reminded_at = @now::timestamptz
 WHERE id = @id AND status = 'PENDING_APPROVAL' AND version = @version
   AND coalesce(reminded_at, created_at) + make_interval(secs => @every_seconds::float8) <= @now::timestamptz;
+
+-- name: CountRecentEmergency :one
+-- FLOW-004: emergency requests for a beneficiary since @since (daily cap).
+SELECT count(*)::int FROM requests WHERE beneficiary_id = @beneficiary_id AND emergency AND created_at > @since::timestamptz;
