@@ -6,3 +6,4 @@
 /deploy/                @arush-sal
 /.github/workflows/     @arush-sal
 /.goreleaser.yaml       @arush-sal
+/.github/release-signing-keys.asc @arush-sal

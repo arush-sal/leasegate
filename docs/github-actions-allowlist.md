@@ -40,6 +40,11 @@ Adding a third-party action means adding its pattern here (and any nested third-
 release signers) exists and `git verify-tag` passes against a keyring containing only those keys. The tag must also be
 annotated and its commit an ancestor of `origin/master`. The owner must commit the key file before the first release;
 it is intentionally absent until then, so the workflow refuses to publish.
+The key file is the release trust root, so `.github/CODEOWNERS` requires owner review for it. The workflow also rejects a
+signed tag object replayed under another name (embedded tag name must equal the ref) or one not peeling to the pushed SHA.
+
+Before the first release, confirm every pinned SHA belongs to its stated tag (notably `actions/download-artifact` v8.0.2,
+copied from another local repo) by running `zizmor` online (impostor-commit and ref-confusion audits) and record the result here.
 
 The `build` job (read-only, runs `npm ci`) uploads the web bundles; `publish` (the only job with write tokens) downloads
 them and never runs npm. `actions/download-artifact` is GitHub-owned, so it needs no allow-list entry.

@@ -34,6 +34,30 @@ assert_workflows() {
   return $fail
 }
 
+# Structural assertions for the Phase 1 CI hardening (each has a mutation case in self_test).
+jobblock() { awk -v j="$2:" '/^  [A-Za-z0-9_-]+:/{p=($1==j)} /^[^ #]/{p=0} p' "$1"; }
+assert_structure() {
+  local dir="${WF_DIR:-.github/workflows}" fail=0 j b rel tst sec
+  rel="$dir/release.yml"; tst="$dir/test.yml"; sec="$dir/security.yml"
+  need() { grep -qE -- "$2" "$1" || { echo "$1: missing $3" >&2; fail=1; }; }
+  b="$(jobblock "$rel" publish)"
+  if grep -qE 'setup-node|npm |build-web' <<<"$b"; then echo "$rel: publish job must not run node/npm/build-web" >&2; fail=1; fi
+  for j in $(grep -E '^  [A-Za-z0-9_-]+:' "$rel" | tr -d ' :'); do
+    [ "$j" = publish ] && continue
+    if jobblock "$rel" "$j" | grep -qE '(contents|id-token|attestations|packages):[[:space:]]*write'; then
+      echo "$rel: job $j has write/id-token permissions (only publish may)" >&2; fail=1; fi
+  done
+  b="$(jobblock "$rel" verify-tag)"
+  for j in 'git verify-tag' '-s "\$keys"' 'tag object name mismatch' '\^\{commit\}'; do
+    grep -qE -- "$j" <<<"$b" || { echo "$rel: verify-tag missing /$j/" >&2; fail=1; }
+  done
+  need "$tst" 'make test-dex' 'a job running make test-dex'
+  need "$tst" 'make build-chart' 'a job running make build-chart'
+  need "$sec" 'scanners:.*misconfig' 'trivy misconfig scanner on the application target'
+  need "$sec" 'make license-inventory' 'make license-inventory'
+  return $fail
+}
+
 self_test() {
   local t ok=0
   t="$(mktemp -d)"; trap 'rm -rf "$t"' RETURN
@@ -58,6 +82,51 @@ self_test() {
   expect fail no-comment "      - uses: actions/checkout@$sha"
   expect fail not-allowed "      - uses: other/thing@$sha # v1.0.0"
   expect fail missing-target "      - run: make nope"
+
+  # Structural fixtures: a good trio, then one mutation per hardening item.
+  local s="$t/st"; mkdir "$s"
+  mk_st() { rm -rf "$s"/*; cat >"$s/release.yml" <<'Y'
+jobs:
+  verify-tag:
+    permissions:
+      contents: read
+    steps:
+      - run: |
+          [ -s "$keys" ] || exit 1
+          git verify-tag "$TAG"
+          [ "$x" = "$TAG" ] || { echo 'tag object name mismatch' >&2; exit 1; }
+          [ "$(git rev-parse "refs/tags/$TAG^{commit}")" = "$GITHUB_SHA" ] || exit 1
+  build:
+    permissions:
+      contents: read
+    steps:
+      - run: make build-web
+  publish:
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - run: make release
+Y
+    printf 'jobs:\n  dex:\n    steps:\n      - run: make test-dex\n  helm:\n    steps:\n      - run: make build-chart\n' >"$s/test.yml"
+    printf '    scanners: vuln,secret,misconfig\n    - run: make license-inventory\n' >"$s/security.yml"; }
+  st_expect() { # st_expect <pass|fail> <name> [file sed-expr]
+    mk_st; [ -z "${3:-}" ] || sed -i -E "$4" "$s/$3"
+    if WF_DIR="$s" assert_structure >/dev/null 2>&1; then
+      [ "$1" = pass ] || { echo "self-test: $2 should fail" >&2; ok=1; }
+    else [ "$1" = fail ] || { echo "self-test: $2 should pass" >&2; ok=1; }; fi
+  }
+  st_expect pass st-good
+  st_expect fail st-publish-npm release.yml 's/make release/npm ci/'
+  st_expect fail st-build-write release.yml '0,/contents: read/s//contents: write/;/^  build:/,/^  publish:/s/contents: read/contents: write/'
+  st_expect fail st-no-verify-tag release.yml '/git verify-tag/d'
+  st_expect fail st-no-keys-guard release.yml '/-s "\$keys"/d'
+  st_expect fail st-no-name-check release.yml '/name mismatch/d'
+  st_expect fail st-no-peel-check release.yml '/\^\{commit\}/d'
+  st_expect fail st-no-dex test.yml '/test-dex/d'
+  st_expect fail st-no-chart test.yml '/build-chart/d'
+  st_expect fail st-no-misconfig security.yml 's/,misconfig//'
+  st_expect fail st-no-license security.yml '/license-inventory/d'
   [ $ok -eq 0 ] || return 1
   echo "lint-workflows: self-test ok"
 }
@@ -71,4 +140,5 @@ command -v zizmor >/dev/null || { echo "zizmor not installed (pip/cargo install 
 # --min-severity medium: exit non-zero for any finding >= medium. Offline: no audits that call GitHub.
 zizmor --offline --min-severity medium --no-progress .github/workflows
 assert_workflows
+assert_structure
 echo "lint-workflows: ok"

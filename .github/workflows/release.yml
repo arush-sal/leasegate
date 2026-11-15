@@ -38,6 +38,9 @@ jobs:
           GNUPGHOME="$(mktemp -d)"; export GNUPGHOME; chmod 700 "$GNUPGHOME"
           gpg --batch --import "$keys"
           git verify-tag "$TAG" || { echo "tag signature verification failed" >&2; exit 1; }
+          # verify-tag checks the signature only: reject a signed tag object replayed under another ref name or commit.
+          [ "$(git cat-file tag "refs/tags/$TAG" | sed -n 's/^tag //p')" = "$TAG" ] || { echo "tag object name mismatch" >&2; exit 1; }
+          [ "$(git rev-parse "refs/tags/$TAG^{commit}")" = "$GITHUB_SHA" ] || { echo "tag does not peel to the pushed commit" >&2; exit 1; }
 
   security:
     name: security
