@@ -23,9 +23,9 @@ func TestDevSeedClassification(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i := range 2 { // idempotent, and a re-run refreshes evidence that went stale
+	for i := range 2 { // idempotent; a re-run refreshes stale evidence and restores tag_protected (flipped to stale/wrong values first)
 		if i == 1 {
-			if _, err := pool.Exec(context.Background(), `UPDATE protected_resources SET observed_at = now() - interval '48 hours'`); err != nil {
+			if _, err := pool.Exec(context.Background(), `UPDATE protected_resources SET observed_at = now() - interval '48 hours', tag_protected = NOT tag_protected`); err != nil {
 				t.Fatal(err)
 			}
 		}

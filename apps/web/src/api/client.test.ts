@@ -29,6 +29,13 @@ it("logout POSTs /auth/logout with the CSRF token from /me", async () => {
   expect(init.headers["X-CSRF-Token"]).toBe("tok-1");
 });
 
+it("logout treats 401 as already signed out, other failures throw", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(json(401, {})));
+  await expect(logout("t")).resolves.toBeUndefined();
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(json(500, {})));
+  await expect(logout("t")).rejects.toThrow("HTTP 500");
+});
+
 it("getMe rejects a session response without a CSRF token", async () => {
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue(json(200, { email: "a@example.com", roles: [] })));
   await expect(getMe()).rejects.toThrow("csrf_token");
