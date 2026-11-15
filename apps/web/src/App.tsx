@@ -2,6 +2,12 @@ import { useCallback, useEffect, useState } from "react";
 import { getMe, listRequests, logout, type LeaseRequest, type Me } from "@/api/client";
 import { Button } from "@/components/ui/button";
 import { statusLabel } from "@/lib/status";
+import { IdentityMappings } from "@/components/admin/IdentityMappings";
+import { ResourceSelection } from "@/components/admin/ResourceSelection";
+import { Scopes } from "@/components/admin/Scopes";
+import { Grants } from "@/components/iam/Grants";
+import { IamRequestForm } from "@/components/iam/IamRequestForm";
+import { RequestDetail } from "@/components/iam/RequestDetail";
 
 type Session = { state: "loading" } | { state: "out" } | { state: "in"; me: Me } | { state: "error"; msg: string };
 
@@ -12,6 +18,7 @@ export default function App() {
   const [listError, setListError] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
   const [logoutError, setLogoutError] = useState(false);
+  const [view, setView] = useState<"list" | "new" | "admin" | { request: string }>("list");
 
   const load = useCallback(async (live: () => boolean) => {
     try {
@@ -89,6 +96,37 @@ export default function App() {
         </p>
       )}
       {session.state === "in" && (
+        <nav className="mt-4 flex gap-2" aria-label="Sections">
+          <Button variant="outline" onClick={() => setView("list")}>Requests</Button>
+          <Button variant="outline" onClick={() => setView("new")}>New AWS request</Button>
+          {session.me.roles.includes("admin") && <Button variant="outline" onClick={() => setView("admin")}>Admin</Button>}
+        </nav>
+      )}
+      {session.state === "in" && view === "new" && (
+        <IamRequestForm
+          me={session.me}
+          onDone={() => {
+            setView("list");
+            void load(() => true);
+          }}
+        />
+      )}
+      {session.state === "in" && view === "admin" && (
+        <div className="mt-4 space-y-6">
+          <Scopes csrf={session.me.csrf_token} />
+          <ResourceSelection csrf={session.me.csrf_token} />
+          <IdentityMappings csrf={session.me.csrf_token} />
+        </div>
+      )}
+      {session.state === "in" && typeof view === "object" && (
+        <RequestDetail
+          id={view.request}
+          csrf={session.me.csrf_token}
+          canApprove={session.me.roles.some((r) => r === "approver" || r === "self_approver")}
+          onBack={() => setView("list")}
+        />
+      )}
+      {session.state === "in" && view === "list" && (
         <section className="mt-6" aria-label="Requests">
           <h2 className="text-lg font-medium">Requests</h2>
           {listError ? (
@@ -106,12 +144,14 @@ export default function App() {
             <ul className="divide-y divide-neutral-200 rounded-lg border border-neutral-200">
               {requests.map((r) => (
                 <li key={r.id} className="flex justify-between p-3">
-                  <span className="font-mono text-sm">{r.id}</span>
+                  <button className="font-mono text-sm underline" onClick={() => setView({ request: r.id })}>{r.id}</button>
                   <span>{statusLabel(r.status)}</span>
                 </li>
               ))}
             </ul>
           )}
+          <h2 className="mt-6 text-lg font-medium">Grants</h2>
+          <Grants />
         </section>
       )}
     </main>
