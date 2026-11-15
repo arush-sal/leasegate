@@ -1,10 +1,12 @@
-# LeaseGate local command contract (spec 11.3). Phase 0 implements the targets that have something to run;
-# the rest fail loudly. Go commands are scoped because apps/web/node_modules contains Go files.
+# LeaseGate local command contract (spec 11.3). Targets whose script a later Phase 1 workstream owns fail loudly
+# until it merges. Go commands are scoped because apps/web/node_modules contains Go files.
 SHELL := bash
 .SHELLFLAGS := -eu -o pipefail -c
 
-GOPKGS      := ./cmd/... ./internal/... ./policies/...
-GODIRS      := cmd internal policies
+GOPKGS      := ./cmd/... ./internal/... ./policies/... ./migrations/...
+GODIRS      := cmd internal policies migrations tests
+# Generated sources checked by check-generated (sqlc; OpenAPI TS types once W6 adds gen:api).
+GENERATED   := internal/storage/postgres/db apps/web/src/api/generated
 GO_TOOL     := go tool -modfile=tools/go.mod
 GORELEASER  := go tool -modfile=tools/goreleaser/go.mod goreleaser
 GOLANGCI    := go tool -modfile=tools/golangci-lint/go.mod golangci-lint
@@ -31,18 +33,54 @@ NVM := { [ ! -s "$${NVM_DIR:-$$HOME/.nvm}/nvm.sh" ] || { . "$${NVM_DIR:-$$HOME/.
 	&& [ "$$(node --version)" = "v$$(tr -d '[:space:]' < .nvmrc)" ] \
 	|| { echo "node $$(node --version 2>&1) != v$$(tr -d '[:space:]' < .nvmrc) (.nvmrc); run nvm install/use" >&2; exit 1; };
 
-.PHONY: setup test test-embedded test-policy lint security build-web build-embedded build-standalone build \
-        build-chart snapshot docker-local sbom release-manifest release-proof dev test-integration test-e2e verify-release sandbox-check
+.PHONY: setup generate check-generated test test-embedded test-policy test-migrations test-integration test-dex test-e2e \
+        lint lint-openapi lint-workflows security build-web build-embedded build-standalone build build-chart snapshot \
+        docker-local sbom release-manifest release-proof dev docs verify-release sandbox-check
 
 define not-implemented
-	@echo "make $@: not implemented in Phase 0" >&2; exit 1
+	@echo "make $@: not implemented" >&2; exit 1
 endef
-dev docker-local test-e2e verify-release sandbox-check:
+docker-local test-e2e verify-release sandbox-check:
 	$(not-implemented)
 
-# River OSS integration suite (CORE-006/OPS-001) against a throwaway PostgreSQL container.
-test-integration:
+# Run a workstream-owned script; fail loudly until it is merged.
+define script
+	@[ -x $(1) ] || { echo "make $@: $(1) does not exist yet" >&2; exit 1; }
+	$(1)
+endef
+
+generate:
+	$(GO_TOOL) sqlc generate
+	$(NVM) npm --prefix apps/web run --if-present gen:api
+
+check-generated: generate
+	git diff --exit-code -- $(GENERATED)
+	@out="$$(git status --porcelain --untracked-files=all -- $(GENERATED))"; [ -z "$$out" ] || { echo "untracked generated files:"; echo "$$out"; exit 1; }
+
+# Goose up/down/up per step, CHECK parity and DB-enforced invariants on PostgreSQL 18.7.
+test-migrations:
+	scripts/test-integration.sh ./migrations/... ./internal/storage/...
+
+# Every integration-tagged package, once headless and once with the embedded UI.
+test-integration: build-web
 	scripts/test-integration.sh
+	EXTRA_TAGS=embedded_ui scripts/test-integration.sh
+
+test-dex:
+	$(call script,scripts/test-dex.sh)
+
+dev:
+	$(call script,scripts/dev.sh)
+
+docs:
+	$(call script,scripts/docs-build.sh)
+
+lint-workflows:
+	$(call script,scripts/lint-workflows.sh)
+
+# Fails until W6 adds the lint:openapi script; joins `lint` then.
+lint-openapi:
+	$(NVM) npm --prefix apps/web run lint:openapi
 
 setup:
 	$(NVM) cd apps/web && npm ci
@@ -62,10 +100,14 @@ test-policy:
 	$(GO_TOOL) opa test policies
 	$(GO_TOOL) regal lint policies
 
+# ./tests/... (Phase 0 River spike) joins the integration-tag golangci run once W3 rewrites it onto the real schema.
 lint:
 	@out="$$(gofmt -l $(GODIRS))"; [ -z "$$out" ] || { echo "gofmt needed:"; echo "$$out"; exit 1; }
 	go vet $(GOPKGS)
+	go vet -tags integration $(GOPKGS) ./tests/...
 	$(GOLANGCI) run $(GOPKGS)
+	$(GOLANGCI) run --build-tags integration $(GOPKGS)
+	$(NVM) cd apps/web && npm run lint
 
 security:
 	$(GO_TOOL) govulncheck $(GOPKGS)
