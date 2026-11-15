@@ -103,7 +103,7 @@ func (s *server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	var ae *apiError
 	switch {
 	case status == http.StatusInternalServerError:
-		s.d.Logger.ErrorContext(ctx, "api: internal error", "error", err, "correlation_id", correlationID(ctx),
+		s.d.Logger.ErrorContext(ctx, "api: internal error", "error_class", errClass(err), "correlation_id", correlationID(ctx),
 			"method", r.Method, "path", r.URL.Path)
 		msg = publicMessage[codeInternal]
 	case errors.As(err, &ae): // built by the API from caller input; safe as is
@@ -113,6 +113,26 @@ func (s *server) fail(w http.ResponseWriter, r *http.Request, err error) {
 			"method", r.Method, "path", r.URL.Path)
 	}
 	writeJSON(w, status, errorBody{code, msg, correlationID(ctx)})
+}
+
+// errClass names the root cause's Go type. Wrapped text can carry canonical keys and driver detail, so logs
+// get the class and the correlation id only.
+func errClass(err error) string {
+	for {
+		var next error
+		switch u := err.(type) {
+		case interface{ Unwrap() []error }:
+			if es := u.Unwrap(); len(es) > 0 {
+				next = es[0]
+			}
+		case interface{ Unwrap() error }:
+			next = u.Unwrap()
+		}
+		if next == nil {
+			return fmt.Sprintf("%T", err)
+		}
+		err = next
+	}
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

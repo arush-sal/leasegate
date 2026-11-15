@@ -1,4 +1,4 @@
-// Package session is LeaseGate's server-side session manager (ADR-0010).
+// Package session is LeaseGate's server-side session manager (ADR-0013).
 //
 // Login is OIDC code flow against Dex. A random pre-login cookie keys a
 // single-use auth_requests row (state, nonce, PKCE verifier); the callback
@@ -40,6 +40,7 @@ import (
 type Config = struct {
 	IdleTTL, AbsoluteTTL time.Duration
 	InsecureDevCookies   bool // dev + loopback PublicURL only
+	AuditPseudonymKey    string
 }
 
 const authRequestTTL = 10 * time.Minute
@@ -93,6 +94,9 @@ func NewManager(st *postgres.Store, oc *oidc.Client, pol *authpolicy.Policy, cfg
 func newManager(st *postgres.Store, oc authenticator, pol *authpolicy.Policy, cfg Config, public *url.URL, now func() time.Time) *Manager {
 	if now == nil {
 		now = time.Now
+	}
+	if cfg.AuditPseudonymKey == "" { // fail closed: never fall back to unkeyed pseudonyms
+		cfg.AuditPseudonymKey = rand.Text() + rand.Text()
 	}
 	return &Manager{st: st, oc: oc, pol: pol, cfg: cfg, public: public, now: now}
 }
@@ -229,15 +233,20 @@ func (m *Manager) callback(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, row.ReturnTo, http.StatusFound)
 }
 
-func sha256Hex(s string) string { return "sha256:" + hex.EncodeToString(hash(s)) }
+// pseudonym is HMAC-SHA256 under the server key (ADR-0013).
+func (m *Manager) pseudonym(s string) string {
+	mac := hmac.New(sha256.New, []byte(m.cfg.AuditPseudonymKey))
+	mac.Write([]byte(s))
+	return "hmac-sha256:" + hex.EncodeToString(mac.Sum(nil))
+}
 
 // appendDenied audits a refused login on its own "login" entity. Only
-// hashes of the issuer-scoped subject and the lowercased email are stored.
+// keyed pseudonyms of the issuer-scoped subject and the lowercased email are stored.
 func (m *Manager) appendDenied(ctx context.Context, q *db.Queries, code string, id *oidc.Identity, policyReason string) error {
 	after := map[string]any{"code": code}
 	if id != nil {
-		after["subject_sha256"] = sha256Hex(m.oc.Issuer() + "\n" + id.Subject)
-		after["email_sha256"] = sha256Hex(strings.ToLower(id.Email))
+		after["subject_hmac"] = m.pseudonym(m.oc.Issuer() + "\n" + id.Subject)
+		after["email_hmac"] = m.pseudonym(strings.ToLower(id.Email))
 	}
 	if policyReason != "" {
 		after["policy_reason"] = policyReason // fixed policy wording, no PII

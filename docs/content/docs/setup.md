@@ -29,6 +29,7 @@ Any string may instead come from `<NAME>_FILE`, which is how secrets are supplie
 | `LEASEGATE_OIDC_ISSUER`, `_CLIENT_ID`, `_CLIENT_SECRET`, `_REDIRECT_URL` | Dex OIDC client |
 | `LEASEGATE_AUTH_*` | Allowed domains, connectors, users and groups; admin, approver and auditor groups |
 | `LEASEGATE_DIRECTORY_MODE` | `google` or `static` (dev) group directory |
+| `LEASEGATE_SESSION_AUDIT_PSEUDONYM_KEY` | Secret (32+ bytes, `_FILE` supported) keying login-denial audit pseudonyms; required in production (ADR-0013) |
 | `LEASEGATE_SESSION_IDLE_TTL`, `_ABSOLUTE_TTL` | Session limits (30m and 12h by default) |
 | `LEASEGATE_GUARD_EVIDENCE_TTL` | Maximum age of discovery evidence (24h) |
 | `LEASEGATE_POLICY_*` | Evaluation timeout, maximum role age, default request duration (6h) |

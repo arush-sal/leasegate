@@ -26,7 +26,7 @@ for mode in embedded standalone; do
   for w in "Deployment rel-api" "Deployment rel-worker" "Job rel-migrate"; do
     e="$(envof $w)"
     for want in LEASEGATE_ENV=production LEASEGATE_PUBLIC_URL=https://lg.example.com LEASEGATE_OIDC_ISSUER=https://dex.example.com \
-      LEASEGATE_OIDC_CLIENT_SECRET=secret:lg-dex LEASEGATE_DATABASE_URL=secret:lg-db LEASEGATE_METRICS_ADDR=:9090 \
+      LEASEGATE_OIDC_CLIENT_SECRET=secret:lg-dex LEASEGATE_SESSION_AUDIT_PSEUDONYM_KEY=secret:lg-audit LEASEGATE_DATABASE_URL=secret:lg-db LEASEGATE_METRICS_ADDR=:9090 \
       LEASEGATE_AUTH_ADMIN_GROUPS=admins@example.com,ops@example.com LEASEGATE_AUTH_ALLOWED_CONNECTORS=google \
       LEASEGATE_DIRECTORY_MODE=google LEASEGATE_DIRECTORY_ADMIN_SUBJECT=admin@example.com \
       LEASEGATE_DIRECTORY_SERVICE_ACCOUNT_FILE=/var/run/leasegate/directory/service-account.json LEASEGATE_JOBS_GRACE=10m; do
@@ -43,7 +43,7 @@ for mode in embedded standalone; do
   if helm template rel $c -f $v --set tuning.LEASEGATE_ENV=dev >/dev/null 2>&1; then bad "$mode: tuning may override LEASEGATE_ENV"; fi
   if helm template rel $c -f $v --set tuning.LEASEGATE_PROVIDERS_MODE=mock >/dev/null 2>&1; then bad "$mode: tuning may set PROVIDERS_MODE"; fi
   for n in LEASEGATE_AUTH_ADMIN_GROUPS LEASEGATE_AUTH_ALLOW_ANY_DOMAIN_USER LEASEGATE_HTTP_ADDR LEASEGATE_PROVIDERS_MOCK_STATE_PATH \
-    LEASEGATE_DATABASE_URL_FILE LEASEGATE_OIDC_CLIENT_SECRET_FILE LEASEGATE_DIRECTORY_SERVICE_ACCOUNT_FILE; do
+    LEASEGATE_DATABASE_URL_FILE LEASEGATE_SESSION_AUDIT_PSEUDONYM_KEY LEASEGATE_OIDC_CLIENT_SECRET_FILE LEASEGATE_DIRECTORY_SERVICE_ACCOUNT_FILE; do
     if helm template rel $c -f $v --set tuning.$n=x >/dev/null 2>&1; then bad "$mode: tuning may override $n"; fi
   done
   if helm template rel $c -f $v --set publicUrl= >/dev/null 2>&1; then bad "$mode: publicUrl is not required"; fi

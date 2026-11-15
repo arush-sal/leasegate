@@ -188,7 +188,7 @@ func (s *server) denied(ctx context.Context, o op, p session.Principal, kind dom
 		return err
 	})
 	if err != nil {
-		s.d.Logger.ErrorContext(ctx, "api: record denial", "error", err, "correlation_id", o.correlation)
+		s.d.Logger.ErrorContext(ctx, "api: record denial", "error_class", errClass(err), "correlation_id", o.correlation)
 	}
 	s.count(code, rec.Code)
 	return authzErr

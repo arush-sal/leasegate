@@ -11,6 +11,7 @@ import (
 
 	"github.com/arush-sal/leasegate/internal/auth/session"
 	"github.com/arush-sal/leasegate/internal/domain"
+	"github.com/arush-sal/leasegate/internal/policy"
 	"github.com/arush-sal/leasegate/internal/storage/postgres/db"
 )
 
@@ -37,8 +38,8 @@ func (s *server) me(w http.ResponseWriter, r *http.Request, p session.Principal)
 
 func (s *server) version(w http.ResponseWriter, _ *http.Request, _ session.Principal) error {
 	v := map[string]string{"version": s.d.Version, "commit": s.d.Commit, "ui": s.d.UIMode}
-	if s.d.Authz != nil {
-		v["policy"] = s.d.Authz.Engine.Digest()
+	if a, ok := s.d.Authz.(*policy.Authorizer); ok && a != nil {
+		v["policy"] = a.Engine.Digest()
 	}
 	writeJSON(w, http.StatusOK, v)
 	return nil

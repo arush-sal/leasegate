@@ -54,11 +54,17 @@ type JobInserter interface {
 	InsertTx(ctx context.Context, tx pgx.Tx, args river.JobArgs, opts *river.InsertOpts) (*rivertype.JobInsertResult, error)
 }
 
+// Authorizer is the policy layer (*policy.Authorizer); an interface so tests can count evaluations.
+type Authorizer interface {
+	Authorize(ctx context.Context, actor policy.Actor, req policy.Request) (policy.Decision, error)
+	AuthorizeApproval(ctx context.Context, actor policy.Actor, ap policy.Approval) (policy.Decision, error)
+}
+
 // Deps are the API's collaborators. Store, Authz and Jobs are only touched
 // after a request passed session, CSRF, role, bound and body validation.
 type Deps struct {
 	Store                   *postgres.Store
-	Authz                   *policy.Authorizer
+	Authz                   Authorizer
 	Jobs                    JobInserter
 	Sessions                Sessions
 	Now                     func() time.Time
