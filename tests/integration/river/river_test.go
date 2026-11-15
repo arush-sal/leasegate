@@ -297,8 +297,10 @@ func TestRetryTransientThenSuccess(t *testing.T) {
 		return str(t, db, `SELECT state FROM river_job`) == "completed"
 	})
 	// backoff 2s then 4s (+-20%) => at least ~4.8s total
-	if d < 4*time.Second {
-		t.Fatalf("finished in %v, backoff not honoured", d)
+	// River's default policy would wait 1s then 16s (~17s): the upper bound makes
+	// this fail if our NextRetry is not used.
+	if d < 4*time.Second || d > 12*time.Second {
+		t.Fatalf("finished in %v, want 4s..12s (custom backoff not honoured)", d)
 	}
 	t.Logf("TIMING 2 transient failures (backoff ~2s,~4s) -> success: %v", d.Round(time.Millisecond))
 	if a := str(t, db, `SELECT attempt::text||'/'||state FROM river_job`); a != "3/completed" {
@@ -320,8 +322,85 @@ func TestPermanentErrorCancels(t *testing.T) {
 	if a := str(t, db, `SELECT attempt::text FROM river_job`); a != "1" {
 		t.Fatalf("attempt=%s want 1 (no retries)", a)
 	}
-	if s := str(t, db, `SELECT state FROM spike_grants WHERE id='g-denied'`); s != jobs.StateBlocked {
+	// Revoke permanent failure must never be BLOCKED (that is pre-activation only).
+	if s := str(t, db, `SELECT state FROM spike_grants WHERE id='g-denied'`); s == jobs.StateBlocked || s == jobs.StateRevoked {
 		t.Fatalf("grant state %s", s)
+	}
+	if r := str(t, db, `SELECT reason FROM spike_grants WHERE id='g-denied'`); r != jobs.ReasonRevokePermanent {
+		t.Fatalf("reason %q", r)
+	}
+	// Still visible to the overdue detector once the grace elapses.
+	if ids, err := jobs.MarkOverdue(context.Background(), db, time.Second); err != nil || len(ids) != 1 {
+		t.Fatalf("detector ids=%v err=%v", ids, err)
+	}
+	// And reconcile does not re-enqueue a grant that needs human action.
+	ins, _ := jobs.NewClient(db, jobs.Options{InsertOnly: true})
+	if n, err := jobs.EnqueueExpired(context.Background(), db, ins); err != nil || n != 0 {
+		t.Fatalf("enqueue n=%d err=%v", n, err)
+	}
+}
+
+// Overdue grant + permanent error stays REVOKE_OVERDUE (spec 8.2 invariant 4).
+func TestPermanentErrorKeepsOverdue(t *testing.T) {
+	db, _ := newDB(t)
+	addGrant(t, db, "g-od", jobs.StateOverdue, -time.Hour)
+	p := &fakeProvider{db: db, perm: map[string]error{"g-od": fmt.Errorf("AccessDenied: %w", jobs.ErrPermanent)}}
+	c, _ := jobs.NewClient(db, jobs.Options{Provider: p})
+	c.Insert(context.Background(), jobs.RevokeArgs{GrantID: "g-od", Op: "revoke"}, nil) //nolint:errcheck
+	start(t, c)
+	eventually(t, 10*time.Second, "job cancelled", func() bool { return str(t, db, `SELECT state FROM river_job`) == "cancelled" })
+	if s := str(t, db, `SELECT state FROM spike_grants WHERE id='g-od'`); s != jobs.StateOverdue {
+		t.Fatalf("grant state %s want REVOKE_OVERDUE", s)
+	}
+}
+
+// Detector errors are surfaced, not swallowed.
+func TestDetectorReportsErrors(t *testing.T) {
+	db, _ := newDB(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	errs := make(chan error, 8)
+	db.Close() // every MarkOverdue now fails
+	go func() { time.Sleep(300 * time.Millisecond); cancel() }()
+	jobs.RunOverdueDetector(ctx, db, time.Second, 50*time.Millisecond, nil, func(e error) { errs <- e }) //nolint:errcheck
+	if len(errs) == 0 {
+		t.Fatal("detector swallowed errors")
+	}
+}
+
+// Sub-microsecond grace must not break the interval cast.
+func TestMarkOverdueSubMicrosecondGrace(t *testing.T) {
+	db, _ := newDB(t)
+	addGrant(t, db, "g-sub", jobs.StateActive, -time.Minute)
+	if ids, err := jobs.MarkOverdue(context.Background(), db, 500*time.Microsecond); err != nil || len(ids) != 1 {
+		t.Fatalf("ids=%v err=%v", ids, err)
+	}
+}
+
+// A discarded revoke job is not re-enqueued every tick and counts once per grant.
+func TestDiscardedNotReenqueued(t *testing.T) {
+	db, _ := newDB(t)
+	ctx := context.Background()
+	addGrant(t, db, "g-d", jobs.StateOverdue, -time.Hour)
+	ins, _ := jobs.NewClient(db, jobs.Options{InsertOnly: true})
+	if _, err := db.Exec(ctx, `INSERT INTO river_job(state,args,kind,max_attempts,attempt,finalized_at,queue,priority)
+		VALUES('discarded','{"grant_id":"g-d","op":"revoke"}','revoke_grant',5,5,now(),'default',1)`); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		if n, err := jobs.EnqueueExpired(ctx, db, ins); err != nil || n != 0 {
+			t.Fatalf("n=%d err=%v", n, err)
+		}
+	}
+	if n, _ := jobs.DeadLettered(ctx, db); n != 1 {
+		t.Fatalf("DeadLettered=%d want 1", n)
+	}
+	// A second discarded row for the same grant still counts as one grant.
+	if _, err := db.Exec(ctx, `INSERT INTO river_job(state,args,kind,max_attempts,attempt,finalized_at,queue,priority)
+		VALUES('discarded','{"grant_id":"g-d","op":"verify"}','revoke_grant',5,5,now(),'default',1)`); err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := jobs.DeadLettered(ctx, db); n != 1 {
+		t.Fatalf("DeadLettered=%d want 1 distinct grant", n)
 	}
 }
 
@@ -352,6 +431,9 @@ func TestUniqueDedupe(t *testing.T) {
 	w, _ := jobs.NewClient(db, jobs.Options{Provider: p})
 	start(t, w)
 	eventually(t, 10*time.Second, "g1 revoked", func() bool { return str(t, db, `SELECT state FROM spike_grants WHERE id='g1'`) == jobs.StateRevoked })
+	eventually(t, 10*time.Second, "job row completed", func() bool {
+		return str(t, db, `SELECT state FROM river_job WHERE args->>'grant_id'='g1' AND args->>'op'='revoke'`) == "completed"
+	})
 	if !ins("g1", "revoke") {
 		t.Fatal("duplicate after completion created a job")
 	}
@@ -462,5 +544,15 @@ func TestDeadLetter(t *testing.T) {
 	// Grant is NOT silently marked revoked; the pure-SQL detector still escalates it.
 	if s := str(t, db, `SELECT state FROM spike_grants WHERE id='g-dead'`); !strings.EqualFold(s, jobs.StateActive) {
 		t.Fatalf("grant state %s", s)
+	}
+	if ids, err := jobs.MarkOverdue(context.Background(), db, time.Second); err != nil || len(ids) != 1 {
+		t.Fatalf("detector ids=%v err=%v", ids, err)
+	}
+	if s := str(t, db, `SELECT state FROM spike_grants WHERE id='g-dead'`); s != jobs.StateOverdue {
+		t.Fatalf("grant state %s want REVOKE_OVERDUE", s)
+	}
+	ins, _ := jobs.NewClient(db, jobs.Options{InsertOnly: true})
+	if n, err := jobs.EnqueueExpired(context.Background(), db, ins); err != nil || n != 0 {
+		t.Fatalf("discarded grant re-enqueued: n=%d err=%v", n, err)
 	}
 }

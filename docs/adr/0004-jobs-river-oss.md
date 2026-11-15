@@ -12,17 +12,17 @@ as the job runner. Do **not** depend on River Pro. Fill the gaps with LeaseGate 
 1. **Transactional enqueue**: `InsertTx` in the same pgx tx as the domain/outbox row.
 2. **Retry policy**: transient errors return normally (River retries with our `NextRetry`
    exponential backoff + jitter); errors wrapping `ErrPermanent` (auth denied, protected
-   resource, missing prerequisite, policy error) become `river.JobCancel` plus a blocked/review grant state.
+   resource, missing prerequisite, policy error) become `river.JobCancel` plus reason code `REVOKE_PERMANENT_FAILURE` on the grant. State is never moved out of the overdue detector's view (no `BLOCKED` on revoke paths; spec 8.2: reason codes, not states). Reconcile does not re-enqueue such grants or grants with a `discarded` revoke job; they stay `REVOKE_OVERDUE` until an operator acts.
 3. **Dedupe**: `RevokeArgs{grant_id, op}` unique by args; provider calls must also be idempotent
    with readback (River is at-least-once).
 4. **Expiry source of truth is the `grants.expires_at` column**, never a River schedule. A
    River periodic reconciler (leader-elected, in-memory, `RunOnStart`) calls the same
    idempotent `Reconcile()` that also runs on process startup; it enqueues priority-1 revoke jobs.
 5. **Overdue detector is pure SQL** (`expires_at + grace`) and runs independently of River
-   (`RunOverdueDetector`), so `REVOKE_OVERDUE` and its alert still fire if the queue or
+   (`RunOverdueDetector`, errors surfaced via `onError`), so `REVOKE_OVERDUE` and its alert still fire if the queue or
    leader is stalled (spec 6.2, 14.1).
 6. **Dead letters**: `discarded` rows counted by SQL for `jobs_deadlettered`, plus an
-   `ErrorHandler` hook on the final attempt. Phase 1 must add an archive table/alert before
+   `ErrorHandler` hook on the final attempt (hook misses rescuer-discarded jobs; the SQL count is authoritative). Phase 1 must add an archive table/alert before
    River's cleaner deletes discarded rows (retention default 7 days, verified `DiscardedJobRetentionPeriodDefault`).
 7. Config for production: `JobTimeout` below `RescueStuckJobsAfter`; both well above the longest
    provider call but short enough for the 5-minute target (see timings below).
@@ -32,12 +32,14 @@ as the job runner. Do **not** depend on River Pro. Fill the gaps with LeaseGate 
 - Rollback leaves no job; commit leaves exactly one that later runs.
 - SIGKILL of a worker process after the remote write: new client completes the job; provider saw
   one write and one readback (no duplicate mutation). Kill-to-complete about 19s with rescue threshold 3s.
-- Transient x2 then success honours backoff; permanent error: 1 attempt, `cancelled`, grant `BLOCKED`.
+- Transient x2 then success honours backoff; permanent error: 1 attempt, `cancelled`, grant keeps its state with reason `REVOKE_PERMANENT_FAILURE`.
 - 3 duplicate events produce 1 job; completed duplicates also skipped.
 - Full restart: overdue grant flagged `REVOKE_OVERDUE` by SQL, revoke job priority 1 runs before an older priority-4 job.
 - Exhausted retries: `discarded`, hook fired once, `DeadLettered()` = 1.
 
 ## Consequences / risks
+
+- Phase 1 TODO (deferred): per-grant advisory/row lock around read-call-write (concurrent `revoke` and `verify` jobs on one grant are not serialized in the spike) and per-provider queues.
 
 - Rescue latency floor (about 15s election + 30s rescuer tick worst case) is acceptable against
   the 5-minute target but must be alerted on; a stuck leader delays rescue, not detection.

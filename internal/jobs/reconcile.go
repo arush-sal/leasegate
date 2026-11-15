@@ -2,6 +2,7 @@ package jobs
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -44,25 +45,34 @@ func (w *ReconcileWorker) Work(ctx context.Context, _ *river.Job[ReconcileArgs])
 // independent of River: works with the queue stalled or every worker down.
 func MarkOverdue(ctx context.Context, db *pgxpool.Pool, grace time.Duration) ([]string, error) {
 	rows, err := db.Query(ctx, `UPDATE spike_grants SET state=$2, overdue_at=now()
-		WHERE state IN ('ACTIVE','EXPIRED') AND expires_at + $1::interval < now() RETURNING id`,
-		grace.String(), StateOverdue)
+		WHERE state IN ('ACTIVE','EXPIRED') AND expires_at + make_interval(secs => $1) < now() RETURNING id`,
+		grace.Seconds(), StateOverdue)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-// RunOverdueDetector is the River-independent loop that keeps flagging overdue grants.
-func RunOverdueDetector(ctx context.Context, db *pgxpool.Pool, grace, every time.Duration, onOverdue func([]string)) {
+// RunOverdueDetector is the River-independent loop that keeps flagging overdue
+// grants. Failures are reported via onError (never swallowed) and the loop keeps
+// ticking; it returns an error only for an invalid interval.
+func RunOverdueDetector(ctx context.Context, db *pgxpool.Pool, grace, every time.Duration, onOverdue func([]string), onError func(error)) error {
+	if every <= 0 {
+		return errors.New("jobs: overdue detector interval must be > 0")
+	}
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
-		if ids, err := MarkOverdue(ctx, db, grace); err == nil && len(ids) > 0 && onOverdue != nil {
+		ids, err := MarkOverdue(ctx, db, grace)
+		switch {
+		case err != nil && ctx.Err() == nil && onError != nil:
+			onError(err)
+		case err == nil && len(ids) > 0 && onOverdue != nil:
 			onOverdue(ids)
 		}
 		select {
 		case <-ctx.Done():
-			return
+			return nil
 		case <-t.C:
 		}
 	}
@@ -70,7 +80,9 @@ func RunOverdueDetector(ctx context.Context, db *pgxpool.Pool, grace, every time
 
 // EnqueueExpired moves ACTIVE-and-expired grants to EXPIRED and enqueues one
 // priority-1 revoke job per unrevoked expired/overdue grant, in one tx. Unique
-// args make it safe to run repeatedly and from several nodes.
+// args make it safe to run repeatedly and from several nodes. Grants whose revoke
+// failed permanently or was discarded are not re-enqueued every tick: they stay
+// REVOKE_OVERDUE (detector/alert) until an operator acts. Returns new jobs only.
 func EnqueueExpired(ctx context.Context, db *pgxpool.Pool, c *river.Client[pgx.Tx]) (int, error) {
 	tx, err := db.Begin(ctx)
 	if err != nil {
@@ -79,6 +91,9 @@ func EnqueueExpired(ctx context.Context, db *pgxpool.Pool, c *river.Client[pgx.T
 	defer tx.Rollback(ctx) //nolint:errcheck
 	rows, err := tx.Query(ctx, `SELECT id FROM spike_grants
 		WHERE state IN ('ACTIVE','EXPIRED','REVOKE_OVERDUE') AND expires_at <= now()
+		  AND reason IS DISTINCT FROM 'REVOKE_PERMANENT_FAILURE'
+		  AND NOT EXISTS (SELECT 1 FROM river_job j WHERE j.kind='revoke_grant'
+		      AND j.state='discarded' AND j.args->>'grant_id'=spike_grants.id)
 		ORDER BY expires_at FOR UPDATE SKIP LOCKED`)
 	if err != nil {
 		return 0, err
@@ -87,22 +102,25 @@ func EnqueueExpired(ctx context.Context, db *pgxpool.Pool, c *river.Client[pgx.T
 	if err != nil {
 		return 0, err
 	}
+	enq := 0
 	for _, id := range ids {
 		if _, err := tx.Exec(ctx, `UPDATE spike_grants SET state='EXPIRED' WHERE id=$1 AND state='ACTIVE'`, id); err != nil {
 			return 0, err
 		}
-		if _, err := c.InsertTx(ctx, tx, RevokeArgs{GrantID: id, Op: "revoke"}, nil); err != nil {
+		r, err := c.InsertTx(ctx, tx, RevokeArgs{GrantID: id, Op: "revoke"}, nil)
+		if err != nil {
 			return 0, err
 		}
+		if !r.UniqueSkippedAsDuplicate {
+			enq++
+		}
 	}
-	return len(ids), tx.Commit(ctx)
+	return enq, tx.Commit(ctx)
 }
 
 // Reconcile = detector first (never blocked by queue health), then enqueue.
 func Reconcile(ctx context.Context, db *pgxpool.Pool, c *river.Client[pgx.Tx], grace time.Duration) (overdue []string, enqueued int, err error) {
-	if overdue, err = MarkOverdue(ctx, db, grace); err != nil {
-		return
-	}
-	enqueued, err = EnqueueExpired(ctx, db, c)
-	return
+	overdue, derr := MarkOverdue(ctx, db, grace)
+	enqueued, eerr := EnqueueExpired(ctx, db, c) // still enqueue if the detector failed
+	return overdue, enqueued, errors.Join(derr, eerr)
 }

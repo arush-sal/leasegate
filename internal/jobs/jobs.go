@@ -23,8 +23,14 @@ const (
 	StateExpired = "EXPIRED"
 	StateRevoked = "REVOKED"
 	StateOverdue = "REVOKE_OVERDUE"
+	// StateBlocked is for pre-activation provisioning only; a revoke failure
+	// never uses it (it would hide the grant from the overdue detector).
 	StateBlocked = "BLOCKED"
 )
+
+// ReasonRevokePermanent is the reason code (spec 8.2: reason codes, not states)
+// recorded on a grant whose revoke failed permanently and needs a human.
+const ReasonRevokePermanent = "REVOKE_PERMANENT_FAILURE"
 
 // SchemaSQL is the spike domain schema, applied after River's own migrations.
 const SchemaSQL = `
@@ -33,7 +39,8 @@ CREATE TABLE IF NOT EXISTS spike_grants (
   state      text NOT NULL,
   expires_at timestamptz NOT NULL,
   revoked_at timestamptz,
-  overdue_at timestamptz
+  overdue_at timestamptz,
+  reason     text
 );
 CREATE INDEX IF NOT EXISTS spike_grants_expires_state ON spike_grants (expires_at, state);
 CREATE TABLE IF NOT EXISTS spike_outbox (
@@ -101,12 +108,13 @@ func (w *RevokeWorker) NextRetry(j *river.Job[RevokeArgs]) time.Time {
 	return time.Now().Add(w.Backoff(j.Attempt))
 }
 
-// Work revokes the grant; permanent failures mark it blocked and cancel the job.
+// Work revokes the grant; permanent failures record a reason code (state is
+// left alone so the overdue detector keeps seeing the grant) and cancel the job.
 func (w *RevokeWorker) Work(ctx context.Context, j *river.Job[RevokeArgs]) error {
 	if err := w.Provider.Revoke(ctx, j.Args.GrantID); err != nil {
 		if errors.Is(err, ErrPermanent) {
-			// Blocked/review state, not an endless retry loop.
-			if _, e := w.DB.Exec(ctx, `UPDATE spike_grants SET state=$2 WHERE id=$1`, j.Args.GrantID, StateBlocked); e != nil {
+			// Needs a human, not an endless retry loop; state stays ACTIVE/EXPIRED/REVOKE_OVERDUE.
+			if _, e := w.DB.Exec(ctx, `UPDATE spike_grants SET reason=$2 WHERE id=$1 AND state<>'REVOKED'`, j.Args.GrantID, ReasonRevokePermanent); e != nil {
 				return e
 			}
 			return river.JobCancel(err)
@@ -136,10 +144,11 @@ func (h DeadLetterHook) HandlePanic(ctx context.Context, j *rivertype.JobRow, _ 
 	return h.HandleError(ctx, j, errors.New("panic"))
 }
 
-// DeadLettered counts discarded (retries exhausted) jobs: metric jobs_deadlettered.
-// Pure SQL on river_job; River OSS has no DLQ, `discarded` is the closest state.
+// DeadLettered counts grants with a discarded (retries exhausted) job: metric
+// jobs_deadlettered. Pure SQL on river_job, so it also sees jobs the rescuer
+// discards (which never reach DeadLetterHook). River OSS has no DLQ.
 func DeadLettered(ctx context.Context, db *pgxpool.Pool) (n int, err error) {
-	err = db.QueryRow(ctx, `SELECT count(*) FROM river_job WHERE state='discarded'`).Scan(&n)
+	err = db.QueryRow(ctx, `SELECT count(DISTINCT args->>'grant_id') FROM river_job WHERE kind='revoke_grant' AND state='discarded'`).Scan(&n)
 	return
 }
 

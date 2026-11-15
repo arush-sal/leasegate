@@ -5,8 +5,24 @@ import (
 	"testing"
 	"time"
 
+	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 )
+
+func TestNextRetryUsesConfiguredBackoff(t *testing.T) {
+	w := &RevokeWorker{Backoff: func(a int) time.Duration { return time.Duration(a) * time.Hour }}
+	before := time.Now()
+	got := w.NextRetry(&river.Job[RevokeArgs]{JobRow: &rivertype.JobRow{Attempt: 2}})
+	if d := got.Sub(before); d < 2*time.Hour || d > 2*time.Hour+time.Minute {
+		t.Fatalf("NextRetry delta %v, want ~2h", d)
+	}
+}
+
+func TestRunOverdueDetectorRejectsBadInterval(t *testing.T) {
+	if err := RunOverdueDetector(context.Background(), nil, time.Second, 0, nil, nil); err == nil {
+		t.Fatal("want error for every<=0")
+	}
+}
 
 func TestExpBackoffBounds(t *testing.T) {
 	b := ExpBackoff(time.Second, 10*time.Second)
