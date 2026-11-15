@@ -28,7 +28,12 @@ var (
 	ErrInvalidRequest        = errors.New("policy: invalid request")
 	ErrPolicyDenied          = errors.New("policy: denied")
 	ErrDurationExceedsPolicy = errors.New("policy: duration exceeds policy maximum")
+	ErrRoleStale             = errors.New("policy: privileged role verification missing or stale")
 )
+
+// DefaultMaxRoleAge bounds how old Actor.GroupsVerifiedAt may be for a
+// privileged action (emergency, admin) when Authorizer.MaxRoleAge is unset.
+const DefaultMaxRoleAge = 5 * time.Minute
 
 // Request holds only the fields a caller may set. Actor, ownership and
 // evaluation context are filled by the server (T-31).
@@ -57,15 +62,26 @@ func DecodeRequest(r io.Reader) (Request, error) {
 // sufficient. A nil Engine models OPA being unavailable: everything is denied
 // here, while guard.AuthorizeOwnedRevocation stays usable for owned expiry.
 type Authorizer struct {
-	Engine *Engine
-	Guard  *guard.Guard
-	Now    func() time.Time
+	Engine     *Engine
+	Guard      *guard.Guard
+	Now        func() time.Time
+	MaxRoleAge time.Duration // <= 0 means DefaultMaxRoleAge
 }
 
 // Authorize returns the policy decision (for audit) and nil only when both
 // the policy allowed and every guard passed. Errors are joined, so errors.Is
-// reports every layer that denied.
+// reports every layer that denied. Privileged actions also require
+// actor.GroupsVerifiedAt within MaxRoleAge of now (ErrRoleStale otherwise).
+// Policy input carries the Store's canonical resource keys, not the caller's.
 func (a *Authorizer) Authorize(ctx context.Context, actor Actor, req Request) (Decision, error) {
+	if a == nil {
+		return Decision{Code: CodePolicyError}, fmt.Errorf("%w: authorizer not configured", ErrPolicyError)
+	}
+	now := time.Now
+	if a.Now != nil {
+		now = a.Now
+	}
+	evaluatedAt := now()
 	op := guard.Operation{
 		ResourceKeys: req.ResourceKeys,
 		EdgeKey:      req.EdgeKey,
@@ -92,24 +108,35 @@ func (a *Authorizer) Authorize(ctx context.Context, actor Actor, req Request) (D
 		op.Duration = time.Duration(req.DurationSeconds) * time.Second
 	}
 
+	// Privileges are re-evaluated at decision time (ADR-0005): a stale or
+	// missing group verification is not a server-verified admin role.
+	var roleErr error
+	if op.Emergency || op.Destructive {
+		maxAge := a.MaxRoleAge
+		if maxAge <= 0 {
+			maxAge = DefaultMaxRoleAge
+		}
+		v := actor.GroupsVerifiedAt
+		if v.IsZero() || v.After(evaluatedAt) || evaluatedAt.Sub(v) > maxAge {
+			op.Admin = false
+			roleErr = fmt.Errorf("%w: groups verified at %s, max age %v", ErrRoleStale, v.Format(time.RFC3339), maxAge)
+		}
+	}
+
 	// One store read feeds both the guard verdict and the policy input.
 	snap, guardErr := a.Guard.Check(ctx, op)
 
-	now := time.Now
-	if a.Now != nil {
-		now = a.Now
-	}
 	in := Input{
 		SchemaVersion:   "1",
 		Action:          req.Action,
 		Actor:           actor,
 		Beneficiary:     Principal{GoogleSub: actor.GoogleSub},
-		Resource:        Resource{Provider: req.Provider, ResourceKeys: req.ResourceKeys, EdgeKey: req.EdgeKey},
+		Resource:        Resource{Provider: req.Provider, ResourceKeys: snap.ResourceKeys, EdgeKey: req.EdgeKey},
 		Entitlement:     req.Entitlement,
 		DurationSeconds: req.DurationSeconds,
 		Reason:          req.Reason,
 		Ownership:       Ownership{Terraform: snap.Terraform, ProviderEdge: snap.Edge, EvidenceDigest: snap.EvidenceDigest},
-		Context:         EvalContext{EvaluatedAt: now().UTC()},
+		Context:         EvalContext{EvaluatedAt: evaluatedAt.UTC()},
 	}
 	d := a.Engine.Evaluate(ctx, ep, in)
 
@@ -122,5 +149,5 @@ func (a *Authorizer) Authorize(ctx context.Context, actor Actor, req Request) (D
 	case !op.Destructive && req.DurationSeconds > d.MaxDurationSeconds:
 		policyErr = fmt.Errorf("%w: %ds > %ds", ErrDurationExceedsPolicy, req.DurationSeconds, d.MaxDurationSeconds)
 	}
-	return d, errors.Join(guardErr, policyErr)
+	return d, errors.Join(roleErr, guardErr, policyErr)
 }
