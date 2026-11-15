@@ -84,19 +84,19 @@ type Provider interface {
 	VerifyRevoke(ctx context.Context, edgeKey string) (absent bool, err error)
 }
 
-// RevokeArgs is the revoke_grant job payload: unique by (grant_id, op) so duplicate events dedupe. Priority 1
+// SpikeRevokeArgs is the revoke_grant job payload: unique by (grant_id, op) so duplicate events dedupe. Priority 1
 // is River's highest. Default unique states include completed, so a duplicate
 // event after success is still skipped (until River's cleaner removes the row).
-type RevokeArgs struct {
+type SpikeRevokeArgs struct {
 	GrantID string `json:"grant_id" river:"unique"`
 	Op      string `json:"op" river:"unique"`
 }
 
 // Kind returns the River job kind.
-func (RevokeArgs) Kind() string { return "revoke_grant" }
+func (SpikeRevokeArgs) Kind() string { return "revoke_grant" }
 
 // InsertOpts sets priority 1, five attempts and uniqueness by args.
-func (RevokeArgs) InsertOpts() river.InsertOpts {
+func (SpikeRevokeArgs) InsertOpts() river.InsertOpts {
 	return river.InsertOpts{Priority: 1, MaxAttempts: 5, UniqueOpts: river.UniqueOpts{ByArgs: true}}
 }
 
@@ -115,7 +115,7 @@ func ExpBackoff(base, maxD time.Duration) func(attempt int) time.Duration {
 
 // RevokeWorker revokes a grant at the provider and records the resulting state.
 type RevokeWorker struct {
-	river.WorkerDefaults[RevokeArgs]
+	river.WorkerDefaults[SpikeRevokeArgs]
 	DB       *pgxpool.Pool
 	Provider Provider
 	Guard    *guard.Guard // nil denies every revoke (fail closed)
@@ -123,7 +123,7 @@ type RevokeWorker struct {
 }
 
 // NextRetry schedules the next attempt using the configured backoff.
-func (w *RevokeWorker) NextRetry(j *river.Job[RevokeArgs]) time.Time {
+func (w *RevokeWorker) NextRetry(j *river.Job[SpikeRevokeArgs]) time.Time {
 	return time.Now().Add(w.Backoff(j.Attempt))
 }
 
@@ -131,7 +131,7 @@ func (w *RevokeWorker) NextRetry(j *river.Job[RevokeArgs]) time.Time {
 // then provider Revoke, then readback; REVOKED only when readback proves the
 // edge absent (CORE-005, T-26). Guard denials and permanent errors record a
 // reason code and cancel the job.
-func (w *RevokeWorker) Work(ctx context.Context, j *river.Job[RevokeArgs]) error {
+func (w *RevokeWorker) Work(ctx context.Context, j *river.Job[SpikeRevokeArgs]) error {
 	id := j.Args.GrantID
 	var edge string
 	var res []string
@@ -235,7 +235,7 @@ func NewClient(db *pgxpool.Pool, o Options) (*river.Client[pgx.Tx], error) {
 		// RunOnStart + Startup() cover restarts; the SQL detector covers stalls.
 		cfg.PeriodicJobs = []*river.PeriodicJob{river.NewPeriodicJob(
 			river.PeriodicInterval(o.ReconcileEvery),
-			func() (river.JobArgs, *river.InsertOpts) { return ReconcileArgs{}, nil },
+			func() (river.JobArgs, *river.InsertOpts) { return SpikeReconcileArgs{}, nil },
 			&river.PeriodicJobOpts{RunOnStart: true},
 		)}
 	}

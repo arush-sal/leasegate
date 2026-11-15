@@ -11,16 +11,16 @@ import (
 	"github.com/riverqueue/river/rivertype"
 )
 
-// ReconcileArgs is the periodic tick. Unique only while a previous tick is
+// SpikeReconcileArgs is the periodic tick. Unique only while a previous tick is
 // still queued/running (default states would include completed and block
 // every later tick).
-type ReconcileArgs struct{}
+type SpikeReconcileArgs struct{}
 
 // Kind returns the River job kind.
-func (ReconcileArgs) Kind() string { return "reconcile_expired" }
+func (SpikeReconcileArgs) Kind() string { return "reconcile_expired" }
 
 // InsertOpts sets priority 1, three attempts and uniqueness while a tick is pending.
-func (ReconcileArgs) InsertOpts() river.InsertOpts {
+func (SpikeReconcileArgs) InsertOpts() river.InsertOpts {
 	return river.InsertOpts{Priority: 1, MaxAttempts: 3, UniqueOpts: river.UniqueOpts{
 		ByArgs: true,
 		ByState: []rivertype.JobState{rivertype.JobStateAvailable, rivertype.JobStatePending,
@@ -30,13 +30,13 @@ func (ReconcileArgs) InsertOpts() river.InsertOpts {
 
 // ReconcileWorker runs Reconcile on each periodic tick.
 type ReconcileWorker struct {
-	river.WorkerDefaults[ReconcileArgs]
+	river.WorkerDefaults[SpikeReconcileArgs]
 	DB    *pgxpool.Pool
 	Grace time.Duration
 }
 
 // Work reconciles expired grants.
-func (w *ReconcileWorker) Work(ctx context.Context, _ *river.Job[ReconcileArgs]) error {
+func (w *ReconcileWorker) Work(ctx context.Context, _ *river.Job[SpikeReconcileArgs]) error {
 	_, _, err := Reconcile(ctx, w.DB, river.ClientFromContext[pgx.Tx](ctx), w.Grace)
 	return err
 }
@@ -107,7 +107,7 @@ func EnqueueExpired(ctx context.Context, db *pgxpool.Pool, c *river.Client[pgx.T
 		if _, err := tx.Exec(ctx, `UPDATE spike_grants SET state='EXPIRED' WHERE id=$1 AND state='ACTIVE'`, id); err != nil {
 			return 0, err
 		}
-		r, err := c.InsertTx(ctx, tx, RevokeArgs{GrantID: id, Op: "revoke"}, nil)
+		r, err := c.InsertTx(ctx, tx, SpikeRevokeArgs{GrantID: id, Op: "revoke"}, nil)
 		if err != nil {
 			return 0, err
 		}

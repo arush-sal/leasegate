@@ -12,7 +12,7 @@ import (
 func TestNextRetryUsesConfiguredBackoff(t *testing.T) {
 	w := &RevokeWorker{Backoff: func(a int) time.Duration { return time.Duration(a) * time.Hour }}
 	before := time.Now()
-	got := w.NextRetry(&river.Job[RevokeArgs]{JobRow: &rivertype.JobRow{Attempt: 2}})
+	got := w.NextRetry(&river.Job[SpikeRevokeArgs]{JobRow: &rivertype.JobRow{Attempt: 2}})
 	if d := got.Sub(before); d < 2*time.Hour || d > 2*time.Hour+time.Minute {
 		t.Fatalf("NextRetry delta %v, want ~2h", d)
 	}

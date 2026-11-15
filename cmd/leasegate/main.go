@@ -1,5 +1,5 @@
 // Command leasegate is the single LeaseGate binary: serve | worker | migrate | doctor | version.
-// Phase 0 skeleton: only `version` is real; other subcommands are owned by later workstreams.
+// Dispatch is final (F); worker, migrate and doctor live in their own files (W3).
 package main
 
 import (
@@ -44,9 +44,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	case "serve":
 		return serve(args[1:], stdout, stderr)
-	case "worker", "migrate", "doctor":
-		fmt.Fprintf(stderr, "leasegate %s: not implemented in Phase 0\n", args[0])
-		return 1
+	case "worker":
+		return worker(args[1:], stdout, stderr)
+	case "migrate":
+		return migrate(args[1:], stdout, stderr)
+	case "doctor":
+		return doctor(args[1:], stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "leasegate: unknown subcommand %q\n", args[0])
 		return 2

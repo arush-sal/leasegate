@@ -226,7 +226,7 @@ func TestTransactionalEnqueue(t *testing.T) {
 		tx, _ := db.Begin(ctx)
 		tx.Exec(ctx, `INSERT INTO spike_grants(id,state,expires_at,edge_key,resource_keys) VALUES($1,'ACTIVE',now(),$1,ARRAY['res:'||$1])`, id)
 		tx.Exec(ctx, `INSERT INTO spike_outbox(grant_id,event) VALUES($1,'revoke')`, id)
-		if _, err := c.InsertTx(ctx, tx, jobs.RevokeArgs{GrantID: id, Op: "revoke"}, nil); err != nil {
+		if _, err := c.InsertTx(ctx, tx, jobs.SpikeRevokeArgs{GrantID: id, Op: "revoke"}, nil); err != nil {
 			t.Fatal(err)
 		}
 		if commit {
@@ -266,7 +266,7 @@ func TestCrashRestartRescue(t *testing.T) {
 	ctx := context.Background()
 	addGrant(t, db, "g-crash", jobs.StateActive, -time.Minute)
 	ins, _ := jobs.NewClient(db, jobs.Options{InsertOnly: true})
-	if _, err := ins.Insert(ctx, jobs.RevokeArgs{GrantID: "g-crash", Op: "revoke"}, nil); err != nil {
+	if _, err := ins.Insert(ctx, jobs.SpikeRevokeArgs{GrantID: "g-crash", Op: "revoke"}, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -332,7 +332,7 @@ func TestRetryTransientThenSuccess(t *testing.T) {
 	addGrant(t, db, "g-retry", jobs.StateActive, -time.Minute)
 	p := &fakeProvider{db: db, failFor: map[string]int{"g-retry": 2}}
 	c, _ := jobs.NewClient(db, jobs.Options{Guard: newGuard(t, fakeStore{}), Provider: p, Backoff: jobs.ExpBackoff(2*time.Second, 10*time.Second)})
-	if _, err := c.Insert(context.Background(), jobs.RevokeArgs{GrantID: "g-retry", Op: "revoke"}, nil); err != nil {
+	if _, err := c.Insert(context.Background(), jobs.SpikeRevokeArgs{GrantID: "g-retry", Op: "revoke"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	start(t, c)
@@ -357,7 +357,7 @@ func TestPermanentErrorCancels(t *testing.T) {
 	addGrant(t, db, "g-denied", jobs.StateActive, -time.Minute)
 	p := &fakeProvider{db: db, perm: map[string]error{"g-denied": fmt.Errorf("AccessDenied: %w", jobs.ErrPermanent)}}
 	c, _ := jobs.NewClient(db, jobs.Options{Guard: newGuard(t, fakeStore{}), Provider: p})
-	c.Insert(context.Background(), jobs.RevokeArgs{GrantID: "g-denied", Op: "revoke"}, nil) //nolint:errcheck
+	c.Insert(context.Background(), jobs.SpikeRevokeArgs{GrantID: "g-denied", Op: "revoke"}, nil) //nolint:errcheck
 	start(t, c)
 	eventually(t, 10*time.Second, "job cancelled", func() bool {
 		return str(t, db, `SELECT state FROM river_job`) == "cancelled"
@@ -389,7 +389,7 @@ func TestPermanentErrorKeepsOverdue(t *testing.T) {
 	addGrant(t, db, "g-od", jobs.StateOverdue, -time.Hour)
 	p := &fakeProvider{db: db, perm: map[string]error{"g-od": fmt.Errorf("AccessDenied: %w", jobs.ErrPermanent)}}
 	c, _ := jobs.NewClient(db, jobs.Options{Guard: newGuard(t, fakeStore{}), Provider: p})
-	c.Insert(context.Background(), jobs.RevokeArgs{GrantID: "g-od", Op: "revoke"}, nil) //nolint:errcheck
+	c.Insert(context.Background(), jobs.SpikeRevokeArgs{GrantID: "g-od", Op: "revoke"}, nil) //nolint:errcheck
 	start(t, c)
 	eventually(t, 10*time.Second, "job cancelled", func() bool { return str(t, db, `SELECT state FROM river_job`) == "cancelled" })
 	if s := str(t, db, `SELECT state FROM spike_grants WHERE id='g-od'`); s != jobs.StateOverdue {
@@ -453,7 +453,7 @@ func TestUniqueDedupe(t *testing.T) {
 	ctx := context.Background()
 	c, _ := jobs.NewClient(db, jobs.Options{InsertOnly: true})
 	ins := func(id, op string) bool {
-		r, err := c.Insert(ctx, jobs.RevokeArgs{GrantID: id, Op: op}, nil)
+		r, err := c.Insert(ctx, jobs.SpikeRevokeArgs{GrantID: id, Op: op}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -515,7 +515,7 @@ func TestRestartPrioritizesOverdue(t *testing.T) {
 	addGrant(t, db, "g-due", jobs.StateActive, 1*time.Second)
 	ins, _ := jobs.NewClient(db, jobs.Options{InsertOnly: true})
 	// Older, low-priority (4) job sitting in the queue.
-	if _, err := ins.Insert(ctx, jobs.RevokeArgs{GrantID: "g-low", Op: "revoke"}, &river.InsertOpts{Priority: 4}); err != nil {
+	if _, err := ins.Insert(ctx, jobs.SpikeRevokeArgs{GrantID: "g-low", Op: "revoke"}, &river.InsertOpts{Priority: 4}); err != nil {
 		t.Fatal(err)
 	}
 	// "All clients down": nothing runs while the deadline and grace pass.
@@ -567,7 +567,7 @@ func TestDeadLetter(t *testing.T) {
 	var hooked []rivertype.JobRow
 	c, _ := jobs.NewClient(db, jobs.Options{Guard: newGuard(t, fakeStore{}), Provider: p, Backoff: jobs.ExpBackoff(10*time.Millisecond, 20*time.Millisecond),
 		OnDeadLetter: func(j *rivertype.JobRow, _ error) { mu.Lock(); hooked = append(hooked, *j); mu.Unlock() }})
-	if _, err := c.Insert(context.Background(), jobs.RevokeArgs{GrantID: "g-dead", Op: "revoke"}, &river.InsertOpts{MaxAttempts: 3}); err != nil {
+	if _, err := c.Insert(context.Background(), jobs.SpikeRevokeArgs{GrantID: "g-dead", Op: "revoke"}, &river.InsertOpts{MaxAttempts: 3}); err != nil {
 		t.Fatal(err)
 	}
 	start(t, c)
@@ -607,7 +607,7 @@ func TestReadbackStillPresentNeverRevoked(t *testing.T) {
 	addGrant(t, db, "g-persist", jobs.StateActive, -time.Minute)
 	p := &fakeProvider{db: db, persist: map[string]bool{"g-persist": true}}
 	c, _ := jobs.NewClient(db, jobs.Options{Guard: newGuard(t, fakeStore{}), Provider: p, Backoff: jobs.ExpBackoff(10*time.Millisecond, 20*time.Millisecond)})
-	if _, err := c.Insert(context.Background(), jobs.RevokeArgs{GrantID: "g-persist", Op: "revoke"}, &river.InsertOpts{MaxAttempts: 3}); err != nil {
+	if _, err := c.Insert(context.Background(), jobs.SpikeRevokeArgs{GrantID: "g-persist", Op: "revoke"}, &river.InsertOpts{MaxAttempts: 3}); err != nil {
 		t.Fatal(err)
 	}
 	start(t, c)
@@ -642,7 +642,7 @@ func TestGuardDenyNoProviderCall(t *testing.T) {
 	c, _ := jobs.NewClient(db, jobs.Options{Guard: g, Provider: p})
 	ids := []string{"g-tf", "g-observed", "g-nokeys"}
 	for _, id := range ids {
-		if _, err := c.Insert(ctx, jobs.RevokeArgs{GrantID: id, Op: "revoke"}, nil); err != nil {
+		if _, err := c.Insert(ctx, jobs.SpikeRevokeArgs{GrantID: id, Op: "revoke"}, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -681,7 +681,7 @@ func TestNilGuardFailsClosed(t *testing.T) {
 	addGrant(t, db, "g-noguard", jobs.StateActive, -time.Minute)
 	p := &fakeProvider{db: db}
 	c, _ := jobs.NewClient(db, jobs.Options{Provider: p})
-	c.Insert(context.Background(), jobs.RevokeArgs{GrantID: "g-noguard", Op: "revoke"}, nil) //nolint:errcheck
+	c.Insert(context.Background(), jobs.SpikeRevokeArgs{GrantID: "g-noguard", Op: "revoke"}, nil) //nolint:errcheck
 	start(t, c)
 	eventually(t, 10*time.Second, "job cancelled", func() bool { return str(t, db, `SELECT state FROM river_job`) == "cancelled" })
 	if w := p.calls(t, "g-noguard", "write"); w != 0 {

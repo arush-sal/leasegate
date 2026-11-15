@@ -20,6 +20,8 @@ func TestRun(t *testing.T) {
 		{[]string{"bogus"}, 2, ""},
 		{[]string{"serve", "-bogus"}, 2, ""},
 		{[]string{"worker"}, 1, ""},
+		{[]string{"migrate"}, 1, ""},
+		{[]string{"doctor"}, 1, ""},
 	} {
 		var o, e bytes.Buffer
 		if got := run(tc.args, &o, &e); got != tc.code {
