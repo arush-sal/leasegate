@@ -4,6 +4,7 @@ package observability_test
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -49,27 +50,45 @@ func TestDBCollectorSeededValues(t *testing.T) {
 		mustExec(t, pool, `INSERT INTO requests (id, requester_id, beneficiary_id, source_channel, provider, edge_key, entitlement, scope_hash, duration_seconds, status)
 			VALUES ($1::uuid,$2::uuid,$2::uuid,'web','mock','p:'||$1::text,'{}','h',3600,'PENDING_APPROVAL')`, rid, ident)
 	}
+	// Every gauge gets a distinct value (1..7) so a swapped column or name is caught.
 	live := seedGrant(t, pool, ident, "ACTIVE", 10*time.Minute)
-	seedGrant(t, pool, ident, "ACTIVE", 2*time.Hour)         // expired, still ACTIVE
-	seedGrant(t, pool, ident, "REVOKE_OVERDUE", 3*time.Hour) // expired, overdue
-	seedGrant(t, pool, ident, "REVOKED", 3*time.Hour)        // done: counts nowhere
-	seedGrant(t, pool, ident, "PLANNED", -1)                 // not active
-	for i, ack := range []bool{false, true, false} {
+	seedGrant(t, pool, ident, "ACTIVE", 5*time.Minute)
+	seedGrant(t, pool, ident, "ACTIVE", 2*time.Hour)               // expired, still ACTIVE
+	seedGrant(t, pool, ident, "EXPIRED", 2*time.Hour)              // each remaining expired-unrevoked state counts
+	seedGrant(t, pool, ident, "REVOKING", 2*time.Hour)             //
+	seedGrant(t, pool, ident, "VERIFY_REVOKE", 2*time.Hour)        //
+	seedGrant(t, pool, ident, "REVOKE_OVERDUE", 3*time.Hour)       // expired, overdue
+	seedGrant(t, pool, ident, "REVOKED", 3*time.Hour)              // done: counts nowhere
+	seedGrant(t, pool, ident, "PLANNED", -1)                       // not active
+	for i, ack := range []bool{false, true, false, false, false} { // 4 unacknowledged
 		mustExec(t, pool, `INSERT INTO job_dead_letters (river_job_id, kind, args, acknowledged_by, acknowledged_at)
 			VALUES ($1,'k','{}', CASE WHEN $2 THEN $3::uuid END, CASE WHEN $2 THEN now() END)`, i+1, ack, ident)
 	}
-	for _, rs := range []string{"OPEN", "OPEN", "RESOLVED"} {
+	for _, rs := range []string{"OPEN", "OPEN", "OPEN", "OPEN", "OPEN", "OPEN", "RESOLVED"} { // 6 open
 		mustExec(t, pool, `INSERT INTO drift_events (provider, edge_key, kind, review_status) VALUES ('mock','e','k',$1)`, rs)
 	}
-	orphan, owned := uuid.New(), uuid.New()
-	mustExec(t, pool, `INSERT INTO provider_assignments (id, provider, edge_key, broker_created, state) VALUES ($1,'mock','o','t','PRESENT_VERIFIED'),($2,'mock','w','t','PRESENT_VERIFIED')`, orphan, owned)
-	mustExec(t, pool, `INSERT INTO provider_assignments (provider, edge_key, broker_created, state, removable) VALUES ('mock','gone','t','REMOVED_VERIFIED', false)`)
+	// 7 orphans: broker-created, present, no ACTIVE ref (5 never referenced, 2 only RELEASED refs).
+	for i := range 5 {
+		mustExec(t, pool, `INSERT INTO provider_assignments (provider, edge_key, broker_created, state) VALUES ('mock',$1,true,'PRESENT_VERIFIED')`, fmt.Sprintf("o%d", i))
+	}
+	for i := range 2 {
+		var aid uuid.UUID
+		if err := pool.QueryRow(context.Background(), `INSERT INTO provider_assignments (provider, edge_key, broker_created, state) VALUES ('mock',$1,true,'PRESENT_VERIFIED') RETURNING id`, fmt.Sprintf("r%d", i)).Scan(&aid); err != nil {
+			t.Fatal(err)
+		}
+		mustExec(t, pool, `INSERT INTO grant_assignment_refs (grant_id, assignment_id, state, released_at) VALUES ($1,$2,'RELEASED',now())`, live, aid)
+	}
+	owned := uuid.New()
+	mustExec(t, pool, `INSERT INTO provider_assignments (id, provider, edge_key, broker_created, state) VALUES ($1,'mock','w',true,'PRESENT_VERIFIED')`, owned)
+	mustExec(t, pool, `INSERT INTO provider_assignments (provider, edge_key, broker_created, state, removable) VALUES ('mock','gone',true,'REMOVED_VERIFIED', false)`)
+	// Preexisting/external access is never ours to count (SEC-003).
+	mustExec(t, pool, `INSERT INTO provider_assignments (provider, edge_key, broker_created, state) VALUES ('mock','external',false,'PRESENT_VERIFIED')`)
 	mustExec(t, pool, `INSERT INTO grant_assignment_refs (grant_id, assignment_id) VALUES ($1,$2)`, live, owned)
 
 	reg := prometheus.NewPedanticRegistry()
 	observability.RegisterDBCollector(reg, pool)
-	want := map[string]float64{"requests_pending": 2, "grants_active": 2, "grants_expired_unrevoked": 2, "revocation_overdue": 1,
-		"jobs_deadlettered": 2, "drift_events": 2, "orphaned_temporary_resources": 1}
+	want := map[string]float64{"requests_pending": 2, "grants_active": 3, "grants_expired_unrevoked": 5, "revocation_overdue": 1,
+		"jobs_deadlettered": 4, "drift_events": 6, "orphaned_temporary_resources": 7}
 	fams, err := reg.Gather()
 	if err != nil {
 		t.Fatal(err)

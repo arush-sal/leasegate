@@ -36,10 +36,16 @@ for mode in embedded standalone; do
   done
   [ "$(yq -r 'select(.kind=="Deployment" or .kind=="Job").spec.template.spec.volumes[]?.secret.secretName' <<<"$full" | grep -cx lg-sa)" = 3 ] \
     || bad "$mode: service-account Secret not mounted on api, worker and migrate"
-  yq -r 'select(.kind=="Deployment").spec.template.spec.containers[0].ports[]? | select(.name=="metrics") | .containerPort' <<<"$full" | grep -x 9090 >/dev/null || bad "$mode: metrics port missing"
+  for dep in rel-api rel-worker; do # per Deployment: a missing port on one must not hide behind the other
+    yq -r "select(.kind==\"Deployment\" and .metadata.name==\"$dep\").spec.template.spec.containers[0].ports[]? | select(.name==\"metrics\") | .containerPort" <<<"$full" | grep -x 9090 >/dev/null || bad "$mode: $dep metrics port missing"
+  done
   yq -r 'select(.kind=="Service") | .spec.ports[] | select(.port == 9090 or .name == "metrics")' <<<"$full" 2>/dev/null | grep . >/dev/null && bad "$mode: a Service exposes metrics"
   if helm template rel $c -f $v --set tuning.LEASEGATE_ENV=dev >/dev/null 2>&1; then bad "$mode: tuning may override LEASEGATE_ENV"; fi
   if helm template rel $c -f $v --set tuning.LEASEGATE_PROVIDERS_MODE=mock >/dev/null 2>&1; then bad "$mode: tuning may set PROVIDERS_MODE"; fi
+  for n in LEASEGATE_AUTH_ADMIN_GROUPS LEASEGATE_AUTH_ALLOW_ANY_DOMAIN_USER LEASEGATE_HTTP_ADDR LEASEGATE_PROVIDERS_MOCK_STATE_PATH \
+    LEASEGATE_DATABASE_URL_FILE LEASEGATE_OIDC_CLIENT_SECRET_FILE LEASEGATE_DIRECTORY_SERVICE_ACCOUNT_FILE; do
+    if helm template rel $c -f $v --set tuning.$n=x >/dev/null 2>&1; then bad "$mode: tuning may override $n"; fi
+  done
   if helm template rel $c -f $v --set publicUrl= >/dev/null 2>&1; then bad "$mode: publicUrl is not required"; fi
 done
 exit $fail

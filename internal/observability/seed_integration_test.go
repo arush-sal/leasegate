@@ -6,6 +6,7 @@ import (
 	"context"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/arush-sal/leasegate/internal/auth"
 	"github.com/arush-sal/leasegate/internal/config"
@@ -22,7 +23,12 @@ func TestDevSeedClassification(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for range 2 { // idempotent
+	for i := range 2 { // idempotent, and a re-run refreshes evidence that went stale
+		if i == 1 {
+			if _, err := pool.Exec(context.Background(), `UPDATE protected_resources SET observed_at = now() - interval '48 hours'`); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if _, err := pool.Exec(context.Background(), string(sql)); err != nil {
 			t.Fatal(err)
 		}
@@ -40,6 +46,9 @@ func TestDevSeedClassification(t *testing.T) {
 		e, ok, err := gs.TerraformEvidence(context.Background(), k)
 		if err != nil || !ok || e.Status != st {
 			t.Errorf("%s: status=%v ok=%v err=%v, want %v", k, e.Status, ok, err, st)
+		}
+		if st != guard.Unknown && time.Since(e.VerifiedAt) > time.Minute {
+			t.Errorf("%s: evidence verified %v ago, the re-run must refresh it", k, time.Since(e.VerifiedAt))
 		}
 	}
 	var scopes int
