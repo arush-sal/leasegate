@@ -97,6 +97,15 @@ Constraints from docs:
 | K12 | Functional check | `kubectl auth can-i` as test principal with real credentials (not `--as`) | sandbox test role | Supplementary only | `--list` omits access-policy perms [E6] | n/a | n/a | SPS (optional) | GATE-003 | T-09 |
 
 Sources (accessed 2026-11-15):
+Phase 3 implementation (2026-11-15, fakes only; GATE-003 PENDING-SANDBOX; ADR-0017): K1, K3-K8 are
+implemented in `internal/providers/eks` over the narrow `eks.API` (no `Update*` call, so K2 and K10 are
+unreachable); K9 holds because only IAM user principals parse as keys and a non-STANDARD entry is a permanent
+refusal; K11 holds because scopes are literal namespaces compared exactly (`Scope.Equal`). K6 overwrite
+detection uses the `AssociateAccessPolicy` response (`associatedAt` != `modifiedAt` => the upsert hit an
+existing association => NOOP_ALREADY_PRESENT, held AMBIGUOUS_OWNERSHIP), which is clock-independent; that the
+real API keeps `associatedAt` and bumps `modifiedAt` on an upsert is UNVERIFIED until the sandbox run. K8 never
+holds on an external association: the entry is simply kept and reported `EKS_ENTRY_RETAINED`. K12 is not run.
+
 [E1] https://docs.aws.amazon.com/eks/latest/userguide/grant-k8s-access.html ("Once the access entry method is enabled, it cannot be disabled.")
 [E2] https://docs.aws.amazon.com/eks/latest/userguide/creating-access-entries.html
 [E3] https://docs.aws.amazon.com/eks/latest/userguide/access-policies.html ("If you later want to change the scope of an associated access policy, run the previous command again with the new scope.")

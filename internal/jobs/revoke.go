@@ -148,6 +148,11 @@ func (w *Worker) revokeStep(ctx context.Context, g db.Grant) error {
 			return err
 		}
 	}
+	if gerr == nil && t.Provider == domain.ProviderEKS {
+		if gerr, err = eksEntryProtected(ctx, w.q(), g.EdgeKey); err != nil {
+			return err
+		}
+	}
 	if gerr != nil {
 		return w.holdGuard(ctx, g, gerr)
 	}
@@ -285,7 +290,7 @@ func (w *Worker) revokeUnowned(ctx context.Context, g db.Grant, p providers.Prov
 	}
 	// Proven absent, no invitation pending, nothing of ours recorded.
 	now := w.now()
-	return w.Store.InTx(ctx, func(ctx context.Context, _ pgx.Tx, q *db.Queries) error {
+	err = w.Store.InTx(ctx, func(ctx context.Context, _ pgx.Tx, q *db.Queries) error {
 		if hasApply {
 			if err := notApplied(applyOp, errors.New("rolled back before verification"))(ctx, q); err != nil {
 				return err
@@ -304,6 +309,10 @@ func (w *Worker) revokeUnowned(ctx context.Context, g db.Grant, p providers.Prov
 			postgres.GrantPatch{RevokeVerifiedAt: &now}, nil)
 		return err
 	})
+	if err == nil {
+		w.eksCleanup(ctx, g, p, t) // an entry our APPLY created before a crash or rollback
+	}
+	return err
 }
 
 // ambiguous holds the grant REVOKE_OVERDUE with AMBIGUOUS_OWNERSHIP, marks the
@@ -397,6 +406,9 @@ func (w *Worker) verifyRevoke(ctx context.Context, g db.Grant) error {
 	})
 	if err == nil && w.Metrics != nil && g.ExpiresAt != nil {
 		w.Metrics.RevocationLatencySeconds.Observe(now.Sub(*g.ExpiresAt).Seconds())
+	}
+	if err == nil {
+		w.eksCleanup(ctx, g, p, t) // after REVOKED, never gating it
 	}
 	return err
 }

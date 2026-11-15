@@ -48,7 +48,7 @@ rename or recreate is detected and re-enters as `UNKNOWN`.
 | IAM user managed policy | `aws/<acct>/iam/user-policy/<user>/<policy_arn>` | user, policy, account |
 | IAM group membership | `aws/<acct>/iam/group-member/<group>/<user>` | group, user, account |
 | IAM group / role managed policy | `aws/<acct>/iam/{group,role}-policy/<principal>/<policy_arn>` | group or role, policy, account |
-| EKS access policy association | `aws/<acct>/eks/<region>/<cluster>/entry/<principal_arn>/assoc/<policy_arn>` | cluster, access entry, principal |
+| EKS access policy association | `aws/<acct>/eks/<region>/<cluster>/entry/<principal_arn>/assoc/<policy_arn>` | cluster, IAM user principal (`aws/<acct>/iam/user/<name>`); the access entry is checked separately (Phase 3, ADR-0017) |
 | GitHub repository collaborator | `github/<org>/repo/<repo_id>/collab/<user_id>` | org, repo, user |
 | GitHub team membership | `github/<org>/team/<team_id>/member/<user_id>` | org, team, user |
 
@@ -76,6 +76,7 @@ selected (or tagged-protected through their attachment's other parents).
 | Exclusive/authoritative IaC resources (`aws_iam_group_membership`, `github_team_members`, ...) are not detected | Tag (or leave unselected) the parent; rule 2 then protects the whole edge set |
 | Untaggable targets (IAM/EKS edges, GitHub teams) | Edges derive from parents; the GitHub tag mechanism (repo custom properties/topics) is decided in Phase 4, admin selection only until then |
 | EKS tags are local to the cluster resource | Tag the cluster or the access entry; associations derive from them |
+| The access entry may not exist before a grant (the broker creates it), so it cannot be a canonical parent | Before any write the worker checks a present entry: STANDARD only; a broker-created entry (owner tag naming one of our EKS APPLY operations) must not carry the protect tag or be EXCLUDED; any other entry must be discovered, admin-selected MANAGEABLE, untagged and fresh. Revocation and entry deletion refuse a protect-tagged or EXCLUDED entry (ADR-0017) |
 
 ## 6. Open questions for the owner
 

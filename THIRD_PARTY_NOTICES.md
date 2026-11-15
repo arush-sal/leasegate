@@ -104,6 +104,7 @@ from the module cache. `aws-sdk-go-v2` and `smithy-go` ship a `NOTICE` file that
 | github.com/aws/aws-sdk-go-v2/internal/configsources | v1.5.12 | Apache-2.0 | Copyright Amazon.com, Inc. or its affiliates (see upstream LICENSE) |
 | github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 | v2.8.12 | Apache-2.0 | Copyright Amazon.com, Inc. or its affiliates (see upstream LICENSE) |
 | github.com/aws/aws-sdk-go-v2/internal/v4a | v1.5.12 | Apache-2.0 | Copyright Amazon.com, Inc. or its affiliates (see upstream LICENSE) |
+| github.com/aws/aws-sdk-go-v2/service/eks | v1.105.6 | Apache-2.0 | Copyright Amazon.com, Inc. or its affiliates (see upstream LICENSE) |
 | github.com/aws/aws-sdk-go-v2/service/iam | v1.66.0 | Apache-2.0 | Copyright Amazon.com, Inc. or its affiliates (see upstream LICENSE) |
 | github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding | v1.13.25 | Apache-2.0 | Copyright Amazon.com, Inc. or its affiliates (see upstream LICENSE) |
 | github.com/aws/aws-sdk-go-v2/service/internal/presigned-url | v1.14.12 | Apache-2.0 | Copyright Amazon.com, Inc. or its affiliates (see upstream LICENSE) |

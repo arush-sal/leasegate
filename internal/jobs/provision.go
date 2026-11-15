@@ -106,8 +106,10 @@ func (w *Worker) preflight(ctx context.Context, g db.Grant) error {
 	case err != nil:
 		return err
 	}
-	if t.Provider == domain.ProviderAWS {
-		if reason, err := w.awsPrepare(ctx, w.q(), req, t); err != nil || reason != "" {
+	prepare := map[domain.ProviderKind]func(context.Context, *db.Queries, db.Request, providers.Target) (domain.ReasonCode, error){
+		domain.ProviderAWS: w.awsPrepare, domain.ProviderEKS: w.eksPrepare}[t.Provider]
+	if prepare != nil {
+		if reason, err := prepare(ctx, w.q(), req, t); err != nil || reason != "" {
 			if err != nil {
 				return err
 			}
@@ -128,6 +130,14 @@ func (w *Worker) preflight(ctx context.Context, g db.Grant) error {
 			return w.block(ctx, g, domain.ReasonScopeConflict, nil, nil)
 		}
 		return err
+	}
+	if t.Provider == domain.ProviderEKS {
+		if reason, err := w.eksCheck(ctx, w.q(), t, ent, obs); err != nil || reason != "" {
+			if err != nil {
+				return err
+			}
+			return w.block(ctx, g, reason, ptr(denyRecord("DENY", "DENY", guard.Snapshot{}, nil, string(reason), "EKS_CHECK")), nil)
+		}
 	}
 	gop, err := w.guardOp(ctx, g, t, req)
 	if err != nil {
@@ -454,6 +464,17 @@ func (w *Worker) apply(ctx context.Context, g db.Grant) error {
 			if reason != "" {
 				cause := fmt.Errorf("jobs: APPLY recheck: %s", reason)
 				return w.block(ctx, g, reason, ptr(denyRecord("DENY", "PASS", guard.Snapshot{}, nil, string(reason), "IAM_APPLY_RECHECK")),
+					notApplied(opRow, cause))
+			}
+		}
+		if t.Provider == domain.ProviderEKS {
+			reason, err := w.eksBeforeApply(ctx, q, t, ent, req, opRow, obs)
+			if err != nil {
+				return err
+			}
+			if reason != "" {
+				cause := fmt.Errorf("jobs: APPLY recheck: %s", reason)
+				return w.block(ctx, g, reason, ptr(denyRecord("DENY", "PASS", guard.Snapshot{}, nil, string(reason), "EKS_APPLY_RECHECK")),
 					notApplied(opRow, cause))
 			}
 		}

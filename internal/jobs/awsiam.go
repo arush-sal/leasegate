@@ -32,7 +32,12 @@ func awsTarget(ctx context.Context, q *db.Queries, req db.Request, t *providers.
 	if len(t.ResourceKeys) == 0 {
 		t.ResourceKeys = e.ParentKeys()
 	}
-	key := e.UserKey()
+	return mappedPrincipal(ctx, q, req, e.UserKey(), t)
+}
+
+// mappedPrincipal sets t.PrincipalID to the IAM unique ID the beneficiary is
+// mapped to under the IAM user key ("" without a mapping).
+func mappedPrincipal(ctx context.Context, q *db.Queries, req db.Request, key string, t *providers.Target) error {
 	m, err := q.AWSPrincipal(ctx, db.AWSPrincipalParams{IdentityID: req.BeneficiaryID, PrincipalKey: &key})
 	switch {
 	case noRows(err):
@@ -50,7 +55,12 @@ func awsTarget(ctx context.Context, q *db.Queries, req db.Request, t *providers.
 // mapping (revocation needs it), so every write path checks this first.
 func awsMapped(ctx context.Context, q *db.Queries, req db.Request, t providers.Target, principal string) (domain.ReasonCode, error) {
 	e, _ := awsiam.ParseEdgeKey(t.EdgeKey) // parsed by awsTarget
-	key := e.UserKey()
+	return mappingActive(ctx, q, req, e.UserKey(), principal)
+}
+
+// mappingActive requires the beneficiary's mapping to the IAM user key to be
+// active now and to name principal (ID-003); shared by the aws and eks hooks.
+func mappingActive(ctx context.Context, q *db.Queries, req db.Request, key, principal string) (domain.ReasonCode, error) {
 	m, err := q.AWSPrincipal(ctx, db.AWSPrincipalParams{IdentityID: req.BeneficiaryID, PrincipalKey: &key})
 	switch {
 	case noRows(err) || (err == nil && (m.Status != "active" || principal == "" || m.ProviderPrincipalID != principal)):
@@ -77,20 +87,29 @@ func (w *Worker) awsPrepare(ctx context.Context, q *db.Queries, req db.Request, 
 // approved one (Codex P2 H3/H4).
 func (w *Worker) awsBeforeApply(ctx context.Context, q *db.Queries, p providers.Provider, t providers.Target, ent domain.Entitlement,
 	req db.Request, opRow db.ProviderOperation) (domain.ReasonCode, error) {
+	principal, err := postPrincipal(opRow)
+	if err != nil {
+		return "", err
+	}
+	if principal != t.PrincipalID {
+		return domain.ReasonExternalPrerequisite, nil
+	}
+	if reason, err := awsMapped(ctx, q, req, t, principal); reason != "" || err != nil {
+		return reason, err
+	}
+	_, reason, err := w.awsReview(ctx, q, p, t, ent, req)
+	return reason, err
+}
+
+// postPrincipal is the principal recorded on an APPLY operation's expected post-state.
+func postPrincipal(opRow db.ProviderOperation) (string, error) {
 	var post struct {
 		PrincipalID string `json:"principal_id"`
 	}
 	if err := json.Unmarshal(opRow.ExpectedPost, &post); err != nil {
 		return "", fmt.Errorf("jobs: APPLY %s expected post-state: %w", opRow.ID, err)
 	}
-	if post.PrincipalID != t.PrincipalID {
-		return domain.ReasonExternalPrerequisite, nil
-	}
-	if reason, err := awsMapped(ctx, q, req, t, post.PrincipalID); reason != "" || err != nil {
-		return reason, err
-	}
-	_, reason, err := w.awsReview(ctx, q, p, t, ent, req)
-	return reason, err
+	return post.PrincipalID, nil
 }
 
 // awsBrokerPolicyProtected guards the broker policy of a custom or assume

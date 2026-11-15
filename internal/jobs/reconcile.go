@@ -289,6 +289,11 @@ func (w *Worker) ProviderDrift(ctx context.Context) (int, error) {
 			continue
 		}
 		diffs, err := p.Reconcile(ctx, providers.Scope{Provider: domain.ProviderKind(s.Provider), ScopeKey: s.ScopeKey})
+		if err == nil && s.Provider == string(domain.ProviderEKS) {
+			var more []providers.Difference
+			more, err = w.eksDrift(ctx, p, s.ScopeKey)
+			diffs = append(diffs, more...)
+		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("reconcile %s/%s: %w", s.Provider, s.ScopeKey, err))
 			continue
