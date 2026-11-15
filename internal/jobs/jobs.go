@@ -252,6 +252,8 @@ func guardReason(err error) domain.ReasonCode {
 		return domain.ReasonAlreadyHasAccess
 	case errors.Is(err, guard.ErrScopeMismatch):
 		return domain.ReasonScopeConflict
+	case errors.Is(err, guard.ErrAdminRequired):
+		return domain.ReasonPolicyDenied
 	}
 	return domain.ReasonOwnershipUnknown
 }
@@ -368,6 +370,29 @@ func (w *Worker) operation(op db.ProviderOperation, kind providers.OpKind, t pro
 		o.Precondition.Hash = *op.ExpectedPreHash
 	}
 	return o
+}
+
+// claim leases op to this step (CAS on the row's lease) so a job and
+// stale-operation recovery never act on one operation at the same time; the
+// loser snoozes. It returns the fresh row and the release to defer. The lease
+// lapses on its own (JobTimeout) if this process dies holding it.
+func (w *Worker) claim(ctx context.Context, op db.ProviderOperation) (db.ProviderOperation, func(), error) {
+	owner := uuid.NewString()
+	lease := w.JobTimeout
+	if lease <= 0 {
+		lease = time.Minute
+	}
+	c, err := w.q().ClaimOperation(ctx, db.ClaimOperationParams{ID: op.ID, Owner: &owner, LeaseSeconds: lease.Seconds()})
+	switch {
+	case noRows(err):
+		return op, func() {}, river.JobSnooze(w.verifyPoll())
+	case err != nil:
+		return op, func() {}, err
+	}
+	return c, func() {
+		// Best effort: an unreleased lease only delays the next actor until it lapses.
+		_ = w.q().ReleaseOperation(context.WithoutCancel(ctx), db.ReleaseOperationParams{ID: op.ID, Owner: &owner})
+	}, nil
 }
 
 func jsonb(v any) []byte {

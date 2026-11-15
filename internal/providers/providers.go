@@ -107,7 +107,12 @@ type Evidence struct {
 // Outcome is what a provider write produced.
 type Outcome string
 
-// Outcomes.
+// Outcomes. Contract (SEC-003): Apply returns OutcomeApplied only when this
+// call created the edge, and OutcomeNoopAlreadyPresent whenever the edge
+// already existed, even if the provider API itself treats the write as an
+// idempotent success. Ownership is decided on that distinction: an adapter
+// that reports an existing edge as Applied makes an out-of-band edge look
+// broker-created. Real adapters get a conformance test for this (Phase 4).
 const (
 	OutcomeApplied            Outcome = "APPLIED"
 	OutcomeNoopAlreadyPresent Outcome = "NOOP_ALREADY_PRESENT"

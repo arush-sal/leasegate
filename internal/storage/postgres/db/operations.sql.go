@@ -12,7 +12,7 @@ import (
 )
 
 const getOperation = `-- name: GetOperation :one
-SELECT id, grant_id, assignment_id, kind, state, edge_key, expected_pre_hash, expected_post, approved_diff_hash, river_job_id, provider_request_id, attempts, last_error, created_at, updated_at FROM provider_operations WHERE id = $1
+SELECT id, grant_id, assignment_id, kind, state, edge_key, expected_pre_hash, expected_post, approved_diff_hash, river_job_id, provider_request_id, attempts, last_error, created_at, updated_at, lease_owner, lease_until FROM provider_operations WHERE id = $1
 `
 
 func (q *Queries) GetOperation(ctx context.Context, id uuid.UUID) (ProviderOperation, error) {
@@ -34,6 +34,8 @@ func (q *Queries) GetOperation(ctx context.Context, id uuid.UUID) (ProviderOpera
 		&i.LastError,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.LeaseOwner,
+		&i.LeaseUntil,
 	)
 	return i, err
 }
@@ -41,7 +43,7 @@ func (q *Queries) GetOperation(ctx context.Context, id uuid.UUID) (ProviderOpera
 const insertOperation = `-- name: InsertOperation :one
 INSERT INTO provider_operations (grant_id, assignment_id, kind, edge_key, expected_pre_hash, expected_post, approved_diff_hash, river_job_id)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-RETURNING id, grant_id, assignment_id, kind, state, edge_key, expected_pre_hash, expected_post, approved_diff_hash, river_job_id, provider_request_id, attempts, last_error, created_at, updated_at
+RETURNING id, grant_id, assignment_id, kind, state, edge_key, expected_pre_hash, expected_post, approved_diff_hash, river_job_id, provider_request_id, attempts, last_error, created_at, updated_at, lease_owner, lease_until
 `
 
 type InsertOperationParams struct {
@@ -83,6 +85,8 @@ func (q *Queries) InsertOperation(ctx context.Context, arg InsertOperationParams
 		&i.LastError,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.LeaseOwner,
+		&i.LeaseUntil,
 	)
 	return i, err
 }
@@ -92,7 +96,7 @@ UPDATE provider_operations SET state = $1, attempts = attempts + 1, updated_at =
   provider_request_id = coalesce($2, provider_request_id),
   last_error = $3
 WHERE id = $4 AND state = $5
-RETURNING id, grant_id, assignment_id, kind, state, edge_key, expected_pre_hash, expected_post, approved_diff_hash, river_job_id, provider_request_id, attempts, last_error, created_at, updated_at
+RETURNING id, grant_id, assignment_id, kind, state, edge_key, expected_pre_hash, expected_post, approved_diff_hash, river_job_id, provider_request_id, attempts, last_error, created_at, updated_at, lease_owner, lease_until
 `
 
 type UpdateOperationStateParams struct {
@@ -128,6 +132,8 @@ func (q *Queries) UpdateOperationState(ctx context.Context, arg UpdateOperationS
 		&i.LastError,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.LeaseOwner,
+		&i.LeaseUntil,
 	)
 	return i, err
 }

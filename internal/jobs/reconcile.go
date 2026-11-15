@@ -17,7 +17,7 @@ import (
 
 // ReconcileResult counts what one reconcile pass did.
 type ReconcileResult struct {
-	Overdue                          []uuid.UUID
+	Overdue, AtRisk                  []uuid.UUID
 	Expired, Revokes, Recovered      int
 	InvitesExpired, DeadLettersSaved int64
 }
@@ -26,6 +26,14 @@ type ReconcileResult struct {
 // their revocation (ADR-0004 item 2); an operator retry does.
 var holdReasons = []string{string(domain.ReasonRevokePermanentFailure), string(domain.ReasonRevokeGuardDenied),
 	string(domain.ReasonAmbiguousOwnership), string(domain.ReasonEvidenceStale)}
+
+// heldReasons are holdReasons plus VERIFY_TIMEOUT: stale-operation recovery
+// leaves all of them to an operator.
+var heldReasons = append([]string{string(domain.ReasonVerifyTimeout)}, holdReasons...)
+
+// atRiskReasons hold a grant before ACTIVE where a write may have landed with
+// no expiry clock running; the detector alerts on them.
+var atRiskReasons = []string{string(domain.ReasonVerifyTimeout), string(domain.ReasonAmbiguousOwnership)}
 
 // revokeCandidatesSQL: unrevoked expired/overdue grants not on hold and with
 // no discarded revoke job. river_job is outside the sqlc schema.
@@ -49,6 +57,8 @@ func (w *Worker) Reconcile(ctx context.Context, c *river.Client[pgx.Tx]) (Reconc
 	var errs []error
 	var err error
 	r.Overdue, err = w.MarkOverdue(ctx)
+	errs = append(errs, err)
+	r.AtRisk, err = w.AlertAtRisk(ctx)
 	errs = append(errs, err)
 	r.Expired, r.Revokes, err = w.enqueueExpired(ctx, c)
 	errs = append(errs, err)
@@ -94,9 +104,40 @@ func (w *Worker) MarkOverdue(ctx context.Context) ([]uuid.UUID, error) {
 	return ids, nil
 }
 
-// RunOverdueDetector is the River-independent loop around MarkOverdue.
-// Failures go to onError (never swallowed) and the loop keeps ticking; it
-// returns an error only for an invalid interval.
+// AlertAtRisk emits a revoke.overdue alert, once per hold, for every grant
+// held before ACTIVE with an at-risk reason (VERIFY_TIMEOUT,
+// AMBIGUOUS_OWNERSHIP): access may exist that no expiry will revoke. Pure SQL
+// plus outbox, like MarkOverdue.
+func (w *Worker) AlertAtRisk(ctx context.Context) ([]uuid.UUID, error) {
+	var ids []uuid.UUID
+	err := w.Store.InTx(ctx, func(ctx context.Context, _ pgx.Tx, q *db.Queries) error {
+		ids = nil
+		rows, err := q.AtRiskGrants(ctx, db.AtRiskGrantsParams{Reasons: atRiskReasons, Topic: audit.TopicRevokeOverdue})
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			if _, err := audit.Emit(ctx, q, audit.Message{Topic: audit.TopicRevokeOverdue, Key: row.ID.String(),
+				Payload: map[string]any{"grant_id": row.ID, "state": row.State, "reason": row.ReasonCode}}); err != nil {
+				return err
+			}
+			ids = append(ids, row.ID)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range ids {
+		w.log().Error("grant held before activation; access may exist", "grant_id", id)
+	}
+	return ids, nil
+}
+
+// RunOverdueDetector is the River-independent loop around MarkOverdue and
+// AlertAtRisk; onOverdue gets both. Failures go to onError (never swallowed)
+// and the loop keeps ticking; it returns an error only for an invalid
+// interval.
 func (w *Worker) RunOverdueDetector(ctx context.Context, every time.Duration, onOverdue func([]uuid.UUID), onError func(error)) error {
 	if every <= 0 {
 		return errors.New("jobs: overdue detector interval must be > 0")
@@ -105,6 +146,8 @@ func (w *Worker) RunOverdueDetector(ctx context.Context, every time.Duration, on
 	defer t.Stop()
 	for {
 		ids, err := w.MarkOverdue(ctx)
+		risk, rerr := w.AlertAtRisk(ctx)
+		ids, err = append(ids, risk...), errors.Join(err, rerr)
 		switch {
 		case err != nil && ctx.Err() == nil && onError != nil:
 			onError(err)
@@ -166,8 +209,7 @@ func (w *Worker) recoverStale(ctx context.Context, c *river.Client[pgx.Tx]) (int
 	if age <= 0 {
 		age = time.Minute
 	}
-	held := append([]string{string(domain.ReasonVerifyTimeout)}, holdReasons...)
-	ids, err := w.q().StaleOperations(ctx, db.StaleOperationsParams{OlderSeconds: age.Seconds(), HeldReasons: held})
+	ids, err := w.q().StaleOperations(ctx, db.StaleOperationsParams{OlderSeconds: age.Seconds(), HeldReasons: heldReasons})
 	if err != nil {
 		return 0, err
 	}

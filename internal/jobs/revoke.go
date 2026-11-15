@@ -134,6 +134,11 @@ func (w *Worker) revokeStep(ctx context.Context, g db.Grant) error {
 	if err != nil || shared {
 		return err
 	}
+	revOp, release, err := w.claim(ctx, revOp)
+	defer release()
+	if err != nil {
+		return err
+	}
 
 	// T-24 / TF-001: narrow Go guard only; fresh eligible evidence and a proven
 	// broker-owned removable edge are required. Stale evidence holds too.
@@ -190,9 +195,10 @@ func (w *Worker) revokeUnowned(ctx context.Context, g db.Grant, p providers.Prov
 	if err != nil && !noRows(err) {
 		return err
 	}
-	if hasApply {
-		// Our own APPLY may have landed: adopt the edge only when readback
-		// shows exactly what we wrote, then revoke it through the guard.
+	if hasApply && applyOp.State == "SENT" {
+		// Our own APPLY was sent and may have landed: adopt the edge only when
+		// readback shows exactly what we wrote, then revoke it through the
+		// guard. An INTENT op never wrote: a present edge is not ours.
 		v, err := p.VerifyApply(ctx, w.operation(applyOp, providers.OpApply, t, ent, g))
 		if err != nil {
 			return err

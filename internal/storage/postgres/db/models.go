@@ -293,6 +293,8 @@ type ProviderOperation struct {
 	LastError         *string
 	CreatedAt         time.Time
 	UpdatedAt         time.Time
+	LeaseOwner        *string
+	LeaseUntil        *time.Time
 }
 
 type Request struct {

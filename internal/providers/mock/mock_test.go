@@ -165,3 +165,24 @@ func TestCallsDoesNotRewriteSharedState(t *testing.T) {
 		t.Fatal("Calls rewrote the state file")
 	}
 }
+
+// Delay("Inspect") returns the observation taken before the sleep, and
+// AfterPreflight fires once Preflight has its evidence.
+func TestInspectDelayAndAfterPreflight(t *testing.T) {
+	ctx := context.Background()
+	p := mock.New("")
+	o := op(providers.OpApply, "e1")
+	p.Delay("Inspect", 200*time.Millisecond)
+	done := make(chan providers.ObservedState)
+	go func() { s, _ := p.Inspect(ctx, o.Target); done <- s }()
+	time.Sleep(50 * time.Millisecond)
+	p.Seed("e1", map[string]string{"permission": "read"})
+	if s := <-done; s.Present {
+		t.Fatal("delayed Inspect did not return the pre-sleep read")
+	}
+	fired := 0
+	p.AfterPreflight = func() { fired++ }
+	if _, err := p.Preflight(ctx, providers.Plan{Operations: []providers.Operation{o}}); err != nil || fired != 1 {
+		t.Fatalf("AfterPreflight fired %d (%v)", fired, err)
+	}
+}
