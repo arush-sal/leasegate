@@ -337,3 +337,54 @@ func TestVerifyTimeoutAlerted(t *testing.T) {
 		t.Fatalf("reconcile re-alerted: %+v %v", res, err)
 	}
 }
+
+// beforeInspect runs hook once, right before the first Inspect: another
+// grant's whole preflight and write land between a pre-read check and the read.
+type beforeInspect struct {
+	providers.Provider
+	once sync.Once
+	hook func()
+}
+
+func (b *beforeInspect) Inspect(c context.Context, t providers.Target) (providers.ObservedState, error) {
+	b.once.Do(b.hook)
+	return b.Provider.Inspect(c, t)
+}
+
+// The in-flight check runs after the edge is read: a second grant that reads
+// the edge after the first grant's write landed (still unverified) waits and
+// shares it. It is never BLOCKED ALREADY_HAS_ACCESS, and the first grant's
+// edge is never recorded OBSERVED (which would strand the first grant in
+// VERIFYING on the live-edge unique index).
+func TestSecondGrantReadsInflightWrite(t *testing.T) {
+	e := jobstest.New(t, "")
+	wa, wb := e.Worker(jobstest.Fast), e.Worker(jobstest.Fast)
+	edge := e.ManageableEdge("read-after")
+	a, b := e.Grant(edge, time.Hour), e.Grant(edge, time.Hour)
+	e.Mock.ReadbackLag(1000)
+	var snooze *river.JobSnoozeError
+	wb.Providers = providers.Registry{domain.ProviderMock: &beforeInspect{Provider: e.Mock, hook: func() {
+		if err := wa.Provision(ctx, a.ID); !errors.As(err, &snooze) {
+			t.Errorf("first grant: want snooze in VERIFYING, got %v", err)
+		}
+	}}}
+	if err := wb.Provision(ctx, b.ID); !errors.As(err, &snooze) {
+		s, r := e.State(b.ID)
+		t.Fatalf("second grant: want snooze while the first APPLY is in flight, got %v (%s/%s)", err, s, r)
+	}
+	if n := e.Count(`SELECT count(*) FROM provider_assignments`); n != 0 {
+		t.Fatal("in-flight edge recorded before verification")
+	}
+	e.Mock.ReadbackLag(0)
+	for _, id := range []uuid.UUID{a.ID, b.ID} {
+		if err := drive(t, wb, id); err != nil {
+			t.Fatal(err)
+		}
+		if s, r := e.State(id); s != string(domain.GrantActive) {
+			t.Fatalf("grant %s %s/%s, want ACTIVE", id, s, r)
+		}
+	}
+	if s := e.Str(`SELECT string_agg(state||':'||broker_created, ',') FROM provider_assignments`); s != "PRESENT_VERIFIED:true" {
+		t.Fatalf("assignments %s", s)
+	}
+}

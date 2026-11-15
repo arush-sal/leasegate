@@ -104,17 +104,20 @@ func (w *Worker) preflight(ctx context.Context, g db.Grant) error {
 	case err != nil:
 		return err
 	}
-	// Before reading the edge: a present edge another grant is still writing
-	// is that grant's, not preexisting access.
+	obs, err := p.Inspect(ctx, t)
+	if err != nil {
+		return w.providerFailure(ctx, g, err, nil)
+	}
+	// After reading the edge, never before: another grant's APPLY op is
+	// committed before its write is sent and stays in flight until the tx
+	// that records the owned assignment, so a present edge it wrote shows up
+	// here as its in-flight op (wait) or its assignment (share), never as
+	// preexisting access.
 	if held, err := w.edgeBusy(ctx, w.q(), g); held || err != nil {
 		if held {
 			return w.block(ctx, g, domain.ReasonScopeConflict, nil, nil)
 		}
 		return err
-	}
-	obs, err := p.Inspect(ctx, t)
-	if err != nil {
-		return w.providerFailure(ctx, g, err, nil)
 	}
 	gop, err := w.guardOp(ctx, g, t, req)
 	if err != nil {
