@@ -1,0 +1,11 @@
+apiVersion: v2
+name: leasegate
+description: LeaseGate time-bound access leases (api, worker, migrate; embedded or standalone UI). Dex and PostgreSQL are external.
+type: application
+version: 0.1.0
+# Must equal the GoReleaser {{ .Version }} of the release this chart ships with (image tags derive from it).
+appVersion: "0.1.0"
+kubeVersion: ">=1.30.0-0"
+home: https://github.com/arush-sal/leasegate
+sources:
+  - https://github.com/arush-sal/leasegate

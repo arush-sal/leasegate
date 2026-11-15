@@ -1,0 +1,9 @@
+{
+  "limits": {
+    "schema_version": "1",
+    "max_duration_seconds": {"github": 86400},
+    "emergency_max_seconds": 3600,
+    "allowed_github_permissions": ["read", "triage", "write"],
+    "approver_group": "group:platform-approvers"
+  }
+}

@@ -1,0 +1,80 @@
+# frontend.mode selects the release variant (spec 11.1):
+#   embedded   - backend image "<tag>-embedded" serves the UI; no web Deployment.
+#   standalone - backend image "<tag>-headless" + separate leasegate-web Deployment; Ingress splits paths.
+frontend:
+  mode: embedded
+
+# Backend image (api, worker, migrate). Tag defaults to appVersion plus "-embedded" / "-headless".
+# Prefer digests in production (GitOps pins sha256); the per-mode digest, when set, wins over tag.
+image:
+  repository: ghcr.io/arush-sal/leasegate
+  tag: ""
+  # Pin per variant: the digest used is the one for frontend.mode (the two images are different builds).
+  embedded: {digest: ""}
+  headless: {digest: ""}
+  pullPolicy: IfNotPresent
+
+web:
+  image:
+    repository: ghcr.io/arush-sal/leasegate-web
+    tag: ""
+    digest: ""
+    pullPolicy: IfNotPresent
+  replicas: 1
+  resources: {}
+
+imagePullSecrets: []
+
+api:
+  replicas: 2
+  resources: {}
+worker:
+  replicas: 1
+  resources: {}
+migrate:
+  enabled: true
+  backoffLimit: 1
+  resources: {}
+
+# External PostgreSQL. No secrets in values: reference an existing Secret holding the connection URL.
+database:
+  existingSecret: ""   # required
+  urlKey: url
+
+# External Dex (Go is the confidential OIDC client).
+dex:
+  issuer: ""            # required, e.g. https://dex.example.com
+  clientId: leasegate
+  clientSecret:
+    existingSecret: ""  # required
+    key: client-secret
+  redirectUrl: ""       # required, https://<host>/auth/callback
+
+serviceAccount:
+  create: true
+  name: ""
+
+service:
+  type: ClusterIP
+  port: 8080
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  host: leasegate.example.com
+  tls:
+    secretName: ""
+
+# Default-deny skeleton. Egress to PostgreSQL/Dex/provider APIs is NOT opened by default:
+# add rules to egress (raw NetworkPolicy egress entries) for your environment.
+networkPolicy:
+  enabled: true
+  ingressFrom: []   # raw "from" entries allowed to reach api/web port, e.g. the ingress controller namespace
+  egress: []
+  dns: {namespace: kube-system, podLabel: kube-dns}   # DNS egress is limited to this namespace and k8s-app label
+
+podAnnotations: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}

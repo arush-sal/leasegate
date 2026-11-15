@@ -1,0 +1,14 @@
+version: "2"
+run:
+  tests: true
+linters:
+  default: standard   # errcheck, govet, ineffassign, staticcheck, unused
+  enable:
+    - revive
+    - gosec
+    - misspell
+    - bodyclose
+  exclusions:
+    presets: [std-error-handling]
+formatters:
+  enable: [gofmt]

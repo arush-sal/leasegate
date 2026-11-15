@@ -1,0 +1,30 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "leasegate.name" . }}-worker
+  labels: {{ include "leasegate.labels" . | nindent 4 }}
+    app.kubernetes.io/component: worker
+spec:
+  replicas: {{ .Values.worker.replicas }}
+  selector:
+    matchLabels: {{ include "leasegate.selector" (dict "Release" .Release "component" "worker") | nindent 6 }}
+  template:
+    metadata:
+      labels: {{ include "leasegate.selector" (dict "Release" .Release "component" "worker") | nindent 8 }}
+      {{- with .Values.podAnnotations }}
+      annotations: {{ toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ include "leasegate.sa" . }}
+      {{- include "leasegate.common" . | nindent 6 }}
+      containers:
+        - name: worker
+          image: {{ include "leasegate.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: [{{ include "leasegate.binary" . | quote }}]
+          args: ["worker"]
+          env: {{ include "leasegate.env" . | nindent 12 }}
+          securityContext: {{ include "leasegate.containerSecurity" . | nindent 12 }}
+          {{- with .Values.worker.resources }}
+          resources: {{ toYaml . | nindent 12 }}
+          {{- end }}

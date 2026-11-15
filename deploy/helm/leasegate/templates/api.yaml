@@ -1,0 +1,45 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "leasegate.name" . }}-api
+  labels: {{ include "leasegate.labels" . | nindent 4 }}
+    app.kubernetes.io/component: api
+spec:
+  replicas: {{ .Values.api.replicas }}
+  selector:
+    matchLabels: {{ include "leasegate.selector" (dict "Release" .Release "component" "api") | nindent 6 }}
+  template:
+    metadata:
+      labels: {{ include "leasegate.selector" (dict "Release" .Release "component" "api") | nindent 8 }}
+      {{- with .Values.podAnnotations }}
+      annotations: {{ toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ include "leasegate.sa" . }}
+      {{- include "leasegate.common" . | nindent 6 }}
+      containers:
+        - name: api
+          image: {{ include "leasegate.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: [{{ include "leasegate.binary" . | quote }}]
+          args: ["serve", "-addr", ":8080"]
+          env: {{ include "leasegate.env" . | nindent 12 }}
+          ports:
+            - {name: http, containerPort: 8080}
+          livenessProbe: {httpGet: {path: /health/live, port: http}}
+          readinessProbe: {httpGet: {path: /health/ready, port: http}}
+          securityContext: {{ include "leasegate.containerSecurity" . | nindent 12 }}
+          {{- with .Values.api.resources }}
+          resources: {{ toYaml . | nindent 12 }}
+          {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "leasegate.name" . }}-api
+  labels: {{ include "leasegate.labels" . | nindent 4 }}
+spec:
+  type: {{ .Values.service.type }}
+  selector: {{ include "leasegate.selector" (dict "Release" .Release "component" "api") | nindent 4 }}
+  ports:
+    - {name: http, port: {{ .Values.service.port }}, targetPort: http}

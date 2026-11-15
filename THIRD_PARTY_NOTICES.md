@@ -1,0 +1,88 @@
+# THIRD_PARTY_NOTICES (DRAFT)
+
+> **DRAFT. NOT FINAL. NOT LEGAL ADVICE.** Generated during Phase 0 (2026-11-15) from lockfiles with
+> `scripts/license-inventory.sh`. It lists only components linked into the `leasegate` Go binary and
+> bundled into the web build. It does not cover container base layers, Dex, PostgreSQL, the docs site or
+> redistributed tools (see `docs/license-risk-matrix.md`). Before any release it must be regenerated from
+> the final artifacts, completed with each upstream LICENSE/NOTICE text, and reviewed by a lawyer.
+> No compliance pass is claimed.
+
+LeaseGate is licensed under the Business Source License 1.1 (see `LICENSE`), which applies only to
+LeaseGate's original source. Each component below stays under its own license; calling the bundle
+BUSL-1.1 does not relicense third-party code. The full license text of each component must ship with each
+release (Go modules: the `LICENSE`/`NOTICE` of the listed version; npm: the package `LICENSE`). The
+minified web bundle strips license comments, so notices must be shipped separately.
+
+## Go standard library and runtime (linked into every binary)
+
+| Component | License | Copyright |
+|---|---|---|
+| Go standard library and runtime (go1.27.4) | BSD-3-Clause | Copyright 2009 The Go Authors |
+
+## Go modules linked into the binary (38)
+
+Found with `go list -deps` over `./cmd/... ./internal/... ./policies/...`; licenses via go-licenses v2.0.1.
+"see upstream" = the LICENSE text has no copyright line; take it from the upstream repository and its
+`NOTICE` (present for `coreos/go-oidc` and `go.yaml.in/yaml`, which must be preserved).
+
+| Module | Version | License (SPDX) | Copyright |
+|---|---|---|---|
+| github.com/agnivade/levenshtein | v1.2.2 | MIT | Copyright (c) 2015 Agniva De Sarker |
+| github.com/cespare/xxhash/v2 | v2.3.0 | MIT | Copyright (c) 2016 Caleb Spare |
+| github.com/coreos/go-oidc/v3 | v3.21.0 | Apache-2.0 | see upstream LICENSE/NOTICE |
+| github.com/gobwas/glob | v1.1.0 | MIT | Copyright (c) 2016 Sergey Kamardin |
+| github.com/go-jose/go-jose/v4 | v4.1.9 | Apache-2.0 + BSD-3-Clause | see upstream LICENSE/NOTICE |
+| github.com/google/uuid | v1.6.0 | BSD-3-Clause | Copyright (c) 2009,2014 Google Inc. All rights reserved. |
+| github.com/jackc/pgpassfile | v1.0.0 | MIT | Copyright (c) 2019 Jack Christensen |
+| github.com/jackc/pgservicefile | v0.0.0-20240606120523-5a60cdf6a761 | MIT | Copyright (c) 2020 Jack Christensen |
+| github.com/jackc/pgx/v5 | v5.13.0 | MIT | Copyright (c) 2013-2021 Jack Christensen |
+| github.com/jackc/puddle/v2 | v2.2.3 | MIT | Copyright (c) 2018 Jack Christensen |
+| github.com/lestrrat-go/blackmagic | v1.0.4 | MIT | Copyright (c) 2021 lestrrat-go |
+| github.com/lestrrat-go/dsig | v1.4.0 | MIT | Copyright (c) 2025 lestrrat-go |
+| github.com/lestrrat-go/httpcc | v1.0.1 | MIT | Copyright (c) 2020 lestrrat-go |
+| github.com/lestrrat-go/httprc/v3 | v3.0.6 | MIT | Copyright (c) 2022 lestrrat |
+| github.com/lestrrat-go/jwx/v3 | v3.4.0 | MIT | Copyright (c) 2015 lestrrat |
+| github.com/lestrrat-go/option/v2 | v2.0.0 | MIT | Copyright (c) 2021 lestrrat-go |
+| github.com/open-policy-agent/opa | v1.22.4 | Apache-2.0 + BSD-3-Clause | see upstream LICENSE/NOTICE |
+| github.com/riverqueue/river/riverdriver/riverpgxv5 | v0.51.2 | MPL-2.0 | see upstream LICENSE/NOTICE |
+| github.com/riverqueue/river/riverdriver | v0.51.2 | MPL-2.0 | see upstream LICENSE/NOTICE |
+| github.com/riverqueue/river/rivershared | v0.51.2 | MPL-2.0 | see upstream LICENSE/NOTICE |
+| github.com/riverqueue/river/rivertype | v0.51.2 | MPL-2.0 | see upstream LICENSE/NOTICE |
+| github.com/riverqueue/river | v0.51.2 | MPL-2.0 | see upstream LICENSE/NOTICE |
+| github.com/sirupsen/logrus | v1.10.2 | MIT | Copyright (c) 2014 Simon Eskildsen |
+| github.com/tidwall/gjson | v1.20.3 | MIT | Copyright (c) 2016 Josh Baker |
+| github.com/tidwall/match | v1.2.0 | MIT | Copyright (c) 2016 Josh Baker |
+| github.com/tidwall/pretty | v1.3.0 | MIT | Copyright (c) 2017 Josh Baker |
+| github.com/tidwall/sjson | v1.2.9 | MIT | Copyright (c) 2016 Josh Baker |
+| github.com/valyala/fastjson | v1.6.10 | MIT | Copyright (c) 2018 Aliaksandr Valialkin |
+| github.com/vektah/gqlparser/v2 | v2.5.64 | MIT | Copyright (c) 2018 Adam Scarr |
+| github.com/xeipuuv/gojsonpointer | v0.0.0-20190905194746-02993c407bfb | Apache-2.0 | see upstream LICENSE/NOTICE |
+| github.com/xeipuuv/gojsonreference | v0.0.0-20180127040603-bd5ef7bd5415 | Apache-2.0 | see upstream LICENSE/NOTICE |
+| github.com/yashtewari/glob-intersection | v0.2.0 | Apache-2.0 | see upstream LICENSE/NOTICE |
+| golang.org/x/oauth2 | v0.38.0 | BSD-3-Clause | Copyright 2009 The Go Authors. |
+| golang.org/x/sync | v0.25.0 | BSD-3-Clause | Copyright 2009 The Go Authors. |
+| golang.org/x/sys | v0.50.0 | BSD-3-Clause | Copyright 2009 The Go Authors. |
+| golang.org/x/text | v0.44.0 | BSD-3-Clause | Copyright 2009 The Go Authors. |
+| google.golang.org/protobuf | v1.36.12 | BSD-3-Clause | Copyright (c) 2018 The Go Authors. All rights reserved. |
+| go.yaml.in/yaml/v3 | v3.0.6 | MIT AND Apache-2.0 | see upstream LICENSE/NOTICE |
+
+MPL-2.0 (River, 5 modules): Source Code Form is at https://github.com/riverqueue/river, tag `v0.51.2`
+(sub-modules `riverdriver/v0.51.2`, `riverdriver/riverpgxv5/v0.51.2`, `rivershared/v0.51.2`,
+`rivertype/v0.51.2`). LeaseGate does not modify these files. Any future modification of a River file must
+be published under MPL-2.0.
+
+## npm packages bundled into the web build (8)
+
+From `apps/web/package-lock.json`; the bundled set was determined from a sourcemap build of
+`build:standalone` (Vite 8.3.8).
+
+| Package | Version | License (SPDX) | Copyright |
+|---|---|---|---|
+| @radix-ui/react-compose-refs | 1.1.5 | MIT | Copyright (c) 2022 WorkOS |
+| @radix-ui/react-slot | 1.5.0 | MIT | Copyright (c) 2022 WorkOS |
+| class-variance-authority | 0.7.1 | Apache-2.0 | Copyright 2022 Joe Bell |
+| clsx | 2.1.1 | MIT | Copyright (c) Luke Edwards |
+| react-dom | 19.3.1 | MIT | Copyright (c) Meta Platforms, Inc. and affiliates. |
+| react | 19.3.1 | MIT | Copyright (c) Meta Platforms, Inc. and affiliates. |
+| scheduler | 0.28.0 | MIT | Copyright (c) Meta Platforms, Inc. and affiliates. |
+| tailwind-merge | 3.7.0 | MIT | Copyright (c) 2021 Dany Castillo |
