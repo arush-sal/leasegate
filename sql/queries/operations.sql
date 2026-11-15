@@ -12,3 +12,11 @@ UPDATE provider_operations SET state = @to_state, attempts = attempts + 1, updat
   last_error = sqlc.narg(last_error)
 WHERE id = @id AND state = @from_state
 RETURNING *;
+
+-- name: RecordOperationOutcome :one
+-- The APPLY's provider call returned success (or operation-bound creation
+-- evidence): the only proof its edge may be recorded as broker-created.
+UPDATE provider_operations SET outcome = @outcome, updated_at = now(),
+  provider_request_id = coalesce(sqlc.narg(provider_request_id), provider_request_id)
+WHERE id = @id AND kind = 'APPLY' AND state = 'SENT' AND outcome IS NULL
+RETURNING *;

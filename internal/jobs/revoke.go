@@ -196,14 +196,15 @@ func (w *Worker) revokeUnowned(ctx context.Context, g db.Grant, p providers.Prov
 		return err
 	}
 	if hasApply && applyOp.State == "SENT" {
-		// Our own APPLY was sent and may have landed: adopt the edge only when
-		// readback shows exactly what we wrote, then revoke it through the
-		// guard. An INTENT op never wrote: a present edge is not ours.
+		// Our own APPLY may have landed: adopt the edge only with proof of our
+		// write (recorded outcome or creation evidence) and a readback showing
+		// exactly what we wrote, then revoke it through the guard. Anything
+		// else present is not ours (SEC-003).
 		v, err := p.VerifyApply(ctx, w.operation(applyOp, providers.OpApply, t, ent, g))
 		if err != nil {
 			return err
 		}
-		if v.Present && v.MatchesExpected {
+		if v.Present && v.MatchesExpected && applied(applyOp, v.Observed) {
 			now := w.now()
 			return w.Store.InTx(ctx, func(ctx context.Context, _ pgx.Tx, q *db.Queries) error {
 				if err := q.LockEdge(ctx, g.EdgeKey); err != nil {

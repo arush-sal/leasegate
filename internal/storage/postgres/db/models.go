@@ -295,6 +295,7 @@ type ProviderOperation struct {
 	UpdatedAt         time.Time
 	LeaseOwner        *string
 	LeaseUntil        *time.Time
+	Outcome           *string
 }
 
 type Request struct {

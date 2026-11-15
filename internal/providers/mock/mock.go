@@ -1,6 +1,6 @@
 // Package mock is the Phase 1 provider: in-memory, or backed by a JSON file
 // (atomic rename) so a killed worker process and the test share state (T-25).
-// It returns observations only, like a real adapter. Test hooks: AfterApply,
+// It returns observations only, like a real adapter. Test hooks: BeforeApply, AfterApply,
 // AfterPreflight, FailNext, ReadbackLag, Outcome, AttrDrift, Accept, Seed, Delay and call
 // counters.
 package mock
@@ -18,6 +18,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/arush-sal/leasegate/internal/providers"
 )
 
@@ -27,6 +29,7 @@ type Edge struct {
 	Attributes map[string]string `json:"attributes,omitempty"`
 	Invitation string            `json:"invitation,omitempty"` // pending invite id
 	Pending    map[string]string `json:"pending,omitempty"`    // attributes once the invite is accepted
+	CreatedBy  uuid.UUID         `json:"created_by,omitzero"`  // the Apply operation that created it (creation evidence)
 }
 
 // state is everything shared through the file.
@@ -43,6 +46,10 @@ type state struct {
 // across processes the file is last-writer-wins.
 // ponytail: no cross-process lock; tests run one writer process at a time.
 type Provider struct {
+	// BeforeApply runs when Apply is called, before it touches the edge (a
+	// test helper process calls os.Exit here: the write marker is persisted,
+	// the write never happens).
+	BeforeApply func(providers.Operation)
 	// AfterApply runs after Apply mutated the edge and saved, before it
 	// returns (a test helper process calls os.Exit here).
 	AfterApply func(providers.Operation)
@@ -144,11 +151,12 @@ func hash(attrs map[string]string) string {
 	return fmt.Sprintf("sha256:%x", h.Sum(nil))
 }
 
-func observe(t providers.Target, present bool, attrs map[string]string) providers.ObservedState {
+func observe(t providers.Target, present bool, e *Edge) providers.ObservedState {
 	o := providers.ObservedState{Target: t, Present: present, ObservedAt: time.Now()}
 	if present {
-		o.Attributes = maps.Clone(attrs)
-		o.Hash = hash(attrs)
+		o.Attributes = maps.Clone(e.Attributes)
+		o.Hash = hash(e.Attributes)
+		o.CreatedByOperation = e.CreatedBy
 	}
 	return o
 }
@@ -176,7 +184,7 @@ func (p *Provider) Inspect(_ context.Context, t providers.Target) (o providers.O
 	var delay time.Duration
 	err = p.do("Inspect", func(s *state) error {
 		e := edgeOf(s, t.EdgeKey)
-		o = observe(t, e.Present, e.Attributes)
+		o = observe(t, e.Present, e)
 		delay = time.Duration(s.Delay["Inspect"])
 		return nil
 	})
@@ -207,7 +215,7 @@ func (p *Provider) Preflight(_ context.Context, pl providers.Plan) (ev providers
 		}
 		t := pl.Operations[0].Target
 		e := edgeOf(s, t.EdgeKey)
-		ev.Observed = observe(t, e.Present, e.Attributes)
+		ev.Observed = observe(t, e.Present, e)
 		ev.Digest = hash(map[string]string{"edge": t.EdgeKey, "present": fmt.Sprint(e.Present), "hash": ev.Observed.Hash})
 		return nil
 	})
@@ -219,6 +227,9 @@ func (p *Provider) Preflight(_ context.Context, pl providers.Plan) (ev providers
 
 // Apply implements providers.Provider (idempotent).
 func (p *Provider) Apply(_ context.Context, op providers.Operation) (r providers.OperationResult, err error) {
+	if p.BeforeApply != nil {
+		p.BeforeApply(op)
+	}
 	var delay time.Duration
 	err = p.do("Apply", func(s *state) error {
 		e := edgeOf(s, op.Target.EdgeKey)
@@ -228,11 +239,11 @@ func (p *Provider) Apply(_ context.Context, op providers.Operation) (r providers
 			r.Outcome = providers.OutcomeNoopAlreadyPresent
 		case s.Invite:
 			if e.Invitation == "" {
-				e.Invitation, e.Pending = "inv-"+op.ID.String(), expected(op)
+				e.Invitation, e.Pending, e.CreatedBy = "inv-"+op.ID.String(), expected(op), op.ID
 			}
 			r = providers.OperationResult{Outcome: providers.OutcomeInvited, InvitationID: e.Invitation}
 		default:
-			e.Present, e.Attributes = true, expected(op)
+			e.Present, e.Attributes, e.CreatedBy = true, expected(op), op.ID
 			r.Outcome = providers.OutcomeApplied
 		}
 		r.ProviderRequestID = "mock-" + op.ID.String()
@@ -257,7 +268,7 @@ func (p *Provider) verify(kind string, op providers.Operation, lagged bool) (v p
 			present = lagged
 		}
 		v.Present = present
-		v.Observed = observe(op.Target, present, e.Attributes)
+		v.Observed = observe(op.Target, present, e)
 		v.MatchesExpected = present && e.Present && maps.Equal(e.Attributes, expected(op))
 		return nil
 	})

@@ -42,12 +42,20 @@ type Resource struct {
 }
 
 // ObservedState is a provider readback of one target.
+//
+// CreatedByOperation is optional operation-bound creation evidence: the
+// Operation.ID the provider itself attributes the edge's creation to (an
+// idempotency or creation token). Zero means the provider cannot tell; real
+// adapters may never set it. It is the only proof of broker creation for an
+// APPLY whose result was never recorded (a crash or error around the call);
+// without it such an edge is never adopted (SEC-003).
 type ObservedState struct {
-	Target     Target
-	Present    bool
-	Attributes map[string]string
-	Hash       string
-	ObservedAt time.Time
+	Target             Target
+	Present            bool
+	Attributes         map[string]string
+	Hash               string
+	ObservedAt         time.Time
+	CreatedByOperation uuid.UUID
 }
 
 // ApprovedRequest is the immutable approved grant handed to Plan.

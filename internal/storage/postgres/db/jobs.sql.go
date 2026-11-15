@@ -127,7 +127,7 @@ const claimOperation = `-- name: ClaimOperation :one
 UPDATE provider_operations SET lease_owner = $1, updated_at = now(),
   lease_until = now() + make_interval(secs => $2::float8)
 WHERE id = $3 AND (lease_until IS NULL OR lease_until < now())
-RETURNING id, grant_id, assignment_id, kind, state, edge_key, expected_pre_hash, expected_post, approved_diff_hash, river_job_id, provider_request_id, attempts, last_error, created_at, updated_at, lease_owner, lease_until
+RETURNING id, grant_id, assignment_id, kind, state, edge_key, expected_pre_hash, expected_post, approved_diff_hash, river_job_id, provider_request_id, attempts, last_error, created_at, updated_at, lease_owner, lease_until, outcome
 `
 
 type ClaimOperationParams struct {
@@ -159,6 +159,7 @@ func (q *Queries) ClaimOperation(ctx context.Context, arg ClaimOperationParams) 
 		&i.UpdatedAt,
 		&i.LeaseOwner,
 		&i.LeaseUntil,
+		&i.Outcome,
 	)
 	return i, err
 }
@@ -482,7 +483,7 @@ func (q *Queries) InsertInvite(ctx context.Context, arg InsertInviteParams) erro
 }
 
 const latestOperation = `-- name: LatestOperation :one
-SELECT id, grant_id, assignment_id, kind, state, edge_key, expected_pre_hash, expected_post, approved_diff_hash, river_job_id, provider_request_id, attempts, last_error, created_at, updated_at, lease_owner, lease_until FROM provider_operations WHERE grant_id = $1 AND kind = $2 ORDER BY created_at DESC, id DESC LIMIT 1
+SELECT id, grant_id, assignment_id, kind, state, edge_key, expected_pre_hash, expected_post, approved_diff_hash, river_job_id, provider_request_id, attempts, last_error, created_at, updated_at, lease_owner, lease_until, outcome FROM provider_operations WHERE grant_id = $1 AND kind = $2 ORDER BY created_at DESC, id DESC LIMIT 1
 `
 
 type LatestOperationParams struct {
@@ -511,6 +512,7 @@ func (q *Queries) LatestOperation(ctx context.Context, arg LatestOperationParams
 		&i.UpdatedAt,
 		&i.LeaseOwner,
 		&i.LeaseUntil,
+		&i.Outcome,
 	)
 	return i, err
 }

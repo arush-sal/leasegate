@@ -12,7 +12,7 @@ import (
 )
 
 const getOperation = `-- name: GetOperation :one
-SELECT id, grant_id, assignment_id, kind, state, edge_key, expected_pre_hash, expected_post, approved_diff_hash, river_job_id, provider_request_id, attempts, last_error, created_at, updated_at, lease_owner, lease_until FROM provider_operations WHERE id = $1
+SELECT id, grant_id, assignment_id, kind, state, edge_key, expected_pre_hash, expected_post, approved_diff_hash, river_job_id, provider_request_id, attempts, last_error, created_at, updated_at, lease_owner, lease_until, outcome FROM provider_operations WHERE id = $1
 `
 
 func (q *Queries) GetOperation(ctx context.Context, id uuid.UUID) (ProviderOperation, error) {
@@ -36,6 +36,7 @@ func (q *Queries) GetOperation(ctx context.Context, id uuid.UUID) (ProviderOpera
 		&i.UpdatedAt,
 		&i.LeaseOwner,
 		&i.LeaseUntil,
+		&i.Outcome,
 	)
 	return i, err
 }
@@ -43,7 +44,7 @@ func (q *Queries) GetOperation(ctx context.Context, id uuid.UUID) (ProviderOpera
 const insertOperation = `-- name: InsertOperation :one
 INSERT INTO provider_operations (grant_id, assignment_id, kind, edge_key, expected_pre_hash, expected_post, approved_diff_hash, river_job_id)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-RETURNING id, grant_id, assignment_id, kind, state, edge_key, expected_pre_hash, expected_post, approved_diff_hash, river_job_id, provider_request_id, attempts, last_error, created_at, updated_at, lease_owner, lease_until
+RETURNING id, grant_id, assignment_id, kind, state, edge_key, expected_pre_hash, expected_post, approved_diff_hash, river_job_id, provider_request_id, attempts, last_error, created_at, updated_at, lease_owner, lease_until, outcome
 `
 
 type InsertOperationParams struct {
@@ -87,6 +88,48 @@ func (q *Queries) InsertOperation(ctx context.Context, arg InsertOperationParams
 		&i.UpdatedAt,
 		&i.LeaseOwner,
 		&i.LeaseUntil,
+		&i.Outcome,
+	)
+	return i, err
+}
+
+const recordOperationOutcome = `-- name: RecordOperationOutcome :one
+UPDATE provider_operations SET outcome = $1, updated_at = now(),
+  provider_request_id = coalesce($2, provider_request_id)
+WHERE id = $3 AND kind = 'APPLY' AND state = 'SENT' AND outcome IS NULL
+RETURNING id, grant_id, assignment_id, kind, state, edge_key, expected_pre_hash, expected_post, approved_diff_hash, river_job_id, provider_request_id, attempts, last_error, created_at, updated_at, lease_owner, lease_until, outcome
+`
+
+type RecordOperationOutcomeParams struct {
+	Outcome           *string
+	ProviderRequestID *string
+	ID                uuid.UUID
+}
+
+// The APPLY's provider call returned success (or operation-bound creation
+// evidence): the only proof its edge may be recorded as broker-created.
+func (q *Queries) RecordOperationOutcome(ctx context.Context, arg RecordOperationOutcomeParams) (ProviderOperation, error) {
+	row := q.db.QueryRow(ctx, recordOperationOutcome, arg.Outcome, arg.ProviderRequestID, arg.ID)
+	var i ProviderOperation
+	err := row.Scan(
+		&i.ID,
+		&i.GrantID,
+		&i.AssignmentID,
+		&i.Kind,
+		&i.State,
+		&i.EdgeKey,
+		&i.ExpectedPreHash,
+		&i.ExpectedPost,
+		&i.ApprovedDiffHash,
+		&i.RiverJobID,
+		&i.ProviderRequestID,
+		&i.Attempts,
+		&i.LastError,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.LeaseOwner,
+		&i.LeaseUntil,
+		&i.Outcome,
 	)
 	return i, err
 }
@@ -96,7 +139,7 @@ UPDATE provider_operations SET state = $1, attempts = attempts + 1, updated_at =
   provider_request_id = coalesce($2, provider_request_id),
   last_error = $3
 WHERE id = $4 AND state = $5
-RETURNING id, grant_id, assignment_id, kind, state, edge_key, expected_pre_hash, expected_post, approved_diff_hash, river_job_id, provider_request_id, attempts, last_error, created_at, updated_at, lease_owner, lease_until
+RETURNING id, grant_id, assignment_id, kind, state, edge_key, expected_pre_hash, expected_post, approved_diff_hash, river_job_id, provider_request_id, attempts, last_error, created_at, updated_at, lease_owner, lease_until, outcome
 `
 
 type UpdateOperationStateParams struct {
@@ -134,6 +177,7 @@ func (q *Queries) UpdateOperationState(ctx context.Context, arg UpdateOperationS
 		&i.UpdatedAt,
 		&i.LeaseOwner,
 		&i.LeaseUntil,
+		&i.Outcome,
 	)
 	return i, err
 }
