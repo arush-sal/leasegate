@@ -25,6 +25,7 @@ tenant), `DONE`.
 | OPS-001 | SPIKE (SQL overdue detector, priority revoke after restart) | internal/jobs |
 | REL-001 | SPIKE (local; WS-G merged) | .goreleaser.yaml, Makefile |
 | REL-002 | SPIKE (local; WS-G merged) | deploy/helm |
+| FLOW-001..005, CORE-003/004, ID-004 (channels) | P5 FAKE (portal, Slack and Jira intake to verified REVOKED; portal + Slack approvals through one server-side authz path; approval deadline enforced at approve and by the sweep; emergency 3600 s + daily cap in OPA and Go under lock; extension = new approval; surrender = immediate revoke; outbox email/Slack/Jira sinks, at least once) / PENDING-TENANT (real Slack, Jira, SMTP) | internal/api, internal/channels, internal/notify, internal/jobs, migrations/00013_phase5.sql |
 | GATE-001 | REDEFINED by owner: prove discovery-tag + admin-selection classification (mock proven; real provider tags pending GATE-002..004) | ADR-0012 |
 | GATE-002..004 | PENDING-SANDBOX | tests/sandbox/README.md |
 | GATE-005 | SPIKE (mock) + PENDING real tenant | internal/auth, tests/sandbox |
@@ -47,6 +48,12 @@ T-22, T-23; GH-001..025, ID-003 (GitHub user id from the OAuth link), TF-001 (re
 on live readback, org/team admin selection incl. temp teams), SEC-003 (no claim of preexisting or
 unattributable access), CORE-005. Exit gate PENDING-SANDBOX (GATE-004): needs a GitHub sandbox org, an
 installed GitHub App and written mutation authorization. Report: `docs/phase-reports/phase-4.md`.
+
+Phase 5 (httptest Slack/Jira, Mailpit SMTP capture, PostgreSQL integration): T-05, T-29; FLOW-001..005,
+CORE-003/004, ID-004 (Slack user id via portal link code or admin-verified mapping; Jira actor = signed
+initiating user via verified mapping), SEC-001/003 (channel secrets server-only; email links only). Exit gate
+PENDING-TENANT: needs a Slack workspace/app, a Jira site, an SMTP relay and written authorization. Report:
+`docs/phase-reports/phase-5.md`.
 
 Spec tests covered by Phase 0 spikes: T-01, T-02, T-24, T-25 (job-level), T-29, T-31.
 All others NOT STARTED.
