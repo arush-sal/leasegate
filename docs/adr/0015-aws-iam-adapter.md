@@ -28,9 +28,13 @@ owner-provided sandbox account and written mutation authorization and stays PEND
 4. **Broker-owned policies** live under `/leasegate/` with name
    `leasegate-<16 hex content hash>-<8 hex unique-ID hash>` (content: document hash; for role assumption the
    role key hash, so the policy is found if the role is deleted) and tags `leasegate:owner=leasegate` and
-   `leasegate:operation-id=<APPLY op>`. The operation tag is creation evidence (`CreatedByOperation`): a
-   crash between create, attach and the recorded outcome is recovered as ours; a policy tagged by another
-   operation is never adopted (permanent error). Revoke detaches, deletes non-default versions, deletes
+   `leasegate:operation-id=<APPLY op>`. The operation tag proves who created the *policy*, never who
+   attached it, so it is not reported as `CreatedByOperation` (Codex P2 H2): a retry of the same operation
+   before the attach reuses its own unattached policy; a crash after the attach (before the recorded
+   outcome) holds `AMBIGUOUS_OWNERSHIP`; a policy tagged by another operation is never adopted (permanent
+   error). The broker policy is not a canonical parent of its edge (its ARN depends on the principal), so
+   the worker checks it separately before revoke: once discovered with the protect tag or an admin
+   `EXCLUDED` selection it is never detached or deleted (`REVOKE_GUARD_DENIED` hold, Codex P2 H1). Revoke detaches, deletes non-default versions, deletes
    the policy if nothing else is attached; a failed cleanup leaves an unattached (powerless) policy that
    Reconcile reports as `BROKER_POLICY_ORPHAN`.
 5. **Trust is read, never edited.** Role assumption requires `DELEGATES_TO_ACCOUNT`; `NAMES_PRINCIPAL` is
@@ -38,15 +42,21 @@ owner-provided sandbox account and written mutation authorization and stays PEND
    (`EXTERNAL_PREREQUISITE`, T-06).
 6. **Review binding.** `awsiam.BuildReview` is the only review builder: the API feeds it discovery
    metadata, the worker feeds it live readback (`Provider.Review`) at preflight. Equal evidence gives an
-   equal digest. Preflight blocks `SCOPE_CONFLICT` unless the approval stores exactly that digest and, when
-   the review requires it, the approver's acknowledgment. The live review is handed to provision policy
+   equal digest. Preflight, and again every APPLY write including retries (Codex P2 H3), blocks
+   `SCOPE_CONFLICT` unless the approval stores exactly that digest and, when the review requires it, the
+   approver's acknowledgment. Every APPLY write also requires the beneficiary's mapping to be active and
+   to name the principal recorded on the operation (`EXTERNAL_PREREQUISITE` otherwise, Codex P2 H4); a
+   revoked mapping is only used to revoke. The live review is handed to provision policy
    (`jobs.Provision.IAM`).
 7. **Static analysis is advisory** (`internal/iampolicy`, no SDK): anything undecidable is
    `UNVERIFIED_SCOPE` or another acknowledgment-requiring warning; broader-than-requested uses a sound (not
    complete) glob containment test. The simulator hook (`SimulateCustomPolicy`) never clears a warning.
 8. **Residual exposure** (IAM-005, T-08): role grants report `STS_SESSION` up to the role's
-   `MaxSessionDuration` (12 h when unknown); policies allowing `sts:AssumeRole` report 12 h; other
-   user-direct grants report `PROPAGATION` with residual beyond propagation UNVERIFIED. Sessions are never
+   `MaxSessionDuration` (12 h when unknown); policies allowing `sts:AssumeRole`, or any Allow `NotAction`
+   statement (eligibility uncertain), report 12 h; other user-direct grants report `PROPAGATION` with
+   residual beyond propagation UNVERIFIED. The API discloses this for a grant never activated; once a grant
+   was active it discloses the 12 h STS maximum, because historical bounds are not persisted and the live
+   review may have narrowed since (Codex P2 M1; list and detail responses, M3). Sessions are never
    invalidated.
 9. **No adapter-side retries.** Eventual consistency is handled by the worker's readback loop
    (`VerifyTimeout`); errors with transient AWS codes, server faults or no API code are retried, every

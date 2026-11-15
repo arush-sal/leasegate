@@ -87,3 +87,23 @@ Final core run at `b733f1f` (Codex fix merges), in the `phase-1` worktree:
 `leasegate version` / `leasegate-headless version`: commit `b733f1f`, policy
 `sha256:8849315756df20da36effb6e87b69c9b4ad2353751daf705c622c75525dd6ae2`, `ui=embedded` / `ui=headless`.
 `release-proof` and `docs` were not rerun after the Codex fix merges (no release/docs inputs changed).
+
+## 2026-11-15 Phase 2 run
+
+Source: `phase-2` at `a0e9d04` (Codex review fixes), in the `phase-2` worktree. One run, no reruns. No AWS
+call of any kind: the IAM adapter ran against `iamfake` only; no credentials exist.
+
+| Command | Exit |
+|---|---|
+| `make check-generated` | 0 |
+| `make lint` | 0 |
+| `make test` | 0 |
+| `make test-policy` | 0 |
+| `make test-integration` | 0 |
+| `make security` | 0 |
+| `make build` | 0 |
+
+`opa test` 52/52. Integration ran headless and `embedded_ui` against throwaway `postgres:18.7` on 127.0.0.1
+(containers removed). `dist/leasegate version`: commit `a0e9d04`, policy
+`sha256:628122ccad27a276fb41a9092e1cc833377539aaaac1795af024031d259829f6`. Not run: `test-aws-local`
+(optional LocalStack), `test-dex`, `release-proof`, `docs`, `build-chart`.
