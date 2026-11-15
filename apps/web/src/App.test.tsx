@@ -11,7 +11,7 @@ const json = (status: number, body: unknown) => ({ ok: status < 400, status, jso
 const me = { sub: "u1", email: "a@example.com", roles: ["requester", "approver"], csrf_token: "tok-9" };
 
 function stub(routes: Record<string, unknown>) {
-  const all = { "/api/v1/grants": json(200, { items: [] }), ...routes };
+  const all: Record<string, unknown> = { "/api/v1/grants": json(200, { items: [] }), ...routes };
   const f = vi.fn(async (url: string) => (url in all ? all[url] : json(404, {})));
   vi.stubGlobal("fetch", f);
   return f;
