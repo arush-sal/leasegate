@@ -115,6 +115,7 @@ type accepted struct {
 	Status      string     `json:"status"`
 	RequestID   *uuid.UUID `json:"request_id,omitempty"`
 	GrantID     *uuid.UUID `json:"grant_id,omitempty"`
+	EntityID    *uuid.UUID `json:"entity_id,omitempty"` // configuration writes: the scope, resource or mapping
 }
 
 var errReplay = errors.New("api: idempotency key already claimed")

@@ -28,6 +28,7 @@ import (
 	"github.com/arush-sal/leasegate/internal/domain"
 	"github.com/arush-sal/leasegate/internal/observability"
 	"github.com/arush-sal/leasegate/internal/policy"
+	"github.com/arush-sal/leasegate/internal/providers/awsiam"
 	"github.com/arush-sal/leasegate/internal/storage/postgres"
 )
 
@@ -57,6 +58,7 @@ type JobInserter interface {
 type Authorizer interface {
 	Authorize(ctx context.Context, actor policy.Actor, req policy.Request) (policy.Decision, error)
 	AuthorizeApproval(ctx context.Context, actor policy.Actor, ap policy.Approval) (policy.Decision, error)
+	AuthorizeConfiguration(ctx context.Context, actor policy.Actor, c policy.Configuration) (policy.Decision, error)
 }
 
 // Deps are the API's collaborators. Store, Authz and Jobs are only touched
@@ -72,6 +74,9 @@ type Deps struct {
 	Version, Commit, UIMode string
 	DefaultDuration         time.Duration // FLOW-001 request default (6h)
 	WritesPerMinute         int           // per actor; <= 0 means 30
+	EvidenceTTL             time.Duration // guard evidence TTL for read-time eligibility; <= 0 means 24h
+	Catalog                 []CatalogItem // requestable catalog (LoadCatalog(policies.Bundle))
+	BuildReview             ReviewBuilder // nil means awsiam.BuildReview
 }
 
 // Route is one served method + pattern (OpenAPI contract test).
@@ -108,22 +113,16 @@ var table = []route{
 	{http.MethodPost, "/api/v1/admin/emergency-grants", adminOnly, (*server).createEmergencyGrant},
 	{http.MethodGet, "/api/v1/audit", auditReaders, (*server).listAudit},
 	{http.MethodGet, "/api/v1/operations/{id}", nil, (*server).getOperation},
-	// Phase 2 contract stubs (workstream B implements; deny until then).
-	{http.MethodGet, "/api/v1/catalog", nil, (*server).notImplemented},
-	{http.MethodGet, "/api/v1/resources", nil, (*server).notImplemented},
-	{http.MethodGet, "/api/v1/iam/policy-analysis", requesterOrAdmin, (*server).notImplemented},
-	{http.MethodPost, "/api/v1/admin/resources/{id}/selection", adminOnly, (*server).notImplemented},
-	{http.MethodGet, "/api/v1/admin/scopes", adminOnly, (*server).notImplemented},
-	{http.MethodPost, "/api/v1/admin/scopes", adminOnly, (*server).notImplemented},
-	{http.MethodGet, "/api/v1/admin/identities", adminOnly, (*server).notImplemented},
-	{http.MethodGet, "/api/v1/admin/identity-mappings", adminOnly, (*server).notImplemented},
-	{http.MethodPost, "/api/v1/admin/identity-mappings", adminOnly, (*server).notImplemented},
-	{http.MethodPost, "/api/v1/admin/identity-mappings/{id}/revoke", adminOnly, (*server).notImplemented},
-}
-
-// notImplemented denies a Phase 2 route until its workstream lands.
-func (*server) notImplemented(http.ResponseWriter, *http.Request, session.Principal) error {
-	return errf(http.StatusForbidden, domain.ErrCodeNotAuthorized, "not implemented")
+	{http.MethodGet, "/api/v1/catalog", nil, (*server).listCatalog},
+	{http.MethodGet, "/api/v1/resources", nil, (*server).listResources},
+	{http.MethodGet, "/api/v1/iam/policy-analysis", requesterOrAdmin, (*server).analyzePolicy},
+	{http.MethodPost, "/api/v1/admin/resources/{id}/selection", adminOnly, (*server).selectResource},
+	{http.MethodGet, "/api/v1/admin/scopes", adminOnly, (*server).listScopes},
+	{http.MethodPost, "/api/v1/admin/scopes", adminOnly, (*server).registerScope},
+	{http.MethodGet, "/api/v1/admin/identities", adminOnly, (*server).listIdentities},
+	{http.MethodGet, "/api/v1/admin/identity-mappings", adminOnly, (*server).listMappings},
+	{http.MethodPost, "/api/v1/admin/identity-mappings", adminOnly, (*server).createMapping},
+	{http.MethodPost, "/api/v1/admin/identity-mappings/{id}/revoke", adminOnly, (*server).revokeMapping},
 }
 
 // Routes lists every served route.
@@ -153,6 +152,12 @@ func New(d Deps) http.Handler {
 	}
 	if d.WritesPerMinute <= 0 {
 		d.WritesPerMinute = 30
+	}
+	if d.EvidenceTTL <= 0 {
+		d.EvidenceTTL = 24 * time.Hour
+	}
+	if d.BuildReview == nil {
+		d.BuildReview = awsiam.BuildReview
 	}
 	s := &server{d: d, limiter: newLimiter(d.WritesPerMinute)}
 	cop := http.NewCrossOriginProtection()

@@ -28,6 +28,7 @@ decision := {
 	input.action == "approval.approve"
 	authorized_approver
 	not unallowed_self_approval
+	lib.iam_acknowledged
 	input.duration_seconds > 0
 	input.duration_seconds <= max_seconds
 }

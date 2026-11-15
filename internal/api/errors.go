@@ -57,6 +57,8 @@ func classify(err error) (int, domain.ErrorCode) {
 		return http.StatusConflict, domain.ErrCodeAlreadyHasAccess
 	case is(guard.ErrUnsafeRevocation):
 		return http.StatusConflict, domain.ErrCodeRevokeUnsafe
+	case is(policy.ErrIAMReview):
+		return http.StatusConflict, domain.ErrCodeBroaderScopeRequiresAck
 	case is(policy.ErrPolicyError):
 		return http.StatusServiceUnavailable, domain.ErrCodePolicyEvaluationError
 	case is(policy.ErrRoleStale, policy.ErrSelfApproval, policy.ErrOnBehalfRequiresAdmin, guard.ErrAdminRequired):
@@ -84,17 +86,19 @@ type errorBody struct {
 // code and this text; the detail stays in the denial audit (T-28) and, for a
 // server fault, the server log.
 var publicMessage = map[domain.ErrorCode]string{
-	domain.ErrCodeProtectedTerraform:     "the target is Terraform-managed and cannot be changed",
-	domain.ErrCodeOwnershipUnknown:       "ownership of the target could not be verified",
-	domain.ErrCodeAlreadyHasAccess:       "the access already exists",
-	domain.ErrCodeRevokeUnsafe:           "the access is not a revocable LeaseGate grant",
-	domain.ErrCodePolicyEvaluationError:  "policy evaluation failed",
-	domain.ErrCodeNotAuthorized:          "not authorized",
-	domain.ErrCodeInvalidRequest:         "invalid request",
-	domain.ErrCodePolicyDenied:           "denied by policy",
-	domain.ErrCodeNotFound:               "not found",
-	domain.ErrCodeConcurrentStateChanged: "the state changed; reload and retry",
-	codeInternal:                         "internal error",
+	domain.ErrCodeProtectedTerraform:      "the target is Terraform-managed and cannot be changed",
+	domain.ErrCodeOwnershipUnknown:        "ownership of the target could not be verified",
+	domain.ErrCodeAlreadyHasAccess:        "the access already exists",
+	domain.ErrCodeRevokeUnsafe:            "the access is not a revocable LeaseGate grant",
+	domain.ErrCodePolicyEvaluationError:   "policy evaluation failed",
+	domain.ErrCodeNotAuthorized:           "not authorized",
+	domain.ErrCodeInvalidRequest:          "invalid request",
+	domain.ErrCodePolicyDenied:            "denied by policy",
+	domain.ErrCodeNotFound:                "not found",
+	domain.ErrCodeConcurrentStateChanged:  "the state changed; reload and retry",
+	domain.ErrCodeBroaderScopeRequiresAck: "the IAM review must be acknowledged",
+	domain.ErrCodeOutOfScope:              "outside LeaseGate's authority",
+	codeInternal:                          "internal error",
 }
 
 func (s *server) fail(w http.ResponseWriter, r *http.Request, err error) {

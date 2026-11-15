@@ -16,14 +16,21 @@ import (
 )
 
 type meView struct {
-	IdentityID       uuid.UUID     `json:"identity_id"`
-	Issuer           string        `json:"issuer"`
-	Subject          string        `json:"subject"`
-	Email            string        `json:"email"`
-	Roles            []domain.Role `json:"roles"`
-	Groups           []string      `json:"groups"`
-	GroupsVerifiedAt time.Time     `json:"groups_verified_at"`
-	CSRFToken        string        `json:"csrf_token"`
+	IdentityID       uuid.UUID        `json:"identity_id"`
+	Issuer           string           `json:"issuer"`
+	Subject          string           `json:"subject"`
+	Email            string           `json:"email"`
+	Roles            []domain.Role    `json:"roles"`
+	Groups           []string         `json:"groups"`
+	GroupsVerifiedAt time.Time        `json:"groups_verified_at"`
+	CSRFToken        string           `json:"csrf_token"`
+	IdentityMappings []mappingSummary `json:"identity_mappings"`
+}
+
+type mappingSummary struct {
+	Provider     string `json:"provider"`
+	PrincipalKey string `json:"principal_key"`
+	Status       string `json:"status"`
 }
 
 func (s *server) me(w http.ResponseWriter, r *http.Request, p session.Principal) error {
@@ -31,8 +38,19 @@ func (s *server) me(w http.ResponseWriter, r *http.Request, p session.Principal)
 	if roles == nil {
 		roles = []domain.Role{}
 	}
+	mappings := []mappingSummary{}
+	if s.d.Store != nil {
+		rows, err := db.New(s.d.Store.Pool).MappingsForIdentity(r.Context(), p.IdentityID)
+		if err != nil {
+			return err
+		}
+		for _, m := range rows {
+			v := viewMapping(m)
+			mappings = append(mappings, mappingSummary{v.Provider, v.PrincipalKey, v.Status})
+		}
+	}
 	writeJSON(w, http.StatusOK, meView{p.IdentityID, p.Issuer, p.Subject, p.Email, roles, nonNil(p.Groups), p.GroupsVerifiedAt,
-		s.d.Sessions.CSRFToken(r.Context())})
+		s.d.Sessions.CSRFToken(r.Context()), mappings})
 	return nil
 }
 

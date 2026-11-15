@@ -29,6 +29,12 @@ const (
 	ActionApprovalApprove    Action = "approval.approve"
 	ActionApprovalReject     Action = "approval.reject"
 	ActionProvisionPreflight Action = "provision.preflight"
+
+	// Configuration actions (EntrypointConfiguration; admin only, never a provider write).
+	ActionScopeRegister  Action = "config.scope_register"
+	ActionResourceSelect Action = "config.resource_select"
+	ActionIdentityMap    Action = "config.identity_map"
+	ActionIdentityUnmap  Action = "config.identity_unmap"
 )
 
 // Authorization failures. Guard failures use the guard package errors.
@@ -39,7 +45,24 @@ var (
 	ErrRoleStale             = errors.New("policy: privileged role verification missing or stale")
 	ErrSelfApproval          = errors.New("policy: approving your own request requires the self_approver role")
 	ErrOnBehalfRequiresAdmin = errors.New("policy: requesting for another beneficiary requires a verified admin")
+	// ErrIAMReview: provider aws without a server-built IAM review, or an
+	// approval/provision of a review that requires acknowledgment without it (IAM-003).
+	ErrIAMReview = errors.New("policy: IAM review missing or broader scope not acknowledged")
 )
+
+// iamCheck is the Go hard check on the IAM review for provider aws: it must
+// exist, and when needAck it must be acknowledged if it requires so.
+func iamCheck(provider string, iam *IAMContext, needAck bool) error {
+	switch {
+	case provider != "aws":
+		return nil
+	case iam == nil:
+		return fmt.Errorf("%w: no review", ErrIAMReview)
+	case needAck && iam.Review.RequiresAck && !iam.Acknowledged:
+		return fmt.Errorf("%w: review %s requires acknowledgment", ErrIAMReview, iam.Review.Digest)
+	}
+	return nil
+}
 
 // DefaultMaxRoleAge bounds how old Actor.GroupsVerifiedAt may be for a
 // privileged action (emergency, admin, on-behalf) when Authorizer.MaxRoleAge is unset.
@@ -209,12 +232,15 @@ func (a *Authorizer) Authorize(ctx context.Context, actor Actor, req Request) (D
 	if onBehalf && !isAdmin {
 		hardErr = errors.Join(hardErr, ErrOnBehalfRequiresAdmin)
 	}
+	if !op.Destructive {
+		hardErr = errors.Join(hardErr, iamCheck(req.Provider, req.IAM, false))
+	}
 
 	info := RequestInfo{RequesterSub: actor.GoogleSub, BeneficiarySub: beneficiary.GoogleSub,
 		RequiredApprovers: []string{}, RequestedDurationSeconds: req.DurationSeconds}
 	in := Input{Action: req.Action, Actor: actor, Beneficiary: beneficiary, Request: info,
 		Resource: Resource{Provider: req.Provider, EdgeKey: req.EdgeKey}, Entitlement: req.Entitlement,
-		DurationSeconds: req.DurationSeconds, Reason: req.Reason}
+		DurationSeconds: req.DurationSeconds, Reason: req.Reason, IAM: req.IAM}
 	d, err := a.decide(ctx, ep, in, op, evaluatedAt, !op.Destructive)
 	return d, errors.Join(hardErr, err)
 }
@@ -242,6 +268,7 @@ func (a *Authorizer) AuthorizeApproval(ctx context.Context, actor Actor, ap Appr
 		if duration > ap.RequestedDurationSeconds {
 			hardErr = fmt.Errorf("%w: approved %ds > requested %ds", ErrDurationExceedsPolicy, duration, ap.RequestedDurationSeconds)
 		}
+		hardErr = errors.Join(hardErr, iamCheck(ap.Provider, ap.IAM, true))
 	case ActionApprovalReject:
 		duration = ap.RequestedDurationSeconds
 		if strings.TrimSpace(ap.Reason) == "" {
@@ -261,7 +288,7 @@ func (a *Authorizer) AuthorizeApproval(ctx context.Context, actor Actor, ap Appr
 	op := guard.Operation{ResourceKeys: ap.ResourceKeys, EdgeKey: ap.EdgeKey}
 	in := Input{Action: ap.Action, Actor: actor, Beneficiary: Principal{GoogleSub: ap.BeneficiarySub}, Request: info,
 		Resource: Resource{Provider: ap.Provider, EdgeKey: ap.EdgeKey}, Entitlement: ap.Entitlement,
-		DurationSeconds: duration, Reason: ap.Reason}
+		DurationSeconds: duration, Reason: ap.Reason, IAM: ap.IAM}
 	d, err := a.decide(ctx, EntrypointApproval, in, op, evaluatedAt, ap.Action == ActionApprovalApprove)
 	return d, errors.Join(hardErr, err)
 }
@@ -293,11 +320,57 @@ func (a *Authorizer) AuthorizeProvision(ctx context.Context, requester Actor, p 
 		RequiredApprovers: nonNil(p.RequiredApprovers), RequestedDurationSeconds: p.RequestedDurationSeconds}
 	in := Input{Action: ActionProvisionPreflight, Actor: requester, Beneficiary: beneficiary, Request: info,
 		Resource: Resource{Provider: p.Provider, EdgeKey: p.EdgeKey}, Entitlement: p.Entitlement,
-		DurationSeconds: p.ApprovedDurationSeconds, Reason: p.Reason}
+		DurationSeconds: p.ApprovedDurationSeconds, Reason: p.Reason, IAM: p.IAM}
 	snap, guardErr := a.Guard.Check(ctx, op)
 	d, err := a.evaluate(ctx, EntrypointProvision, in, snap, a.now(), true)
 	d.guard = guardResult(guardErr)
-	return d, snap, errors.Join(guardErr, err)
+	return d, snap, errors.Join(guardErr, iamCheck(p.Provider, p.IAM, true), err)
+}
+
+// Configuration is an admin configuration change (spec 15 Phase 2: scope
+// registration, resource selection, identity mapping). It never writes to a
+// provider, so no guard runs. Setting is the new value (MANAGEABLE|EXCLUDED,
+// approved, active, revoked), handed to policy as entitlement.permission.
+type Configuration struct {
+	Action    Action
+	Provider  string
+	TargetKey string // account, resource or principal key
+	Setting   string
+	Reason    string
+}
+
+// AuthorizeConfiguration decides a configuration change. Go requires,
+// independently of OPA, the admin role verified within MaxRoleAge and a
+// non-blank reason.
+func (a *Authorizer) AuthorizeConfiguration(ctx context.Context, actor Actor, c Configuration) (Decision, error) {
+	if a == nil {
+		d, _ := denied(EntrypointConfiguration, c.Action, nil)
+		d.Code = CodePolicyError
+		return d, fmt.Errorf("%w: authorizer not configured", ErrPolicyError)
+	}
+	switch c.Action {
+	case ActionScopeRegister, ActionResourceSelect, ActionIdentityMap, ActionIdentityUnmap:
+	default:
+		return denied(EntrypointConfiguration, c.Action, fmt.Errorf("%w: unknown action %q", ErrInvalidRequest, c.Action))
+	}
+	if c.TargetKey == "" {
+		return denied(EntrypointConfiguration, c.Action, fmt.Errorf("%w: target key required", ErrInvalidRequest))
+	}
+	at := a.now()
+	hardErr := a.roleFresh(actor, at)
+	if !slices.Contains(actor.Roles, "admin") {
+		hardErr = errors.Join(hardErr, guard.ErrAdminRequired)
+	}
+	if strings.TrimSpace(c.Reason) == "" {
+		hardErr = errors.Join(hardErr, guard.ErrReasonRequired)
+	}
+	info := RequestInfo{RequesterSub: actor.GoogleSub, BeneficiarySub: actor.GoogleSub, RequiredApprovers: []string{}}
+	in := Input{Action: c.Action, Actor: actor, Beneficiary: Principal{GoogleSub: actor.GoogleSub}, Request: info,
+		Resource: Resource{Provider: c.Provider, EdgeKey: c.TargetKey}, Entitlement: Entitlement{Kind: "configuration", Permission: c.Setting},
+		Reason: c.Reason}
+	snap := guard.Snapshot{ResourceKeys: []string{c.TargetKey}, Terraform: guard.Unknown, Edge: guard.EdgeAbsent, EvidenceDigest: emptyDigest}
+	d, err := a.evaluate(ctx, EntrypointConfiguration, in, snap, at, false)
+	return d, errors.Join(hardErr, err)
 }
 
 // decide runs the guard (except for approvals) and OPA on one ownership snapshot.
