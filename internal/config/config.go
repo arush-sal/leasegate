@@ -84,6 +84,16 @@ type Config struct {
 			Endpoint            string
 			AllowCustomEndpoint bool
 		}
+		// EKS is the access entry provider for one account across Regions
+		// (registered clusters are approved eks scopes). Credentials come from
+		// the SDK default chain. Endpoint is the same dev-only loopback knob
+		// as AWS.Endpoint (LEASEGATE_PROVIDERS_AWS_ALLOW_CUSTOM_ENDPOINT).
+		EKS struct {
+			Enabled   bool
+			AccountID string
+			Regions   []string
+			Endpoint  string
+		}
 	}
 	RateLimit struct{ WritesPerActorPerMinute int }
 }
@@ -266,6 +276,7 @@ func (c Config) validate() []error {
 		bad("PROVIDERS_MODE", "mock provider is not allowed in production")
 	}
 	errs = append(errs, c.validateAWS()...)
+	errs = append(errs, c.validateEKS()...)
 	switch c.Directory.Mode {
 	case "google":
 	case "static":
@@ -316,6 +327,38 @@ func (c Config) validateAWS() []error {
 	}
 	if a.Region == "" {
 		bad("REGION", "required")
+	}
+	return errs
+}
+
+var regionRe = regexp.MustCompile(`^[a-z]{2}(-[a-z]+)+-[0-9]$`)
+
+func (c Config) validateEKS() []error {
+	k := c.Providers.EKS
+	var errs []error
+	bad := func(name, msg string) { errs = append(errs, fmt.Errorf("LEASEGATE_PROVIDERS_EKS_%s: %s", name, msg)) }
+	if k.Endpoint != "" {
+		u, err := url.Parse(k.Endpoint)
+		switch {
+		case !c.Providers.AWS.AllowCustomEndpoint:
+			bad("ENDPOINT", "requires LEASEGATE_PROVIDERS_AWS_ALLOW_CUSTOM_ENDPOINT=true")
+		case err != nil || !loopback(u):
+			bad("ENDPOINT", "must be a loopback URL")
+		}
+	}
+	if !k.Enabled {
+		return errs
+	}
+	if !accountRe.MatchString(k.AccountID) {
+		bad("ACCOUNT_ID", "12-digit AWS account ID required")
+	}
+	if len(k.Regions) == 0 {
+		bad("REGIONS", "at least one region required")
+	}
+	for _, r := range k.Regions {
+		if !regionRe.MatchString(r) {
+			bad("REGIONS", fmt.Sprintf("invalid region %q", r))
+		}
 	}
 	return errs
 }
