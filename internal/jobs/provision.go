@@ -13,6 +13,7 @@ import (
 	"github.com/arush-sal/leasegate/internal/audit"
 	"github.com/arush-sal/leasegate/internal/domain"
 	"github.com/arush-sal/leasegate/internal/guard"
+	"github.com/arush-sal/leasegate/internal/policy"
 	"github.com/arush-sal/leasegate/internal/providers"
 	"github.com/arush-sal/leasegate/internal/storage/postgres"
 	"github.com/arush-sal/leasegate/internal/storage/postgres/db"
@@ -193,14 +194,15 @@ func (w *Worker) authorize(ctx context.Context, p Provision) (audit.DecisionReco
 		rec.Action = ActionProvision
 	}
 	rec.GuardResult = "PASS"
-	if err != nil && rec.Allow { // an error is a deny whatever the record says
-		rec.Allow, rec.Code = false, "DENY"
+	rec.Allow = rec.Allow && err == nil // an error is a deny whatever the record says
+	switch {
+	case rec.Allow:
+		rec.Code = "ALLOW"
+	case rec.Code != "DENY_POLICY_ERROR":
+		rec.Code = "DENY"
 	}
 	if err == nil && !rec.Allow {
-		err = errors.New("policy: provision not allowed")
-	}
-	if rec.Code == "" {
-		rec.Code = map[bool]string{true: "ALLOW", false: "DENY"}[rec.Allow]
+		err = fmt.Errorf("%w: provision", policy.ErrPolicyDenied)
 	}
 	return rec, err
 }

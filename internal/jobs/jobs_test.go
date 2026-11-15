@@ -7,9 +7,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 
+	"github.com/arush-sal/leasegate/internal/audit"
 	"github.com/arush-sal/leasegate/internal/domain"
 	"github.com/arush-sal/leasegate/internal/guard"
 	"github.com/arush-sal/leasegate/internal/policy"
@@ -82,5 +84,45 @@ func TestPolicyReason(t *testing.T) {
 func TestRunOverdueDetectorRejectsBadInterval(t *testing.T) {
 	if err := (&Worker{}).RunOverdueDetector(context.Background(), 0, nil, nil); err == nil {
 		t.Fatal("want error for every<=0")
+	}
+}
+
+type fakeAuthz struct {
+	rec audit.DecisionRecord
+	err error
+}
+
+func (f fakeAuthz) AuthorizeProvision(context.Context, Provision) (audit.DecisionRecord, error) {
+	return f.rec, f.err
+}
+
+// Whatever an authorizer returns, the recorded decision is self-consistent
+// (Allow == Code ALLOW, as RecordDecision requires) and only a clean allow passes.
+func TestAuthorizeNormalizesDecision(t *testing.T) {
+	boom := fmt.Errorf("%w: bundle", policy.ErrPolicyError)
+	for name, c := range map[string]struct {
+		f        fakeAuthz
+		code     string
+		allow    bool
+		wantErr  error
+		wantNone bool
+	}{
+		"nil authorizer":      {code: "DENY_POLICY_ERROR", wantErr: policy.ErrPolicyError},
+		"allow":               {f: fakeAuthz{rec: audit.DecisionRecord{Allow: true}}, code: "ALLOW", allow: true, wantNone: true},
+		"allow with error":    {f: fakeAuthz{rec: audit.DecisionRecord{Allow: true, Code: "ALLOW"}, err: boom}, code: "DENY", wantErr: policy.ErrPolicyError},
+		"deny without error":  {f: fakeAuthz{rec: audit.DecisionRecord{Code: "ALLOW"}}, code: "DENY", wantErr: policy.ErrPolicyDenied},
+		"policy error record": {f: fakeAuthz{rec: audit.DecisionRecord{Code: "DENY_POLICY_ERROR"}, err: boom}, code: "DENY_POLICY_ERROR", wantErr: policy.ErrPolicyError},
+	} {
+		w := &Worker{}
+		if name != "nil authorizer" {
+			w.Authorizer = c.f
+		}
+		rec, err := w.authorize(context.Background(), Provision{})
+		if rec.Code != c.code || rec.Allow != c.allow || rec.ID == uuid.Nil || rec.GuardResult != "PASS" || rec.Entrypoint == "" {
+			t.Errorf("%s: record %+v", name, rec)
+		}
+		if c.wantNone != (err == nil) || (c.wantErr != nil && !errors.Is(err, c.wantErr)) {
+			t.Errorf("%s: err %v, want %v", name, err, c.wantErr)
+		}
 	}
 }
