@@ -412,3 +412,41 @@ func TestAuthorizeOwnedRevocation(t *testing.T) {
 		})
 	}
 }
+
+// Codex P1 #2: withdrawing LeaseGate's own pending invitation needs no admin,
+// reason or edge record (no edge exists yet), but never touches a protected
+// target and requires fresh evidence like any provider write.
+func TestAuthorizeInvitationCancel(t *testing.T) {
+	tests := []struct {
+		name   string
+		mutate func(*fakeStore)
+		keys   []string // defaults to [repo]
+		want   error
+	}{
+		{name: "fresh non-TF target, no edge record"},
+		{name: "protected parent", mutate: func(s *fakeStore) { s.evidence[repo] = fresh(guard.ProtectedTerraform) }, want: guard.ErrProtectedTerraform},
+		{name: "protected edge", mutate: func(s *fakeStore) { s.evidence[edge] = fresh(guard.ProtectedTerraform) }, want: guard.ErrProtectedTerraform},
+		{name: "unrelated parent supplied", keys: []string{other}, want: guard.ErrScopeMismatch},
+		{name: "unknown edge", mutate: func(s *fakeStore) { delete(s.parents, edge) }, want: guard.ErrOwnershipUnknown},
+		{name: "edge store error", mutate: func(s *fakeStore) { s.edgeErr = errors.New("db down") }, want: guard.ErrOwnershipUnknown},
+		{name: "stale evidence", mutate: func(s *fakeStore) {
+			s.evidence[repo] = guard.Evidence{Status: guard.ConfirmedNonTerraform, VerifiedAt: now.Add(-25 * time.Hour)}
+		}, want: guard.ErrEvidenceStale},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := store()
+			if tt.mutate != nil {
+				tt.mutate(s)
+			}
+			keys := tt.keys
+			if keys == nil {
+				keys = []string{repo}
+			}
+			err := newGuard(t, s).AuthorizeInvitationCancel(context.Background(), keys, edge)
+			if !errors.Is(err, tt.want) || (tt.want == nil) != (err == nil) {
+				t.Fatalf("err = %v, want %v", err, tt.want)
+			}
+		})
+	}
+}

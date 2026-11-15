@@ -152,7 +152,7 @@ func hash(attrs map[string]string) string {
 }
 
 func observe(t providers.Target, present bool, e *Edge) providers.ObservedState {
-	o := providers.ObservedState{Target: t, Present: present, ObservedAt: time.Now()}
+	o := providers.ObservedState{Target: t, Present: present, ObservedAt: time.Now(), Invitation: e.Invitation}
 	if present {
 		o.Attributes = maps.Clone(e.Attributes)
 		o.Hash = hash(e.Attributes)
@@ -300,6 +300,22 @@ func (p *Provider) Revoke(_ context.Context, op providers.Operation) (r provider
 	return r, err
 }
 
+// CancelInvitation implements providers.Provider: it withdraws the pending
+// invitation id (a later Accept then fails) and never touches the edge.
+func (p *Provider) CancelInvitation(_ context.Context, op providers.Operation, id string) (r providers.OperationResult, err error) {
+	err = p.do("CancelInvitation", func(s *state) error {
+		e := edgeOf(s, op.Target.EdgeKey)
+		r.Outcome = providers.OutcomeNoopAlreadyPresent
+		if id != "" && e.Invitation == id {
+			e.Invitation, e.Pending = "", nil
+			r.Outcome = providers.OutcomeApplied
+		}
+		r.ProviderRequestID = "mock-" + op.ID.String()
+		return nil
+	})
+	return r, err
+}
+
 // VerifyRevoke implements providers.Provider. A lagging readback still reports
 // the edge present (T-26).
 func (p *Provider) VerifyRevoke(_ context.Context, op providers.Operation) (providers.Verification, error) {
@@ -348,13 +364,22 @@ func (p *Provider) Outcome(o providers.Outcome) {
 	p.set(func(s *state) { s.Invite = o == providers.OutcomeInvited })
 }
 
+// ErrNoInvitation is Accept on an edge with no pending invitation (never
+// issued, already accepted, or cancelled): no access is created.
+var ErrNoInvitation = errors.New("mock: no pending invitation")
+
 // Accept accepts the pending invitation on edge.
-func (p *Provider) Accept(edge string) {
+func (p *Provider) Accept(edge string) error {
+	var err error
 	p.set(func(s *state) {
-		if e := edgeOf(s, edge); e.Invitation != "" {
-			e.Present, e.Attributes, e.Invitation, e.Pending = true, e.Pending, "", nil
+		e := edgeOf(s, edge)
+		if e.Invitation == "" {
+			err = fmt.Errorf("%w on %s", ErrNoInvitation, edge)
+			return
 		}
+		e.Present, e.Attributes, e.Invitation, e.Pending = true, e.Pending, "", nil
 	})
+	return err
 }
 
 // AttrDrift changes edge attributes out of band (T-32).

@@ -132,7 +132,7 @@ func New(store Store, ttl time.Duration, now func() time.Time) (*Guard, error) {
 // Emergency grants and destructive ops need op.Admin and a non-blank reason;
 // the owned-expiry path is AuthorizeOwnedRevocation, not Check.
 func (g *Guard) Check(ctx context.Context, op Operation) (Snapshot, error) {
-	return g.check(ctx, op, false)
+	return g.check(ctx, op, pathCheck)
 }
 
 // AuthorizeOwnedRevocation is the narrow expiry path that runs without OPA
@@ -140,11 +140,30 @@ func (g *Guard) Check(ctx context.Context, op Operation) (Snapshot, error) {
 // CONFIRMED_NON_TF evidence and a proven broker-owned removable edge; it never
 // removes a PROTECTED_TF edge.
 func (g *Guard) AuthorizeOwnedRevocation(ctx context.Context, resourceKeys []string, edgeKey string) error {
-	_, err := g.check(ctx, Operation{ResourceKeys: resourceKeys, EdgeKey: edgeKey, Destructive: true}, true)
+	_, err := g.check(ctx, Operation{ResourceKeys: resourceKeys, EdgeKey: edgeKey, Destructive: true}, pathOwnedRevoke)
 	return err
 }
 
-func (g *Guard) check(ctx context.Context, op Operation, expiry bool) (Snapshot, error) {
+// AuthorizeInvitationCancel is the narrow rollback path that withdraws a
+// pending invitation LeaseGate created (T-13/T-14), without OPA, admin or
+// reason. No edge exists yet, so no edge record is required; the caller proves
+// the invitation is its own (the APPLY's recorded INVITED outcome). It still
+// requires fresh CONFIRMED_NON_TF evidence and never touches a protected target.
+func (g *Guard) AuthorizeInvitationCancel(ctx context.Context, resourceKeys []string, edgeKey string) error {
+	_, err := g.check(ctx, Operation{ResourceKeys: resourceKeys, EdgeKey: edgeKey, Destructive: true}, pathInviteCancel)
+	return err
+}
+
+// checkPath selects which narrow path check runs for.
+type checkPath int
+
+const (
+	pathCheck        checkPath = iota // Check: grants and admin revokes
+	pathOwnedRevoke                   // AuthorizeOwnedRevocation
+	pathInviteCancel                  // AuthorizeInvitationCancel
+)
+
+func (g *Guard) check(ctx context.Context, op Operation, path checkPath) (Snapshot, error) {
 	snap := Snapshot{Terraform: Unknown, Edge: EdgeAbsent}
 	if g == nil {
 		return snap, fmt.Errorf("%w: guard not configured", ErrInvalidOperation)
@@ -188,12 +207,14 @@ func (g *Guard) check(ctx context.Context, op Operation, expiry bool) (Snapshot,
 		return snap, tfErr
 	}
 
-	privileged := op.Emergency || (op.Destructive && !expiry)
+	privileged := op.Emergency || (op.Destructive && path == pathCheck)
 	switch {
 	case privileged && !op.Admin:
 		return snap, ErrAdminRequired
 	case privileged && strings.TrimSpace(op.Reason) == "":
 		return snap, ErrReasonRequired
+	case path == pathInviteCancel:
+		// Only the invitation is withdrawn; no edge is touched.
 	case op.Destructive:
 		if !ok || !edgeRec.BrokerCreated || !edgeRec.Removable {
 			return snap, fmt.Errorf("%w: %q", ErrUnsafeRevocation, op.EdgeKey)

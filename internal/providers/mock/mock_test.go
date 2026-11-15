@@ -95,7 +95,12 @@ func TestHooks(t *testing.T) {
 	if v, _ := p.VerifyApply(ctx, inv); v.Present {
 		t.Fatal("unaccepted invite must not be present")
 	}
-	p.Accept("e3")
+	if err := p.Accept("e3"); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Accept("e3"); !errors.Is(err, mock.ErrNoInvitation) {
+		t.Fatalf("second accept: %v, want ErrNoInvitation", err)
+	}
 	if v, _ := p.VerifyApply(ctx, inv); !v.Present || !v.MatchesExpected {
 		t.Fatal("accepted invite must be present")
 	}
@@ -184,5 +189,55 @@ func TestInspectDelayAndAfterPreflight(t *testing.T) {
 	p.AfterPreflight = func() { fired++ }
 	if _, err := p.Preflight(ctx, providers.Plan{Operations: []providers.Operation{o}}); err != nil || fired != 1 {
 		t.Fatalf("AfterPreflight fired %d (%v)", fired, err)
+	}
+}
+
+// Creation evidence names the Apply that created the edge, never a seeded
+// one; CancelInvitation withdraws only the pending invitation, after which
+// Accept creates no access.
+func TestCreationEvidenceAndCancelInvitation(t *testing.T) {
+	ctx := context.Background()
+	p := mock.New("")
+	a := op(providers.OpApply, "e1")
+	if _, err := p.Apply(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	if o, _ := p.Inspect(ctx, a.Target); o.CreatedByOperation != a.ID {
+		t.Fatalf("evidence %v, want %v", o.CreatedByOperation, a.ID)
+	}
+	p.Seed("e2", map[string]string{"permission": "read"})
+	if o, _ := p.Inspect(ctx, providers.Target{EdgeKey: "e2"}); o.CreatedByOperation != uuid.Nil {
+		t.Fatal("seeded edge carries creation evidence")
+	}
+
+	p.Outcome(providers.OutcomeInvited)
+	inv := op(providers.OpApply, "e3")
+	r, err := p.Apply(ctx, inv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o, _ := p.Inspect(ctx, inv.Target); o.Present || o.Invitation != r.InvitationID {
+		t.Fatalf("pending invite readback %+v", o)
+	}
+	if c, err := p.CancelInvitation(ctx, inv, "inv-other"); err != nil || c.Outcome != providers.OutcomeNoopAlreadyPresent {
+		t.Fatalf("cancel of another invitation: %+v %v", c, err)
+	}
+	if c, err := p.CancelInvitation(ctx, inv, r.InvitationID); err != nil || c.Outcome != providers.OutcomeApplied {
+		t.Fatalf("cancel: %+v %v", c, err)
+	}
+	if o, _ := p.Inspect(ctx, inv.Target); o.Present || o.Invitation != "" {
+		t.Fatalf("cancelled invite readback %+v", o)
+	}
+	if err := p.Accept("e3"); !errors.Is(err, mock.ErrNoInvitation) {
+		t.Fatalf("accept after cancel: %v", err)
+	}
+	if c, _ := p.CancelInvitation(ctx, inv, r.InvitationID); c.Outcome != providers.OutcomeNoopAlreadyPresent {
+		t.Fatal("cancel not idempotent")
+	}
+	if c, _ := p.CancelInvitation(ctx, a, "inv-x"); c.Outcome != providers.OutcomeNoopAlreadyPresent {
+		t.Fatal("cancel touched an edge")
+	}
+	if o, _ := p.Inspect(ctx, a.Target); !o.Present {
+		t.Fatal("cancel removed an accepted edge")
 	}
 }

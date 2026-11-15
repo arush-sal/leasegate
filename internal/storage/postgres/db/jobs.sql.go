@@ -123,6 +123,16 @@ func (q *Queries) AtRiskGrants(ctx context.Context, arg AtRiskGrantsParams) ([]A
 	return items, nil
 }
 
+const cancelInvites = `-- name: CancelInvites :exec
+UPDATE invites SET state = 'CANCELLED', cancelled_at = now() WHERE grant_id = $1 AND state IN ('PENDING', 'EXPIRED')
+`
+
+// Only after readback proved the provider invitation withdrawn.
+func (q *Queries) CancelInvites(ctx context.Context, grantID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, cancelInvites, grantID)
+	return err
+}
+
 const claimOperation = `-- name: ClaimOperation :one
 UPDATE provider_operations SET lease_owner = $1, updated_at = now(),
   lease_until = now() + make_interval(secs => $2::float8)
@@ -357,6 +367,27 @@ func (q *Queries) GrantAssignment(ctx context.Context, grantID uuid.UUID) (Provi
 		&i.LockVersion,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const grantInvite = `-- name: GrantInvite :one
+SELECT id, grant_id, provider_invitation_id, state, deadline, accepted_at, cancelled_at, evidence, created_at FROM invites WHERE grant_id = $1 ORDER BY created_at DESC, id DESC LIMIT 1
+`
+
+func (q *Queries) GrantInvite(ctx context.Context, grantID uuid.UUID) (Invite, error) {
+	row := q.db.QueryRow(ctx, grantInvite, grantID)
+	var i Invite
+	err := row.Scan(
+		&i.ID,
+		&i.GrantID,
+		&i.ProviderInvitationID,
+		&i.State,
+		&i.Deadline,
+		&i.AcceptedAt,
+		&i.CancelledAt,
+		&i.Evidence,
+		&i.CreatedAt,
 	)
 	return i, err
 }

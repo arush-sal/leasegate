@@ -289,7 +289,9 @@ func TestInvitation(t *testing.T) {
 		t.Fatal("clock started before acceptance")
 	}
 	accepted := time.Now()
-	e.Mock.Accept(edge)
+	if err := e.Mock.Accept(edge); err != nil {
+		t.Fatal(err)
+	}
 	if err := w.Provision(ctx, g.ID); err != nil {
 		t.Fatal(err)
 	}

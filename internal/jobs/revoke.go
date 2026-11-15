@@ -143,12 +143,7 @@ func (w *Worker) revokeStep(ctx context.Context, g db.Grant) error {
 	// T-24 / TF-001: narrow Go guard only; fresh eligible evidence and a proven
 	// broker-owned removable edge are required. Stale evidence holds too.
 	if gerr := w.Guard.AuthorizeOwnedRevocation(ctx, t.ResourceKeys, g.EdgeKey); gerr != nil {
-		w.countGuardBlock(gerr)
-		reason := domain.ReasonRevokeGuardDenied
-		if guardReason(gerr) == domain.ReasonEvidenceStale {
-			reason = domain.ReasonEvidenceStale
-		}
-		return w.hold(ctx, g.ID, reason, audit.TopicRevokeOverdue, gerr)
+		return w.holdGuard(ctx, g, gerr)
 	}
 	op := w.operation(revOp, providers.OpRevoke, t, ent, g)
 	obs, err := p.Inspect(ctx, t)
@@ -187,13 +182,54 @@ func (w *Worker) revokeStep(ctx context.Context, g db.Grant) error {
 	})
 }
 
+// holdGuard holds a revocation-side write the guard denied: stale evidence
+// is EVIDENCE_STALE, anything else REVOKE_GUARD_DENIED, with an alert.
+func (w *Worker) holdGuard(ctx context.Context, g db.Grant, gerr error) error {
+	w.countGuardBlock(gerr)
+	reason := domain.ReasonRevokeGuardDenied
+	if guardReason(gerr) == domain.ReasonEvidenceStale {
+		reason = domain.ReasonEvidenceStale
+	}
+	return w.hold(ctx, g.ID, reason, audit.TopicRevokeOverdue, gerr)
+}
+
 // revokeUnowned handles a grant that never recorded an owned edge (rollback
-// from INVITED/VERIFYING, or a crash between apply and verify).
+// from INVITED/VERIFYING, or a crash between apply and verify). A pending
+// invitation this grant's APPLY created is withdrawn at the provider first
+// (T-13); an edge proven ours (an invitation accepted meanwhile, or a landed
+// write) is then adopted and removed through the owned path (T-14). REVOKED
+// only once readback shows neither the edge nor our invitation (CORE-005);
+// a cancellation that cannot be verified is held with an alert.
 func (w *Worker) revokeUnowned(ctx context.Context, g db.Grant, p providers.Provider, t providers.Target, ent domain.Entitlement) error {
-	applyOp, err := w.q().LatestOperation(ctx, db.LatestOperationParams{GrantID: g.ID, Kind: string(providers.OpApply)})
+	q := w.q()
+	applyOp, err := q.LatestOperation(ctx, db.LatestOperationParams{GrantID: g.ID, Kind: string(providers.OpApply)})
 	hasApply := err == nil && (applyOp.State == "INTENT" || applyOp.State == "SENT")
 	if err != nil && !noRows(err) {
 		return err
+	}
+	var inv *db.Invite
+	if hasApply && applyOp.Outcome != nil && *applyOp.Outcome == string(providers.OutcomeInvited) {
+		i, err := q.GrantInvite(ctx, g.ID)
+		if err != nil { // recorded with the INVITED outcome in one tx
+			return fmt.Errorf("jobs: grant %s invited without an invite row: %w", g.ID, err)
+		}
+		if i.State == "PENDING" || i.State == "EXPIRED" {
+			inv = &i
+		}
+	}
+	if inv != nil {
+		if gerr := w.Guard.AuthorizeInvitationCancel(ctx, t.ResourceKeys, g.EdgeKey); gerr != nil {
+			return w.holdGuard(ctx, g, gerr)
+		}
+		if _, err := p.CancelInvitation(ctx, w.operation(applyOp, providers.OpApply, t, ent, g), inv.ProviderInvitationID); err != nil {
+			if w.Metrics != nil {
+				w.Metrics.ProviderWriteErrors.Inc()
+			}
+			if errors.Is(err, ErrPermanent) {
+				return w.hold(ctx, g.ID, domain.ReasonRevokePermanentFailure, audit.TopicRevokeOverdue, err)
+			}
+			return err
+		}
 	}
 	if hasApply && applyOp.State == "SENT" {
 		// Our own APPLY may have landed: adopt the edge only with proof of our
@@ -221,13 +257,20 @@ func (w *Worker) revokeUnowned(ctx context.Context, g db.Grant, p providers.Prov
 	if v.Present {
 		return w.ambiguous(ctx, g, nil, v.Observed)
 	}
-	// Proven absent and nothing of ours was ever recorded: nothing to remove.
-	// ponytail: a pending provider invitation is not cancelled here; invite
-	// cancellation lands with the GitHub adapter (Phase 4).
+	if inv != nil && v.Observed.Invitation == inv.ProviderInvitationID {
+		return w.hold(ctx, g.ID, domain.ReasonRevokePermanentFailure, audit.TopicRevokeOverdue,
+			fmt.Errorf("jobs: invitation for %s still pending after cancellation", g.EdgeKey))
+	}
+	// Proven absent, our invitation withdrawn, nothing of ours recorded.
 	now := w.now()
 	return w.Store.InTx(ctx, func(ctx context.Context, _ pgx.Tx, q *db.Queries) error {
 		if hasApply {
 			if err := notApplied(applyOp, errors.New("rolled back before verification"))(ctx, q); err != nil {
+				return err
+			}
+		}
+		if inv != nil {
+			if err := q.CancelInvites(ctx, g.ID); err != nil {
 				return err
 			}
 		}

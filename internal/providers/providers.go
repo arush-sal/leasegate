@@ -56,6 +56,9 @@ type ObservedState struct {
 	Hash               string
 	ObservedAt         time.Time
 	CreatedByOperation uuid.UUID
+	// Invitation is the provider's pending invitation id for the target ("" none),
+	// whether or not the edge is present. A pending invitation is never access.
+	Invitation string
 }
 
 // ApprovedRequest is the immutable approved grant handed to Plan.
@@ -156,6 +159,11 @@ type Provider interface {
 	VerifyApply(ctx context.Context, op Operation) (Verification, error)
 	Revoke(ctx context.Context, op Operation) (OperationResult, error)
 	VerifyRevoke(ctx context.Context, op Operation) (Verification, error)
+	// CancelInvitation withdraws the pending invitation invitationID that the
+	// APPLY op created, and nothing else: an accepted edge is never touched.
+	// Idempotent (already gone is success). Success is not proof: the caller
+	// reads back (ObservedState.Invitation) before declaring it gone.
+	CancelInvitation(ctx context.Context, op Operation, invitationID string) (OperationResult, error)
 	Reconcile(ctx context.Context, scope Scope) ([]Difference, error)
 }
 
