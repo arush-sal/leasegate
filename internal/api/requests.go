@@ -133,7 +133,7 @@ func (s *server) create(w http.ResponseWriter, r *http.Request, p session.Princi
 	if err != nil {
 		return err
 	}
-	d, err := s.d.Authz.Authorize(ctx, actorOf(p), policy.Request{Action: action, Provider: b.Provider, ResourceKeys: keys,
+	d, err := s.d.Authz.Authorize(ctx, p.Actor(), policy.Request{Action: action, Provider: b.Provider, ResourceKeys: keys,
 		EdgeKey: b.EdgeKey, Entitlement: b.Entitlement, DurationSeconds: duration, Reason: b.Reason, Beneficiary: ben})
 	if err != nil {
 		return s.denied(ctx, o, p, kind, d, err, "identity", p.IdentityID, typ)
@@ -366,7 +366,7 @@ func (s *server) decideRequest(w http.ResponseWriter, r *http.Request, p session
 	if approved == 0 {
 		approved = req.DurationSeconds
 	}
-	d, err := s.d.Authz.AuthorizeApproval(ctx, actorOf(p), policy.Approval{
+	d, err := s.d.Authz.AuthorizeApproval(ctx, p.Actor(), policy.Approval{
 		Action: action, RequestID: req.ID.String(), RequesterSub: requesterSub, BeneficiarySub: beneficiarySub,
 		RequiredApprovers: req.RequiredApprovers, Provider: req.Provider, ResourceKeys: keys, EdgeKey: req.EdgeKey,
 		Entitlement: policy.Entitlement(ent), RequestedDurationSeconds: req.DurationSeconds, ApprovedDurationSeconds: approved,

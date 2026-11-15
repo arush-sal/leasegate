@@ -234,13 +234,6 @@ func correlationID(ctx context.Context) string {
 	return id
 }
 
-// actorOf is the policy view of p, including the verified groups.
-func actorOf(p session.Principal) policy.Actor {
-	a := p.Actor()
-	a.Groups = p.Groups
-	return a
-}
-
 // privileged principals read every request and grant.
 func privileged(p session.Principal) bool {
 	return p.Has(domain.RoleApprover) || p.Has(domain.RoleAdmin) || p.Has(domain.RoleAuditor)

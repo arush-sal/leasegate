@@ -38,11 +38,11 @@ func FromContext(ctx context.Context) (Principal, bool) {
 // Has reports whether p holds role r.
 func (p Principal) Has(r domain.Role) bool { return slices.Contains(p.Roles, r) }
 
-// Actor is the policy view of p. policy.Actor gains Groups in W1.
+// Actor is the policy view of p.
 func (p Principal) Actor() policy.Actor {
 	roles := make([]string, len(p.Roles))
 	for i, r := range p.Roles {
 		roles[i] = string(r)
 	}
-	return policy.Actor{GoogleSub: p.Subject, Roles: roles, GroupsVerifiedAt: p.GroupsVerifiedAt}
+	return policy.Actor{GoogleSub: p.Subject, Roles: roles, Groups: p.Groups, GroupsVerifiedAt: p.GroupsVerifiedAt}
 }

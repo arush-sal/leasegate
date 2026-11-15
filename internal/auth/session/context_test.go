@@ -28,7 +28,7 @@ func TestPrincipalContext(t *testing.T) {
 		t.Error("Has")
 	}
 	a := p.Actor()
-	if a.GoogleSub != "sub-1" || !slices.Equal(a.Roles, []string{"requester", "approver"}) || !a.GroupsVerifiedAt.Equal(at) {
+	if a.GoogleSub != "sub-1" || !slices.Equal(a.Roles, []string{"requester", "approver"}) || !slices.Equal(a.Groups, p.Groups) || !a.GroupsVerifiedAt.Equal(at) {
 		t.Errorf("Actor = %+v", a)
 	}
 }

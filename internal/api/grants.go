@@ -145,7 +145,7 @@ func (s *server) adminRevokeGrant(w http.ResponseWriter, r *http.Request, p sess
 	if err := json.Unmarshal(g.Entitlement, &ent); err != nil {
 		return err
 	}
-	d, err := s.d.Authz.Authorize(ctx, actorOf(p), policy.Request{Action: policy.ActionAdminRevoke, Provider: g.Provider,
+	d, err := s.d.Authz.Authorize(ctx, p.Actor(), policy.Request{Action: policy.ActionAdminRevoke, Provider: g.Provider,
 		ResourceKeys: keys, EdgeKey: g.EdgeKey, Entitlement: ent, Reason: b.Reason, Beneficiary: policy.Principal{GoogleSub: ben}})
 	if err != nil {
 		return s.denied(ctx, o, p, domain.ActorAdmin, d, err, "grant", g.ID, "grant.admin_revoke")
