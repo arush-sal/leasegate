@@ -42,7 +42,8 @@ func (a PolicyAuthorizer) AuthorizeProvision(ctx context.Context, p Provision) (
 	d, _, err := a.Authz.AuthorizeProvision(ctx, in.Actor, policy.Provision{
 		GrantID: p.GrantID.String(), RequestID: p.RequestID.String(), Beneficiary: in.Beneficiary,
 		RequiredApprovers: row.RequiredApprovers, Provider: string(p.Provider), ResourceKeys: p.ResourceKeys, EdgeKey: p.EdgeKey,
-		Entitlement:             policy.Entitlement{Kind: p.Entitlement.Kind, Permission: p.Entitlement.Permission, IAM: p.Entitlement.IAM},
+		Entitlement: policy.Entitlement{Kind: p.Entitlement.Kind, Permission: p.Entitlement.Permission, IAM: p.Entitlement.IAM,
+			EKS: p.Entitlement.EKS},
 		ApprovedDurationSeconds: p.DurationSeconds, RequestedDurationSeconds: row.DurationSeconds,
 		Emergency: p.Emergency, Reason: p.Reason, Share: p.Share, IAM: p.IAM,
 	})

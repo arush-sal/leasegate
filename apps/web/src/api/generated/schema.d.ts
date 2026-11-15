@@ -355,8 +355,42 @@ export interface paths {
         /** Approved provider scopes (admin) */
         get: operations["listScopes"];
         put?: never;
-        /** Register and approve an AWS account scope with its protect tag (admin; configuration policy) */
+        /** Register and approve an AWS account or EKS cluster scope with its protect tag (admin; configuration policy) */
         post: operations["registerScope"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/scopes/{id}/eks-allowlist": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Replace a registered EKS cluster's allowlist (admin; configuration policy; audited) */
+        post: operations["updateEKSAllowlist"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/eks/clusters": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Registered EKS clusters with their allowlists and the caller's access entry key */
+        get: operations["listEKSClusters"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -421,7 +455,7 @@ export interface components {
     schemas: {
         Error: {
             /** @enum {string} */
-            code: "NOT_AUTHORIZED" | "POLICY_DENIED" | "PROTECTED_TERRAFORM" | "OWNERSHIP_UNKNOWN" | "ALREADY_HAS_ACCESS" | "BROADER_SCOPE_REQUIRES_ACK" | "APPROVAL_PENDING" | "EXTERNAL_PREREQUISITE" | "INVITATION_PENDING" | "PROVIDER_UNAVAILABLE" | "CONCURRENT_STATE_CHANGED" | "REVOKE_UNSAFE" | "REVOKE_OVERDUE" | "POLICY_EVALUATION_ERROR" | "OUT_OF_SCOPE" | "INVALID_REQUEST" | "NOT_FOUND" | "RATE_LIMITED" | "IDEMPOTENCY_CONFLICT" | "INTERNAL_ERROR";
+            code: "NOT_AUTHORIZED" | "POLICY_DENIED" | "PROTECTED_TERRAFORM" | "OWNERSHIP_UNKNOWN" | "ALREADY_HAS_ACCESS" | "BROADER_SCOPE_REQUIRES_ACK" | "APPROVAL_PENDING" | "EXTERNAL_PREREQUISITE" | "INVITATION_PENDING" | "PROVIDER_UNAVAILABLE" | "CONCURRENT_STATE_CHANGED" | "REVOKE_UNSAFE" | "REVOKE_OVERDUE" | "POLICY_EVALUATION_ERROR" | "OUT_OF_SCOPE" | "INVALID_REQUEST" | "NOT_FOUND" | "RATE_LIMITED" | "IDEMPOTENCY_CONFLICT" | "SCOPE_CONFLICT" | "INTERNAL_ERROR";
             message: string;
             correlation_id?: string;
         };
@@ -486,6 +520,67 @@ export interface components {
             kind: string;
             permission: string;
             iam?: components["schemas"]["IAMEntitlement"];
+            eks?: components["schemas"]["EKSEntitlement"];
+        };
+        /**
+         * @description Provider eks, kind eks_access_policy_association. The permission is the access scope type
+         *     (cluster | namespace); namespaces are literal (no wildcards), required for namespace scope and
+         *     forbidden for cluster scope. Immutable with the request scope.
+         */
+        EKSEntitlement: {
+            namespaces?: string[];
+        };
+        EKSAccessScope: {
+            /** @enum {string} */
+            type: "cluster" | "namespace";
+            namespaces?: string[];
+        };
+        /** @description A registered cluster's allowlist (eks.ClusterConfig). */
+        EKSClusterConfig: {
+            allowed_policy_arns: string[];
+            allowed_namespaces: string[];
+            allow_cluster_scope: boolean;
+        };
+        /** @description A registered, approved cluster a requester may target. */
+        EKSCluster: {
+            /** Format: uuid */
+            scope_id: string;
+            /** @description aws/<acct>/eks/<region>/<cluster> */
+            cluster_key: string;
+            account: string;
+            region: string;
+            name: string;
+            /** @description From discovery; null until discovered. */
+            authentication_mode?: string | null;
+            /** @description authentication_mode is API or API_AND_CONFIG_MAP. */
+            access_entries_supported: boolean;
+            allowlist: components["schemas"]["EKSClusterConfig"];
+            /** @description The access entry key for the beneficiary's mapped IAM user (null without an active mapping); the request edge_key is request_entry_key + "/assoc/" + policy ARN. */
+            request_entry_key?: string | null;
+        };
+        EKSClusterPage: {
+            items: components["schemas"]["EKSCluster"][];
+        };
+        EKSWarning: {
+            /** @enum {string} */
+            code: "NAMESPACE_UNVERIFIED" | "PREEXISTING_ENTRY" | "EXISTING_ASSOCIATION" | "ACCESS_MODE_UNSUPPORTED";
+            detail: string;
+        };
+        /** @description What the approver sees for an EKS request, from current discovery evidence. */
+        EKSReview: {
+            cluster_key: string;
+            principal_arn: string;
+            policy_arn: string;
+            scope: components["schemas"]["EKSAccessScope"];
+            /** @description An access entry for the principal already exists (preserved; never deleted). */
+            entry_present: boolean;
+            entry_broker_created?: boolean;
+            entry_type?: string;
+            warnings: components["schemas"]["EKSWarning"][];
+        };
+        EKSAllowlistUpdate: {
+            eks: components["schemas"]["EKSClusterConfig"];
+            reason: string;
         };
         /** @description Immutable with the request scope (part of the scope hash). */
         IAMEntitlement: {
@@ -644,6 +739,8 @@ export interface components {
             grant_id?: string;
             /** @description Provider aws, GET /requests/{id} only: the review rebuilt from current discovery evidence (what an approver acknowledges now); absent when it cannot be built. */
             iam_review?: components["schemas"]["IAMReview"];
+            /** @description Provider eks, GET /requests/{id} only: scope, namespace warning and preexisting-entry notice. */
+            eks_review?: components["schemas"]["EKSReview"];
         };
         /**
          * @description ACTIVE means the provider edge was verified present. EXPIRED means the deadline passed and the edge may
@@ -794,6 +891,7 @@ export interface components {
             protect_tag_key?: string;
             protect_tag_value?: string;
             allowed_catalogs: string[];
+            eks?: components["schemas"]["EKSClusterConfig"];
             /** Format: uuid */
             approved_by?: string;
             /** Format: date-time */
@@ -806,9 +904,11 @@ export interface components {
         };
         RegisterScope: {
             /** @enum {string} */
-            provider: "aws";
-            /** @description AWS account ID. */
+            provider: "aws" | "eks";
+            /** @description aws: the 12-digit account ID. eks: the cluster key aws/<acct>/eks/<region>/<cluster>. */
             scope_key: string;
+            /** @description Required for provider eks, forbidden otherwise. */
+            eks?: components["schemas"]["EKSClusterConfig"];
             protect_tag_key: string;
             protect_tag_value: string;
             allowed_catalogs?: string[];
@@ -1648,6 +1748,67 @@ export interface operations {
             413: components["responses"]["TooLarge"];
             429: components["responses"]["RateLimited"];
             503: components["responses"]["Unavailable"];
+            default: components["responses"]["Error"];
+        };
+    };
+    updateEKSAllowlist: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Per actor and operation. A replay returns the identical 202; another body with the same key is 409 IDEMPOTENCY_CONFLICT. */
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+                /** @description The session's token from GET /api/v1/me. Cross-origin writes are also refused. */
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+                /** @description Echoed when it matches the pattern, otherwise replaced by a server value. */
+                "X-Correlation-ID"?: components["parameters"]["CorrelationID"];
+            };
+            path: {
+                id: components["parameters"]["id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EKSAllowlistUpdate"];
+            };
+        };
+        responses: {
+            202: components["responses"]["Accepted"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["TooLarge"];
+            429: components["responses"]["RateLimited"];
+            503: components["responses"]["Unavailable"];
+            default: components["responses"]["Error"];
+        };
+    };
+    listEKSClusters: {
+        parameters: {
+            query?: {
+                /** @description Admin only; fills request_entry_key for that identity. */
+                beneficiary_id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EKSClusterPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             default: components["responses"]["Error"];
         };
     };

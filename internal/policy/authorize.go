@@ -15,7 +15,9 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/arush-sal/leasegate/internal/audit"
+	"github.com/arush-sal/leasegate/internal/domain"
 	"github.com/arush-sal/leasegate/internal/guard"
+	"github.com/arush-sal/leasegate/internal/providers/eks"
 )
 
 // Action is a policy-governed transition.
@@ -35,6 +37,7 @@ const (
 	ActionResourceSelect Action = "config.resource_select"
 	ActionIdentityMap    Action = "config.identity_map"
 	ActionIdentityUnmap  Action = "config.identity_unmap"
+	ActionEKSAllowlist   Action = "config.eks_allowlist" // replace a registered EKS cluster's allowlist (Phase 3)
 )
 
 // Authorization failures. Guard failures use the guard package errors.
@@ -48,7 +51,22 @@ var (
 	// ErrIAMReview: provider aws without a server-built IAM review, or an
 	// approval/provision of a review that requires acknowledgment without it (IAM-003).
 	ErrIAMReview = errors.New("policy: IAM review missing or broader scope not acknowledged")
+	// ErrEKSEntitlement: provider eks with an entitlement other than an exact,
+	// bounded access policy association scope (eks.ScopeOf). A caller error.
+	ErrEKSEntitlement = fmt.Errorf("%w: EKS entitlement is not a valid access scope", ErrInvalidRequest)
 )
+
+// eksCheck is the Go hard check on an EKS entitlement, independent of Rego:
+// the only kind is the access policy association, with a canonical scope.
+func eksCheck(provider string, ent Entitlement) error {
+	if provider != "eks" {
+		return nil
+	}
+	if _, err := eks.ScopeOf(domain.Entitlement(ent)); err != nil {
+		return fmt.Errorf("%w: %w", ErrEKSEntitlement, err)
+	}
+	return nil
+}
 
 // iamCheck is the Go hard check on the IAM review for provider aws: it must
 // exist, and when needAck it must be acknowledged if it requires so.
@@ -233,7 +251,7 @@ func (a *Authorizer) Authorize(ctx context.Context, actor Actor, req Request) (D
 		hardErr = errors.Join(hardErr, ErrOnBehalfRequiresAdmin)
 	}
 	if !op.Destructive {
-		hardErr = errors.Join(hardErr, iamCheck(req.Provider, req.IAM, false))
+		hardErr = errors.Join(hardErr, iamCheck(req.Provider, req.IAM, false), eksCheck(req.Provider, req.Entitlement))
 	}
 
 	info := RequestInfo{RequesterSub: actor.GoogleSub, BeneficiarySub: beneficiary.GoogleSub,
@@ -268,7 +286,7 @@ func (a *Authorizer) AuthorizeApproval(ctx context.Context, actor Actor, ap Appr
 		if duration > ap.RequestedDurationSeconds {
 			hardErr = fmt.Errorf("%w: approved %ds > requested %ds", ErrDurationExceedsPolicy, duration, ap.RequestedDurationSeconds)
 		}
-		hardErr = errors.Join(hardErr, iamCheck(ap.Provider, ap.IAM, true))
+		hardErr = errors.Join(hardErr, iamCheck(ap.Provider, ap.IAM, true), eksCheck(ap.Provider, ap.Entitlement))
 	case ActionApprovalReject:
 		duration = ap.RequestedDurationSeconds
 		if strings.TrimSpace(ap.Reason) == "" {
@@ -324,7 +342,7 @@ func (a *Authorizer) AuthorizeProvision(ctx context.Context, requester Actor, p 
 	snap, guardErr := a.Guard.Check(ctx, op)
 	d, err := a.evaluate(ctx, EntrypointProvision, in, snap, a.now(), true)
 	d.guard = guardResult(guardErr)
-	return d, snap, errors.Join(guardErr, iamCheck(p.Provider, p.IAM, true), err)
+	return d, snap, errors.Join(guardErr, iamCheck(p.Provider, p.IAM, true), eksCheck(p.Provider, p.Entitlement), err)
 }
 
 // Configuration is an admin configuration change (spec 15 Phase 2: scope
@@ -349,7 +367,7 @@ func (a *Authorizer) AuthorizeConfiguration(ctx context.Context, actor Actor, c 
 		return d, fmt.Errorf("%w: authorizer not configured", ErrPolicyError)
 	}
 	switch c.Action {
-	case ActionScopeRegister, ActionResourceSelect, ActionIdentityMap, ActionIdentityUnmap:
+	case ActionScopeRegister, ActionResourceSelect, ActionIdentityMap, ActionIdentityUnmap, ActionEKSAllowlist:
 	default:
 		return denied(EntrypointConfiguration, c.Action, fmt.Errorf("%w: unknown action %q", ErrInvalidRequest, c.Action))
 	}

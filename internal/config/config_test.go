@@ -249,3 +249,38 @@ func TestAWSProvider(t *testing.T) {
 		t.Fatalf("production with AWS: %v", err)
 	}
 }
+
+// The EKS provider: one account, explicit regions; the endpoint knob shares
+// the AWS dev-only, loopback-only allow flag.
+func TestEKSProvider(t *testing.T) {
+	eksEnv := func(kv map[string]string) map[string]string {
+		e := dev()
+		e["LEASEGATE_PROVIDERS_EKS_ENABLED"] = "true"
+		e["LEASEGATE_PROVIDERS_EKS_ACCOUNT_ID"] = "111122223333"
+		e["LEASEGATE_PROVIDERS_EKS_REGIONS"] = "us-east-1,eu-west-1"
+		for k, v := range kv {
+			e[k] = v
+		}
+		return e
+	}
+	c, err := config.Load(env(eksEnv(nil)))
+	if err != nil || !c.Providers.EKS.Enabled || len(c.Providers.EKS.Regions) != 2 || c.Providers.EKS.Regions[1] != "eu-west-1" {
+		t.Fatalf("%+v %v", c.Providers.EKS, err)
+	}
+	local := map[string]string{"LEASEGATE_PROVIDERS_EKS_ENDPOINT": "http://127.0.0.1:4566", "LEASEGATE_PROVIDERS_AWS_ALLOW_CUSTOM_ENDPOINT": "true"}
+	if c, err := config.Load(env(eksEnv(local))); err != nil || c.Providers.EKS.Endpoint != "http://127.0.0.1:4566" {
+		t.Fatalf("local endpoint: %v", err)
+	}
+	for name, kv := range map[string]map[string]string{
+		"bad account":            {"LEASEGATE_PROVIDERS_EKS_ACCOUNT_ID": "1234"},
+		"no regions":             {"LEASEGATE_PROVIDERS_EKS_REGIONS": ""},
+		"bad region":             {"LEASEGATE_PROVIDERS_EKS_REGIONS": "us-east-1,Mars"},
+		"endpoint without allow": {"LEASEGATE_PROVIDERS_EKS_ENDPOINT": "http://127.0.0.1:4566"},
+		"non-loopback endpoint": {"LEASEGATE_PROVIDERS_EKS_ENDPOINT": "https://eks.example.com",
+			"LEASEGATE_PROVIDERS_AWS_ALLOW_CUSTOM_ENDPOINT": "true"},
+	} {
+		if _, err := config.Load(env(eksEnv(kv))); err == nil || !strings.Contains(err.Error(), "LEASEGATE_PROVIDERS_EKS_") {
+			t.Errorf("%s: %v, want a LEASEGATE_PROVIDERS_EKS_* error", name, err)
+		}
+	}
+}

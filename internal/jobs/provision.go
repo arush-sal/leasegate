@@ -16,6 +16,7 @@ import (
 	"github.com/arush-sal/leasegate/internal/guard"
 	"github.com/arush-sal/leasegate/internal/policy"
 	"github.com/arush-sal/leasegate/internal/providers"
+	"github.com/arush-sal/leasegate/internal/providers/eks"
 	"github.com/arush-sal/leasegate/internal/storage/postgres"
 	"github.com/arush-sal/leasegate/internal/storage/postgres/db"
 )
@@ -106,8 +107,10 @@ func (w *Worker) preflight(ctx context.Context, g db.Grant) error {
 	case err != nil:
 		return err
 	}
-	if t.Provider == domain.ProviderAWS {
-		if reason, err := w.awsPrepare(ctx, w.q(), req, t); err != nil || reason != "" {
+	prepare := map[domain.ProviderKind]func(context.Context, *db.Queries, db.Request, providers.Target) (domain.ReasonCode, error){
+		domain.ProviderAWS: w.awsPrepare, domain.ProviderEKS: w.eksPrepare}[t.Provider]
+	if prepare != nil {
+		if reason, err := prepare(ctx, w.q(), req, t); err != nil || reason != "" {
 			if err != nil {
 				return err
 			}
@@ -128,6 +131,14 @@ func (w *Worker) preflight(ctx context.Context, g db.Grant) error {
 			return w.block(ctx, g, domain.ReasonScopeConflict, nil, nil)
 		}
 		return err
+	}
+	if t.Provider == domain.ProviderEKS {
+		if reason, err := w.eksCheck(ctx, w.q(), t, ent, obs); err != nil || reason != "" {
+			if err != nil {
+				return err
+			}
+			return w.block(ctx, g, reason, ptr(denyRecord("DENY", "DENY", guard.Snapshot{}, nil, string(reason), "EKS_CHECK")), nil)
+		}
 	}
 	gop, err := w.guardOp(ctx, g, t, req)
 	if err != nil {
@@ -408,6 +419,16 @@ func (w *Worker) apply(ctx context.Context, g db.Grant) error {
 	if opRow.State != "INTENT" && opRow.State != "SENT" {
 		return fmt.Errorf("jobs: APPLY operation for grant %s is %s: %w", g.ID, opRow.State, domain.ErrConcurrentStateChanged)
 	}
+	if t.Provider == domain.ProviderEKS {
+		// One writer per access entry from this readback through Apply,
+		// shared with entry cleanup (Codex P3 H1/H3).
+		e, _ := eks.ParseEdgeKey(t.EdgeKey) // parsed by eksTarget
+		_, unlock, err := w.eksEntryLock(ctx, e.EntryKey())
+		defer unlock()
+		if err != nil {
+			return err
+		}
+	}
 	op := w.operation(opRow, providers.OpApply, t, ent, g)
 	obs, err := p.Inspect(ctx, t)
 	if err != nil {
@@ -454,6 +475,17 @@ func (w *Worker) apply(ctx context.Context, g db.Grant) error {
 			if reason != "" {
 				cause := fmt.Errorf("jobs: APPLY recheck: %s", reason)
 				return w.block(ctx, g, reason, ptr(denyRecord("DENY", "PASS", guard.Snapshot{}, nil, string(reason), "IAM_APPLY_RECHECK")),
+					notApplied(opRow, cause))
+			}
+		}
+		if t.Provider == domain.ProviderEKS {
+			reason, err := w.eksBeforeApply(ctx, q, t, ent, req, opRow, obs)
+			if err != nil {
+				return err
+			}
+			if reason != "" {
+				cause := fmt.Errorf("jobs: APPLY recheck: %s", reason)
+				return w.block(ctx, g, reason, ptr(denyRecord("DENY", "PASS", guard.Snapshot{}, nil, string(reason), "EKS_APPLY_RECHECK")),
 					notApplied(opRow, cause))
 			}
 		}

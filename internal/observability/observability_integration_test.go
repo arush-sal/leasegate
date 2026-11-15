@@ -120,7 +120,7 @@ func TestDBCollectorFailsVisiblyWhenDBDown(t *testing.T) {
 func TestReadinessChecks(t *testing.T) {
 	ctx := context.Background()
 	pool := pgtest.Migrated(t)
-	latest := int64(10)
+	latest := int64(11)
 	if err := observability.DBCheck(pool)(ctx); err != nil {
 		t.Error(err)
 	}

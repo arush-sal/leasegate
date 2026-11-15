@@ -15,6 +15,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	awseks "github.com/aws/aws-sdk-go-v2/service/eks"
 	"github.com/aws/aws-sdk-go-v2/service/iam"
 	"github.com/prometheus/client_golang/prometheus"
 
@@ -26,6 +27,7 @@ import (
 	"github.com/arush-sal/leasegate/internal/policy"
 	"github.com/arush-sal/leasegate/internal/providers"
 	"github.com/arush-sal/leasegate/internal/providers/awsiam"
+	"github.com/arush-sal/leasegate/internal/providers/eks"
 	"github.com/arush-sal/leasegate/internal/providers/mock"
 	"github.com/arush-sal/leasegate/internal/storage/postgres"
 	"github.com/arush-sal/leasegate/internal/storage/postgres/db"
@@ -59,7 +61,7 @@ func worker(args []string, _, stderr io.Writer) int {
 		log.Error("schema not at head; run leasegate migrate", "status", s.String(), "error", err)
 		return 1
 	}
-	g, err := guard.New(guard.DerivedParents{Store: postgres.NewGuardStore(db.New(st.Pool)), Derive: awsiam.DeriveParents},
+	g, err := guard.New(guard.DerivedParents{Store: postgres.NewGuardStore(db.New(st.Pool)), Derive: deriveParents},
 		cfg.Guard.EvidenceTTL, nil)
 	if err != nil {
 		log.Error("guard", "error", err)
@@ -148,6 +150,26 @@ func providerRegistry(ctx context.Context, cfg config.Config) (providers.Registr
 			}
 		})
 		reg[domain.ProviderAWS] = awsiam.New(a.AccountID, client)
+	}
+	if k := cfg.Providers.EKS; k.Enabled {
+		var p *eks.Provider
+		for _, region := range k.Regions {
+			ac, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithRegion(region))
+			if err != nil {
+				return nil, fmt.Errorf("eks config %s: %w", region, err)
+			}
+			client := awseks.NewFromConfig(ac, func(o *awseks.Options) {
+				if k.Endpoint != "" {
+					o.BaseEndpoint = aws.String(k.Endpoint)
+				}
+			})
+			if p == nil {
+				p = eks.New(k.AccountID, region, client)
+			} else {
+				p.AddRegion(region, client)
+			}
+		}
+		reg[domain.ProviderEKS] = p
 	}
 	return reg, nil
 }

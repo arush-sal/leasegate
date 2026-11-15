@@ -10,8 +10,9 @@ SELECT * FROM approved_provider_scopes ORDER BY id DESC LIMIT 200;
 -- name: InsertApprovedScope :one
 -- Zero rows: the (provider, scope_key) is already registered.
 INSERT INTO approved_provider_scopes (provider, scope_key, status, approved_by, approved_at, allowed_catalogs,
-  protect_tag_key, protect_tag_value)
-VALUES (@provider, @scope_key, 'approved', @approved_by, @approved_at, @allowed_catalogs, @protect_tag_key, @protect_tag_value)
+  protect_tag_key, protect_tag_value, eks_config)
+VALUES (@provider, @scope_key, 'approved', @approved_by, @approved_at, @allowed_catalogs, @protect_tag_key, @protect_tag_value,
+  sqlc.narg(eks_config))
 ON CONFLICT (provider, scope_key) DO NOTHING
 RETURNING *;
 

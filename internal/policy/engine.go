@@ -50,7 +50,7 @@ var entrypoints = []Entrypoint{EntrypointRequest, EntrypointEmergency, Entrypoin
 
 // SchemaVersion is the Input contract version (schemas/policy-input.json).
 // Load rejects a bundle whose data.leasegate.lib.input_schema_version differs.
-const SchemaVersion = "3"
+const SchemaVersion = "4"
 
 const schemaVersionRef = "data.leasegate.lib.input_schema_version"
 
@@ -81,7 +81,7 @@ type Input struct {
 	Reason          string      `json:"reason"`
 	Ownership       Ownership   `json:"ownership"`
 	Context         EvalContext `json:"context"`
-	IAM             *IAMContext `json:"iam"` // provider aws only; null otherwise (schema 3)
+	IAM             *IAMContext `json:"iam"` // provider aws only; null otherwise (schema 3+)
 }
 
 // Actor is the authenticated session principal.
@@ -119,6 +119,7 @@ type Entitlement struct {
 	Kind       string                 `json:"kind"`
 	Permission string                 `json:"permission"`
 	IAM        *domain.IAMEntitlement `json:"iam,omitzero"`
+	EKS        *domain.EKSEntitlement `json:"eks,omitzero"` // provider eks (schema 4)
 }
 
 // IAMContext is the server-derived IAM review handed to policy for provider

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api, ApiError, type LeaseRequest } from "@/api/client";
 import { Button } from "@/components/ui/button";
 import { IamReview } from "./IamReview";
+import { EksReview } from "../eks/EksReview";
 
 export function RequestDetail({ id, csrf, canApprove, onBack }: { id: string; csrf: string; canApprove: boolean; onBack: () => void }) {
   const [req, setReq] = useState<LeaseRequest | null>(null);
@@ -53,6 +54,7 @@ export function RequestDetail({ id, csrf, canApprove, onBack }: { id: string; cs
       </p>
       <p className="text-sm">Reason: {req.reason}</p>
       {rv && <IamReview review={rv} />}
+      {req.eks_review && <EksReview review={req.eks_review} />}
       {err && <p role="alert">{err}</p>}
       {msg && <p role="status">{msg}</p>}
       {canApprove && pending && (

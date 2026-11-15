@@ -15,6 +15,7 @@ import (
 	"github.com/arush-sal/leasegate/internal/domain"
 	"github.com/arush-sal/leasegate/internal/policy"
 	"github.com/arush-sal/leasegate/internal/providers/awsiam"
+	"github.com/arush-sal/leasegate/internal/providers/eks"
 	"github.com/arush-sal/leasegate/internal/storage/postgres/db"
 )
 
@@ -58,21 +59,26 @@ func (s *server) configure(ctx context.Context, w http.ResponseWriter, o op, p s
 }
 
 type scopeView struct {
-	ID              uuid.UUID  `json:"id"`
-	Provider        string     `json:"provider"`
-	ScopeKey        string     `json:"scope_key"`
-	Status          string     `json:"status"`
-	ProtectTagKey   *string    `json:"protect_tag_key,omitempty"`
-	ProtectTagValue *string    `json:"protect_tag_value,omitempty"`
-	AllowedCatalogs []string   `json:"allowed_catalogs"`
-	ApprovedBy      *uuid.UUID `json:"approved_by,omitempty"`
-	ApprovedAt      *time.Time `json:"approved_at,omitempty"`
-	CreatedAt       time.Time  `json:"created_at"`
+	ID              uuid.UUID          `json:"id"`
+	Provider        string             `json:"provider"`
+	ScopeKey        string             `json:"scope_key"`
+	Status          string             `json:"status"`
+	ProtectTagKey   *string            `json:"protect_tag_key,omitempty"`
+	ProtectTagValue *string            `json:"protect_tag_value,omitempty"`
+	AllowedCatalogs []string           `json:"allowed_catalogs"`
+	ApprovedBy      *uuid.UUID         `json:"approved_by,omitempty"`
+	ApprovedAt      *time.Time         `json:"approved_at,omitempty"`
+	CreatedAt       time.Time          `json:"created_at"`
+	EKS             *eks.ClusterConfig `json:"eks,omitempty"` // provider eks: the cluster allowlist
 }
 
 func viewScope(sc db.ApprovedProviderScope) scopeView {
-	return scopeView{sc.ID, sc.Provider, sc.ScopeKey, sc.Status, sc.ProtectTagKey, sc.ProtectTagValue, nonNil(sc.AllowedCatalogs),
-		sc.ApprovedBy, sc.ApprovedAt, sc.CreatedAt}
+	v := scopeView{sc.ID, sc.Provider, sc.ScopeKey, sc.Status, sc.ProtectTagKey, sc.ProtectTagValue, nonNil(sc.AllowedCatalogs),
+		sc.ApprovedBy, sc.ApprovedAt, sc.CreatedAt, nil}
+	if cfg, err := clusterConfig(sc); err == nil {
+		v.EKS = &cfg
+	}
+	return v
 }
 
 func (s *server) listScopes(w http.ResponseWriter, r *http.Request, _ session.Principal) error {
@@ -88,24 +94,29 @@ func (s *server) listScopes(w http.ResponseWriter, r *http.Request, _ session.Pr
 	return nil
 }
 
-// registerScope registers and approves an AWS account with its protect tag
-// (ADR-0012): resources carrying the tag are never eligible.
+// registerScope registers and approves an AWS account, or an EKS cluster in
+// a registered account with its allowlist, with its protect tag (ADR-0012):
+// resources carrying the tag are never eligible.
 func (s *server) registerScope(w http.ResponseWriter, r *http.Request, p session.Principal) error {
 	var b struct {
-		Provider        string   `json:"provider"`
-		ScopeKey        string   `json:"scope_key"`
-		ProtectTagKey   string   `json:"protect_tag_key"`
-		ProtectTagValue string   `json:"protect_tag_value"`
-		AllowedCatalogs []string `json:"allowed_catalogs"`
-		Reason          string   `json:"reason"`
+		Provider        string             `json:"provider"`
+		ScopeKey        string             `json:"scope_key"`
+		ProtectTagKey   string             `json:"protect_tag_key"`
+		ProtectTagValue string             `json:"protect_tag_value"`
+		AllowedCatalogs []string           `json:"allowed_catalogs"`
+		EKS             *eks.ClusterConfig `json:"eks"`
+		Reason          string             `json:"reason"`
 	}
 	raw, err := decode(r, &b)
 	if err != nil {
 		return err
 	}
 	switch {
+	case isEKS(b.Provider):
 	case b.Provider != string(domain.ProviderAWS):
-		return badf("only provider aws scopes can be registered")
+		return badf("only provider aws and eks scopes can be registered")
+	case b.EKS != nil:
+		return badf("eks is only for provider eks")
 	case !accountRe.MatchString(b.ScopeKey):
 		return badf("scope_key must be a 12-digit AWS account ID")
 	case blank(b.ProtectTagKey) || len(b.ProtectTagKey) > 128 || len(b.ProtectTagValue) > 256:
@@ -120,13 +131,21 @@ func (s *server) registerScope(w http.ResponseWriter, r *http.Request, p session
 	if done, err := s.replay(ctx, w, o); done || err != nil {
 		return err
 	}
-	c := policy.Configuration{Action: policy.ActionScopeRegister, Provider: b.Provider, TargetKey: awsiam.AccountKey(b.ScopeKey),
+	target := awsiam.AccountKey(b.ScopeKey)
+	var eksConfig []byte
+	if isEKS(b.Provider) {
+		if eksConfig, err = registerEKSScope(ctx, db.New(s.d.Store.Pool), b.ScopeKey, b.EKS); err != nil {
+			return err
+		}
+		target = b.ScopeKey // the cluster key
+	}
+	c := policy.Configuration{Action: policy.ActionScopeRegister, Provider: b.Provider, TargetKey: target,
 		Setting: "approved", Reason: b.Reason}
 	return s.configure(ctx, w, o, p, c, func(ctx context.Context, q *db.Queries) (accepted, audit.Event, error) {
 		now := s.d.Now()
 		sc, err := q.InsertApprovedScope(ctx, db.InsertApprovedScopeParams{Provider: b.Provider, ScopeKey: b.ScopeKey,
 			ApprovedBy: &p.IdentityID, ApprovedAt: &now, AllowedCatalogs: nonNil(b.AllowedCatalogs),
-			ProtectTagKey: &b.ProtectTagKey, ProtectTagValue: &b.ProtectTagValue})
+			ProtectTagKey: &b.ProtectTagKey, ProtectTagValue: &b.ProtectTagValue, EksConfig: eksConfig})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return accepted{}, audit.Event{}, conflictf("the scope is already registered")
 		} else if err != nil {

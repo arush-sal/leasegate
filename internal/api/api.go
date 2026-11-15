@@ -119,6 +119,8 @@ var table = []route{
 	{http.MethodPost, "/api/v1/admin/resources/{id}/selection", adminOnly, (*server).selectResource},
 	{http.MethodGet, "/api/v1/admin/scopes", adminOnly, (*server).listScopes},
 	{http.MethodPost, "/api/v1/admin/scopes", adminOnly, (*server).registerScope},
+	{http.MethodPost, "/api/v1/admin/scopes/{id}/eks-allowlist", adminOnly, (*server).updateEKSAllowlist},
+	{http.MethodGet, "/api/v1/eks/clusters", nil, (*server).listEKSClusters},
 	{http.MethodGet, "/api/v1/admin/identities", adminOnly, (*server).listIdentities},
 	{http.MethodGet, "/api/v1/admin/identity-mappings", adminOnly, (*server).listMappings},
 	{http.MethodPost, "/api/v1/admin/identity-mappings", adminOnly, (*server).createMapping},

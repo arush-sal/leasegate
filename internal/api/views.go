@@ -33,6 +33,7 @@ type requestView struct {
 	Approval          *approvalView     `json:"approval,omitempty"`
 	GrantID           *uuid.UUID        `json:"grant_id,omitempty"`
 	IAMReview         *iampolicy.Review `json:"iam_review,omitempty"` // provider aws (single-request read)
+	EKSReview         *eksReview        `json:"eks_review,omitempty"` // provider eks (single-request read)
 }
 
 type approvalView struct {
@@ -49,7 +50,7 @@ type approvalView struct {
 func viewRequest(r db.Request) requestView {
 	return requestView{r.ID, r.Version, r.RequesterID, r.BeneficiaryID, r.SourceChannel, r.Provider, r.EdgeKey,
 		jsontext.Value(r.Entitlement), r.DurationSeconds, r.Reason, r.Emergency, r.Status, r.StatusReason,
-		nonNil(r.RequiredApprovers), r.CreatedAt, r.UpdatedAt, nil, nil, nil}
+		nonNil(r.RequiredApprovers), r.CreatedAt, r.UpdatedAt, nil, nil, nil, nil}
 }
 
 func viewApproval(a db.Approval) *approvalView {

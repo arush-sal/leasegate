@@ -42,7 +42,7 @@ func (q *Queries) ActiveMapping(ctx context.Context, arg ActiveMappingParams) (I
 
 const approvedScope = `-- name: ApprovedScope :one
 
-SELECT id, provider, scope_key, external_id, status, approved_by, approved_at, allowed_catalogs, protect_tag_key, protect_tag_value, created_at, updated_at FROM approved_provider_scopes WHERE provider = $1 AND scope_key = $2 AND status = 'approved'
+SELECT id, provider, scope_key, external_id, status, approved_by, approved_at, allowed_catalogs, protect_tag_key, protect_tag_value, created_at, updated_at, eks_config FROM approved_provider_scopes WHERE provider = $1 AND scope_key = $2 AND status = 'approved'
 `
 
 type ApprovedScopeParams struct {
@@ -68,6 +68,7 @@ func (q *Queries) ApprovedScope(ctx context.Context, arg ApprovedScopeParams) (A
 		&i.ProtectTagValue,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.EksConfig,
 	)
 	return i, err
 }
@@ -201,10 +202,11 @@ func (q *Queries) InsertActiveMapping(ctx context.Context, arg InsertActiveMappi
 
 const insertApprovedScope = `-- name: InsertApprovedScope :one
 INSERT INTO approved_provider_scopes (provider, scope_key, status, approved_by, approved_at, allowed_catalogs,
-  protect_tag_key, protect_tag_value)
-VALUES ($1, $2, 'approved', $3, $4, $5, $6, $7)
+  protect_tag_key, protect_tag_value, eks_config)
+VALUES ($1, $2, 'approved', $3, $4, $5, $6, $7,
+  $8)
 ON CONFLICT (provider, scope_key) DO NOTHING
-RETURNING id, provider, scope_key, external_id, status, approved_by, approved_at, allowed_catalogs, protect_tag_key, protect_tag_value, created_at, updated_at
+RETURNING id, provider, scope_key, external_id, status, approved_by, approved_at, allowed_catalogs, protect_tag_key, protect_tag_value, created_at, updated_at, eks_config
 `
 
 type InsertApprovedScopeParams struct {
@@ -215,6 +217,7 @@ type InsertApprovedScopeParams struct {
 	AllowedCatalogs []string
 	ProtectTagKey   *string
 	ProtectTagValue *string
+	EksConfig       []byte
 }
 
 // Zero rows: the (provider, scope_key) is already registered.
@@ -227,6 +230,7 @@ func (q *Queries) InsertApprovedScope(ctx context.Context, arg InsertApprovedSco
 		arg.AllowedCatalogs,
 		arg.ProtectTagKey,
 		arg.ProtectTagValue,
+		arg.EksConfig,
 	)
 	var i ApprovedProviderScope
 	err := row.Scan(
@@ -242,6 +246,7 @@ func (q *Queries) InsertApprovedScope(ctx context.Context, arg InsertApprovedSco
 		&i.ProtectTagValue,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.EksConfig,
 	)
 	return i, err
 }
@@ -442,7 +447,7 @@ func (q *Queries) ListResources(ctx context.Context, arg ListResourcesParams) ([
 }
 
 const listScopes = `-- name: ListScopes :many
-SELECT id, provider, scope_key, external_id, status, approved_by, approved_at, allowed_catalogs, protect_tag_key, protect_tag_value, created_at, updated_at FROM approved_provider_scopes ORDER BY id DESC LIMIT 200
+SELECT id, provider, scope_key, external_id, status, approved_by, approved_at, allowed_catalogs, protect_tag_key, protect_tag_value, created_at, updated_at, eks_config FROM approved_provider_scopes ORDER BY id DESC LIMIT 200
 `
 
 func (q *Queries) ListScopes(ctx context.Context) ([]ApprovedProviderScope, error) {
@@ -467,6 +472,7 @@ func (q *Queries) ListScopes(ctx context.Context) ([]ApprovedProviderScope, erro
 			&i.ProtectTagValue,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.EksConfig,
 		); err != nil {
 			return nil, err
 		}

@@ -127,6 +127,7 @@ and `cmd/leasegate` (worker). `service/sts` is linked only as a dependency of th
 | `github.com/aws/aws-sdk-go-v2/internal/configsources` | v1.5.12 | Apache-2.0 | linked (AWS IAM adapter, worker) | Notice + license text | Yes | OK | Low | None |
 | `github.com/aws/aws-sdk-go-v2/internal/endpoints/v2` | v2.8.12 | Apache-2.0 | linked (AWS IAM adapter, worker) | Notice + license text | Yes | OK | Low | None |
 | `github.com/aws/aws-sdk-go-v2/internal/v4a` | v1.5.12 | Apache-2.0 | linked (AWS IAM adapter, worker) | Notice + license text | Yes | OK | Low | None |
+| `github.com/aws/aws-sdk-go-v2/service/eks` | v1.105.6 | Apache-2.0 | linked (EKS access entry adapter, worker; Phase 3) | Notice + license text | Yes | OK | Low | None |
 | `github.com/aws/aws-sdk-go-v2/service/iam` | v1.66.0 | Apache-2.0 | linked (AWS IAM adapter, worker) | Notice + license text | Yes | OK | Low | None |
 | `github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding` | v1.13.25 | Apache-2.0 | linked (AWS IAM adapter, worker) | Notice + license text | Yes | OK | Low | None |
 | `github.com/aws/aws-sdk-go-v2/service/internal/presigned-url` | v1.14.12 | Apache-2.0 | linked (AWS IAM adapter, worker) | Notice + license text | Yes | OK | Low | None |

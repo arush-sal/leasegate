@@ -574,3 +574,25 @@ func TestSimulator(t *testing.T) {
 		t.Fatalf("warnings %+v", w)
 	}
 }
+
+// ID-003 / Codex P3 H4: UserIs binds ARN and unique ID; a user deleted and
+// recreated under the same ARN is not the mapped principal.
+func TestUserIs(t *testing.T) {
+	ctx := context.Background()
+	x := newFixture(t)
+	arn := "arn:aws:iam::" + acct + ":user/alice"
+	if ok, err := x.p.UserIs(ctx, "alice", arn, x.alice.ID); err != nil || !ok {
+		t.Fatalf("UserIs = %v, %v", ok, err)
+	}
+	if ok, _ := x.p.UserIs(ctx, "alice", "arn:aws:iam::"+acct+":user/ops/alice", x.alice.ID); ok {
+		t.Fatal("ARN mismatch accepted")
+	}
+	x.f.DeleteUser("alice")
+	if ok, err := x.p.UserIs(ctx, "alice", arn, x.alice.ID); err != nil || ok {
+		t.Fatalf("deleted user: %v, %v", ok, err)
+	}
+	x.f.AddUser("alice", nil)
+	if ok, err := x.p.UserIs(ctx, "alice", arn, x.alice.ID); err != nil || ok {
+		t.Fatalf("recreated user accepted: %v, %v", ok, err)
+	}
+}

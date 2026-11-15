@@ -148,6 +148,11 @@ func (w *Worker) revokeStep(ctx context.Context, g db.Grant) error {
 			return err
 		}
 	}
+	if gerr == nil && t.Provider == domain.ProviderEKS {
+		if gerr, err = eksEntryProtected(ctx, w.q(), g.EdgeKey); err != nil {
+			return err
+		}
+	}
 	if gerr != nil {
 		return w.holdGuard(ctx, g, gerr)
 	}
@@ -155,6 +160,15 @@ func (w *Worker) revokeStep(ctx context.Context, g db.Grant) error {
 	obs, err := p.Inspect(ctx, t)
 	if err != nil {
 		return err
+	}
+	if t.Provider == domain.ProviderEKS && obs.Present {
+		// The protect tag as AWS shows it now, not as discovered (Codex P3 H6).
+		if gerr, err := eksFreshProtected(ctx, w.q(), g.EdgeKey, obs); err != nil || gerr != nil {
+			if err != nil {
+				return err
+			}
+			return w.holdGuard(ctx, g, gerr)
+		}
 	}
 	if obs.Present && (a.PostStateHash == nil || obs.Hash != *a.PostStateHash) {
 		// Readback differs from the post-state we verified: someone else may
@@ -285,7 +299,7 @@ func (w *Worker) revokeUnowned(ctx context.Context, g db.Grant, p providers.Prov
 	}
 	// Proven absent, no invitation pending, nothing of ours recorded.
 	now := w.now()
-	return w.Store.InTx(ctx, func(ctx context.Context, _ pgx.Tx, q *db.Queries) error {
+	err = w.Store.InTx(ctx, func(ctx context.Context, _ pgx.Tx, q *db.Queries) error {
 		if hasApply {
 			if err := notApplied(applyOp, errors.New("rolled back before verification"))(ctx, q); err != nil {
 				return err
@@ -304,6 +318,10 @@ func (w *Worker) revokeUnowned(ctx context.Context, g db.Grant, p providers.Prov
 			postgres.GrantPatch{RevokeVerifiedAt: &now}, nil)
 		return err
 	})
+	if err == nil {
+		w.eksCleanup(ctx, g, p, t) // an entry our APPLY created before a crash or rollback
+	}
+	return err
 }
 
 // ambiguous holds the grant REVOKE_OVERDUE with AMBIGUOUS_OWNERSHIP, marks the
@@ -397,6 +415,9 @@ func (w *Worker) verifyRevoke(ctx context.Context, g db.Grant) error {
 	})
 	if err == nil && w.Metrics != nil && g.ExpiresAt != nil {
 		w.Metrics.RevocationLatencySeconds.Observe(now.Sub(*g.ExpiresAt).Seconds())
+	}
+	if err == nil {
+		w.eksCleanup(ctx, g, p, t) // after REVOKED, never gating it
 	}
 	return err
 }

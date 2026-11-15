@@ -16,7 +16,7 @@ edge_absent if input.ownership.provider_edge == "ABSENT"
 
 # input_schema_version must equal internal/policy.SchemaVersion: policy.Load
 # rejects a bundle that declares any other value (spec 7.4 schema compatibility).
-input_schema_version := "3"
+input_schema_version := "4"
 
 input_keys := {
 	"schema_version", "action", "actor", "beneficiary", "request", "resource", "entitlement",
@@ -61,9 +61,10 @@ provider_max_seconds := limits.max_duration_seconds[input.resource.provider]
 
 # permission_allowed: the provider's entitlement allow-list. For aws the
 # entitlement kind must map to exactly its permission and the server-built IAM
-# review (input.iam) must pass iam_review_allowed.
+# review (input.iam) must pass iam_review_allowed. For eks the kind is the
+# access policy association with an exact, bounded scope (eks_scope_allowed).
 permission_allowed if {
-	input.resource.provider != "aws"
+	not input.resource.provider in {"aws", "eks"}
 	input.entitlement.permission in limits.allowed_github_permissions
 }
 
@@ -71,6 +72,38 @@ permission_allowed if {
 	input.resource.provider == "aws"
 	limits.aws.entitlements[input.entitlement.kind] == input.entitlement.permission
 	iam_review_allowed
+}
+
+permission_allowed if {
+	input.resource.provider == "eks"
+	input.entitlement.kind == limits.eks.entitlement_kind
+	not "iam" in object.keys(input.entitlement)
+	eks_scope_allowed
+	not eks_policy_denied
+}
+
+eks_namespaces := object.get(input.entitlement, ["eks", "namespaces"], [])
+
+# eks_scope_allowed: cluster scope names no namespace; a namespace scope names
+# 1..max_namespaces (Go canonicalizes and validates each name).
+eks_scope_allowed if {
+	input.entitlement.permission == "cluster"
+	count(eks_namespaces) == 0
+}
+
+eks_scope_allowed if {
+	input.entitlement.permission == "namespace"
+	count(eks_namespaces) > 0
+	count(eks_namespaces) <= limits.eks.max_namespaces
+}
+
+# eks_policy_denied: a listed access policy at cluster scope is admin-only,
+# whatever the cluster allowlist says.
+eks_policy_denied if {
+	input.entitlement.permission == "cluster"
+	not has_role("admin")
+	some arn in limits.eks.cluster_scope_admin_only_policies
+	endswith(input.resource.edge_key, $"/assoc/{arn}")
 }
 
 # iam_review_allowed: a review exists, confers no full "*" service wildcard,
