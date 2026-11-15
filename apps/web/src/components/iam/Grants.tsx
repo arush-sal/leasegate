@@ -15,7 +15,7 @@ export function Grants() {
     <ul className="mt-2 divide-y rounded-lg border">
       {items.map((g) => (
         <li key={g.id} className="p-3 text-sm">
-          <span className="font-mono">{g.edge_key}</span> <span>{statusLabel(g.state)}</span>
+          <span className="font-mono">{g.edge_key}</span> <span>{g.state === "INVITED" ? `Invitation pending${g.invitation_deadline ? ` until ${g.invitation_deadline}` : ""}; not active` : statusLabel(g.state)}</span>
           {g.residual_exposure && <ResidualNote r={g.residual_exposure} />}
         </li>
       ))}
