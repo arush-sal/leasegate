@@ -152,6 +152,12 @@ func (s fakeStore) Edge(_ context.Context, k string) (guard.Edge, bool, error) {
 	return guard.Edge{BrokerCreated: !s.notOwned[k], Removable: true}, true, nil
 }
 
+// EdgeParents is the store-owned canonical parent set; test grants are seeded with
+// resource_keys = ['res:'||edge_key], so the canonical parent of edge k is "res:"+k.
+func (s fakeStore) EdgeParents(_ context.Context, k string) ([]string, bool, error) {
+	return []string{"res:" + k}, true, nil
+}
+
 func newGuard(t testing.TB, s fakeStore) *guard.Guard {
 	t.Helper()
 	g, err := guard.New(s, time.Hour, nil)
