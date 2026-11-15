@@ -31,10 +31,22 @@ decision := {
 	lib.terraform_non_tf
 	lib.edge_absent
 	input.resource.provider in object.keys(lib.limits.max_duration_seconds)
-	input.entitlement.permission in lib.limits.allowed_github_permissions
+	permission_ok
 	input.duration_seconds > 0
 	input.duration_seconds <= cap_seconds
+	under_daily_cap
 }
+
+# FLOW-004: emergency grants per beneficiary per 24 h, counted by the server
+# (Go enforces its configured cap too). Missing count or data denies.
+under_daily_cap if input.emergency.recent_count < lib.limits.emergency_max_per_day
 
 # cap_seconds is undefined (deny) when the data value is missing.
 cap_seconds := min({lib.emergency_hard_cap_seconds, lib.limits.emergency_max_seconds})
+
+# The provider permission allow-list (aws: the IAM review too). EKS access
+# associations are never emergency grants (Phase 3 decision).
+permission_ok if {
+	input.resource.provider != "eks"
+	lib.permission_allowed
+}

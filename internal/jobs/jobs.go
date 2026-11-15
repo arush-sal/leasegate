@@ -92,6 +92,8 @@ type Options struct {
 	InviteTTL          time.Duration                   // invite deadline; default 7 days
 	MaxWorkers         int                             // default 10
 	OnDeadLetter       func(*rivertype.JobRow, error)  // optional, after the archive row is written
+	// ApprovalReminderEvery is the FLOW-002 reminder interval; default 4h.
+	ApprovalReminderEvery time.Duration
 }
 
 // Worker holds the orchestration dependencies.
@@ -190,6 +192,10 @@ func (w *Worker) NewClient() (*river.Client[pgx.Tx], error) {
 		_, err := w.SweepIdempotencyKeys(ctx)
 		return err
 	}})
+	river.AddWorker(workers, &job[ApprovalSweepArgs]{w: w, fn: func(ctx context.Context, _ ApprovalSweepArgs) error {
+		_, _, err := w.ApprovalSweep(ctx)
+		return err
+	}})
 	maxWorkers := w.MaxWorkers
 	if maxWorkers <= 0 {
 		maxWorkers = 10
@@ -214,6 +220,9 @@ func (w *Worker) NewClient() (*river.Client[pgx.Tx], error) {
 			river.NewPeriodicJob(every, func() (river.JobArgs, *river.InsertOpts) { return DiscoverArgs{}, nil }, opts),
 			river.NewPeriodicJob(river.PeriodicInterval(janitorEvery), func() (river.JobArgs, *river.InsertOpts) {
 				return JanitorArgs{}, nil
+			}, opts),
+			river.NewPeriodicJob(river.PeriodicInterval(approvalSweepEvery), func() (river.JobArgs, *river.InsertOpts) {
+				return ApprovalSweepArgs{}, nil
 			}, opts),
 		}
 	}

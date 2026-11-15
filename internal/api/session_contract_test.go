@@ -50,7 +50,7 @@ func TestContractThroughRealSessionManager(t *testing.T) {
 		if r := anon.do(op.method, p, "{}", nil); r.Code != http.StatusUnauthorized || r.errCode(t) != "NOT_AUTHORIZED" {
 			t.Errorf("%s %s without cookie = %d %s, want 401 NOT_AUTHORIZED", op.method, op.path, r.Code, r.Body)
 		}
-		if op.method == http.MethodGet {
+		if op.method == http.MethodGet || op.integration {
 			continue
 		}
 		for name, tok := range map[string]string{"missing": "", "wrong": csrf + "x"} {

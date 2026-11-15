@@ -16,6 +16,8 @@ import { GitHubRequestForm } from "@/components/github/GitHubRequestForm";
 import { GitHubOrgs } from "@/components/admin/GitHubOrgs";
 import { DriftEvents } from "@/components/admin/DriftEvents";
 
+import { Catalog, Approvals, Audit, ProtectedResources, Config, Notifications, Settings } from "@/components/portal/Portal";
+
 type Session = { state: "loading" } | { state: "out" } | { state: "in"; me: Me } | { state: "error"; msg: string };
 
 export default function App() {
@@ -25,7 +27,7 @@ export default function App() {
   const [listError, setListError] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
   const [logoutError, setLogoutError] = useState(false);
-  const [view, setView] = useState<"list" | "new" | "new-eks" | "new-github" | "admin" | { request: string }>(() => new URLSearchParams(window.location.search).get("github_link") === "callback" ? "new-github" : "list");
+  const [view, setView] = useState<"list" | "catalog" | "approvals" | "grants" | "audit" | "settings" | "notifications" | "new" | "new-eks" | "new-github" | "admin" | { request: string }>(() => new URLSearchParams(window.location.search).get("github_link") === "callback" ? "new-github" : "list");
 
   const [githubCallback, setGithubCallback] = useState(() => new URLSearchParams(window.location.search).get("github_link") === "callback");
   const githubReady = useCallback(() => setGithubCallback(false), []);
@@ -72,12 +74,16 @@ export default function App() {
     }
   }, [session]);
 
+  const auditor = session.state === "in" && session.me.roles.includes("auditor");
+  const admin = session.state === "in" && session.me.roles.includes("admin");
+  const approver = session.state === "in" && !auditor && session.me.roles.some(r => r === "approver" || r === "self_approver");
   return (
-    <main className="mx-auto max-w-2xl p-8 font-sans">
-      <header className="flex items-center justify-between">
+    <div className="mx-auto max-w-5xl p-4 sm:p-8 font-sans">
+      <a href="#content" className="sr-only focus:not-sr-only focus:block">Skip to content</a>
+      <header className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-semibold">LeaseGate</h1>
         {session.state === "in" && (
-          <div className="flex items-center gap-3 text-sm">
+          <div className="flex flex-wrap items-center gap-3 text-sm">
             <span>{session.me.email}</span>
             <span className="text-neutral-600">{session.me.roles.join(", ")}</span>
             <Button variant="outline" disabled={signingOut} onClick={() => void signOut()}>
@@ -106,15 +112,24 @@ export default function App() {
         </p>
       )}
       {session.state === "in" && (
-        <nav className="mt-4 flex gap-2" aria-label="Sections">
-          <Button variant="outline" onClick={() => setView("list")}>Requests</Button>
-          <Button variant="outline" onClick={() => setView("new")}>New AWS request</Button>
-          <Button variant="outline" onClick={() => setView("new-eks")}>New EKS request</Button>
-          <Button variant="outline" onClick={() => setView("new-github")}>New GitHub request</Button>
-          {session.me.roles.includes("admin") && <Button variant="outline" onClick={() => setView("admin")}>Admin</Button>}
+        <nav className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-4" aria-label="Sections">
+          {([['list', 'Requests'], ['catalog', 'Catalog'], ...(approver ? [['approvals', 'Approvals']] : []), ['grants', 'Grants'], ...(admin || auditor ? [['audit', 'Audit'], ['admin', 'Admin']] : []), ['settings', 'Settings'], ['notifications', 'Notifications']] as [typeof view, string][]).map(([key, label]) => <Button key={label} variant="outline" aria-current={view === key ? 'page' : undefined} onClick={() => setView(key)}>{label}</Button>)}
         </nav>
       )}
-      {session.state === "in" && view === "new" && (
+      <main id="content" tabIndex={-1} className="mt-6 min-w-0 space-y-4">
+      {session.state === "in" && (view === "list" || view === "catalog") && !auditor && <div className="grid grid-cols-1 gap-2 sm:grid-cols-3" aria-label="Provider request forms">
+        <Button variant="outline" onClick={() => setView("new")}>New AWS request</Button>
+        <Button variant="outline" onClick={() => setView("new-eks")}>New EKS request</Button>
+        <Button variant="outline" onClick={() => setView("new-github")}>New GitHub request</Button>
+      </div>}
+      {session.state === "in" && view === "catalog" && <Catalog csrf={session.me.csrf_token} admin={admin && !auditor} readOnly={auditor} />}
+      {session.state === "in" && view === "approvals" && approver && <Approvals csrf={session.me.csrf_token} />}
+      {session.state === "in" && view === "grants" && <section aria-label="Grants"><h2>Grants</h2><Grants csrf={session.me.csrf_token} canManage={!auditor} /></section>}
+      {session.state === "in" && view === "audit" && (admin || auditor) && <Audit />}
+      {session.state === "in" && view === "settings" && <Settings csrf={session.me.csrf_token} />}
+      {session.state === "in" && view === "notifications" && <Notifications />}
+
+      {session.state === "in" && view === "new" && !auditor && (
         <IamRequestForm
           me={session.me}
           onDone={() => {
@@ -123,7 +138,7 @@ export default function App() {
           }}
         />
       )}
-      {session.state === "in" && view === "new-eks" && (
+      {session.state === "in" && view === "new-eks" && !auditor && (
         <EksRequestForm
           csrf={session.me.csrf_token}
           onDone={() => {
@@ -132,27 +147,32 @@ export default function App() {
           }}
         />
       )}
-      {session.state === "in" && view === "new-github" && (
+      {session.state === "in" && view === "new-github" && !auditor && (
         <>
           <GitHubLink csrf={session.me.csrf_token} onReady={githubReady} />
           {!githubCallback && <GitHubRequestForm csrf={session.me.csrf_token} onDone={() => { setView("list"); void load(() => true); }} />}
         </>
       )}
-      {session.state === "in" && view === "admin" && (
+      {session.state === "in" && view === "admin" && (admin || auditor) && (
         <div className="mt-4 space-y-6">
+          <ProtectedResources />
+          {admin && !auditor && <>
+          <Config />
           <Scopes csrf={session.me.csrf_token} />
           <EksClusters csrf={session.me.csrf_token} />
           <GitHubOrgs csrf={session.me.csrf_token} />
           <DriftEvents csrf={session.me.csrf_token} />
           <ResourceSelection csrf={session.me.csrf_token} />
           <IdentityMappings csrf={session.me.csrf_token} />
+          </>}
         </div>
       )}
       {session.state === "in" && typeof view === "object" && (
         <RequestDetail
           id={view.request}
           csrf={session.me.csrf_token}
-          canApprove={session.me.roles.some((r) => r === "approver" || r === "self_approver")}
+          canApprove={approver}
+          canCancel={!auditor && (admin || requests?.find(r => r.id === view.request)?.requester_id === session.me.identity_id)}
           onBack={() => setView("list")}
         />
       )}
@@ -180,10 +200,9 @@ export default function App() {
               ))}
             </ul>
           )}
-          <h2 className="mt-6 text-lg font-medium">Grants</h2>
-          <Grants />
         </section>
       )}
-    </main>
+      </main>
+    </div>
   );
 }

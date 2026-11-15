@@ -65,7 +65,7 @@ func classify(err error) (int, domain.ErrorCode) {
 		return http.StatusForbidden, domain.ErrCodeNotAuthorized
 	case is(policy.ErrInvalidRequest, guard.ErrReasonRequired, guard.ErrInvalidOperation):
 		return http.StatusBadRequest, domain.ErrCodeInvalidRequest
-	case is(policy.ErrPolicyDenied, policy.ErrDurationExceedsPolicy, guard.ErrEmergencyCap):
+	case is(policy.ErrPolicyDenied, policy.ErrDurationExceedsPolicy, guard.ErrEmergencyCap, guard.ErrEmergencyDailyCap):
 		return http.StatusForbidden, domain.ErrCodePolicyDenied
 	case is(domain.ErrNotFound, pgx.ErrNoRows):
 		return http.StatusNotFound, domain.ErrCodeNotFound

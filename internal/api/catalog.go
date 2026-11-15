@@ -28,6 +28,9 @@ type CatalogItem struct {
 	Description string             `json:"description"`
 	TargetKey   string             `json:"target_key"`
 	Entitlement domain.Entitlement `json:"entitlement"`
+	// Emergency marks an emergency template (FLOW-004): only these may be
+	// named by POST /admin/emergency-grants template_id.
+	Emergency bool `json:"emergency,omitempty"`
 }
 
 // LoadCatalog strictly reads data/catalog.json ({"catalog":{"items":[...]}})

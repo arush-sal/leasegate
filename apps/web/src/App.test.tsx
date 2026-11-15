@@ -178,7 +178,7 @@ it("opens the GitHub view for OAuth callbacks while signed in", async () => {
   const f = stub({ "/api/v1/me": json(200, me), "/api/v1/requests": json(200, { items: [] }), "/api/v1/github/orgs": json(200, { items: [] }), "/api/v1/github/link/complete": json(202, {}), "/api/v1/github/link": json(200, { linked: true, login: "alice", github_user_id: 42 }) });
   render(<App />);
   expect(await screen.findByText(/alice.*42/)).toBeInTheDocument();
-  expect(screen.getByRole("region", { name: "New GitHub request" })).toBeInTheDocument();
+  expect(await screen.findByRole("region", { name: "New GitHub request" })).toBeInTheDocument();
   expect(f.mock.calls.some(([u]) => u === "/api/v1/github/link/complete")).toBe(true);
   expect(window.location.search).toBe("");
   window.history.replaceState(null, "", "/");

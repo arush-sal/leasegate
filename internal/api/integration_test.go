@@ -57,6 +57,7 @@ type env struct {
 	ids   map[string]session.Principal
 	jobs  api.JobInserter
 	authz api.Authorizer
+	d     api.Deps // as handed to api.New (Phase 5 Core tests)
 }
 
 type envOpt func(*api.Deps)
@@ -144,7 +145,7 @@ func newEnv(t *testing.T, opts ...envOpt) *env {
 	for _, o := range opts {
 		o(&d)
 	}
-	e.authz, e.jobs = d.Authz, d.Jobs
+	e.authz, e.jobs, e.d = d.Authz, d.Jobs, d
 	e.h = publicHandler(d)
 	return e
 }

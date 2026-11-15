@@ -65,46 +65,64 @@ type op struct {
 	actor             uuid.UUID
 	key, typ, hash    string
 	correlation, path string
+	// Channel intake (Phase 5): zero for the portal.
+	origin     string     // audit origin; "" = web
+	channel    string     // requests.source_channel; "" = web
+	externalID *string    // requests.external_event_id
+	extends    *uuid.UUID // requests.extends_grant_id (grant extension)
 }
 
 func newOp(r *http.Request, p session.Principal, typ string, raw []byte) op {
+	return opFor(p, r.Header.Get("Idempotency-Key"), typ, r.URL.Path, observability.CorrelationID(r.Context()), raw)
+}
+
+// opFor is an op for a path that need not be an HTTP route (channel calls
+// use "channel:<c>/<op>").
+func opFor(p session.Principal, key, typ, path, correlation string, raw []byte) op {
 	h := sha256.New()
-	fmt.Fprintf(h, "%s\n%s\n", typ, r.URL.Path)
+	fmt.Fprintf(h, "%s\n%s\n", typ, path)
 	h.Write(raw)
-	return op{actor: p.IdentityID, key: r.Header.Get("Idempotency-Key"), typ: typ,
-		hash: fmt.Sprintf("sha256:%x", h.Sum(nil)), correlation: observability.CorrelationID(r.Context()), path: r.URL.Path}
+	return op{actor: p.IdentityID, key: key, typ: typ, hash: fmt.Sprintf("sha256:%x", h.Sum(nil)), correlation: correlation, path: path}
 }
 
 // replay writes the stored response for a completed key (true), or rejects
 // the key reused with another body. It runs before any authorization so a
 // retry never re-evaluates or re-records.
 func (s *server) replay(ctx context.Context, w http.ResponseWriter, o op) (bool, error) {
+	acc, done, err := s.replayed(ctx, o)
+	if done && err == nil {
+		writeJSON(w, http.StatusAccepted, acc)
+	}
+	return done, err
+}
+
+// replayed is replay without a ResponseWriter: the stored 202 body.
+func (s *server) replayed(ctx context.Context, o op) (accepted, bool, error) {
 	row, err := db.New(s.d.Store.Pool).GetIdempotencyKey(ctx, db.GetIdempotencyKeyParams{
 		ActorID: o.actor, IdempotencyKey: o.key, OperationType: o.typ, Now: s.d.Now()})
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
-		return false, nil
+		return accepted{}, false, nil
 	case err != nil:
-		return false, err
+		return accepted{}, false, err
 	}
-	return true, writeStored(w, o, row.RequestHash, row.ResponseStatus, row.ResponseBody)
+	acc, err := stored(o, row.RequestHash, row.ResponseStatus, row.ResponseBody)
+	return acc, true, err
 }
 
-func writeStored(w http.ResponseWriter, o op, hash string, status *int32, body []byte) error {
+// stored decodes a completed key's response (always 202). response_body is
+// jsonb (normalized); re-encoding through accepted makes a replay
+// byte-identical to the original response.
+func stored(o op, hash string, status *int32, body []byte) (accepted, error) {
 	if hash != o.hash {
-		return errIdempotencyConflict
+		return accepted{}, errIdempotencyConflict
 	}
 	if status == nil { // claim and completion share one tx; defensive only
-		return errf(http.StatusConflict, domain.ErrCodeConcurrentStateChanged, "operation still in progress")
+		return accepted{}, errf(http.StatusConflict, domain.ErrCodeConcurrentStateChanged, "operation still in progress")
 	}
-	// response_body is jsonb (normalized); re-encode through the same type so
-	// the replay is byte-identical to the original response.
 	var acc accepted
-	if err := json.Unmarshal(body, &acc); err != nil {
-		return err
-	}
-	writeJSON(w, int(*status), acc)
-	return nil
+	err := json.Unmarshal(body, &acc)
+	return acc, err
 }
 
 // accepted is every write's 202 body. The operation is the idempotency
@@ -125,7 +143,17 @@ type txFunc func(ctx context.Context, tx pgx.Tx, q *db.Queries) (accepted, error
 // commit claims the key and runs fn in ONE transaction; the stored 202 is
 // written in the same transaction, so a fault anywhere leaves nothing.
 func (s *server) commit(ctx context.Context, w http.ResponseWriter, o op, fn txFunc) error {
-	var body []byte
+	acc, err := s.commitAcc(ctx, o, fn)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusAccepted, acc)
+	return nil
+}
+
+// commitAcc is commit without a ResponseWriter (portal handlers and channels.Core).
+func (s *server) commitAcc(ctx context.Context, o op, fn txFunc) (accepted, error) {
+	var acc accepted
 	var claimed db.ClaimIdempotencyKeyRow
 	err := s.d.Store.InTx(ctx, func(ctx context.Context, tx pgx.Tx, q *db.Queries) error {
 		now := s.d.Now()
@@ -142,31 +170,31 @@ func (s *server) commit(ctx context.Context, w http.ResponseWriter, o op, fn txF
 		if !claimed.Inserted { // a concurrent duplicate committed first
 			return errReplay
 		}
-		acc, err := fn(ctx, tx, q)
-		if err != nil {
+		if acc, err = fn(ctx, tx, q); err != nil {
 			return err
 		}
 		acc.OperationID, acc.StatusURL = claimed.ID, "/api/v1/operations/"+claimed.ID.String()
-		if body, err = json.Marshal(acc, json.Deterministic(true)); err != nil {
+		body, err := json.Marshal(acc, json.Deterministic(true))
+		if err != nil {
 			return err
 		}
 		status := int32(http.StatusAccepted)
 		return q.CompleteIdempotencyKey(ctx, db.CompleteIdempotencyKeyParams{ID: claimed.ID, ResponseStatus: &status, ResponseBody: body})
 	})
-	switch {
-	case errors.Is(err, errReplay):
-		return writeStored(w, o, claimed.RequestHash, claimed.ResponseStatus, claimed.ResponseBody)
-	case err != nil:
-		return err
+	if errors.Is(err, errReplay) {
+		return stored(o, claimed.RequestHash, claimed.ResponseStatus, claimed.ResponseBody)
 	}
-	writeRaw(w, http.StatusAccepted, body)
-	return nil
+	return acc, err
 }
 
 // event builds an audit event by p for this request.
 func (s *server) event(o op, p session.Principal, kind domain.ActorKind, entity string, id uuid.UUID, action string) audit.Event {
+	origin := o.origin
+	if origin == "" {
+		origin = audit.OriginWeb
+	}
 	return audit.Event{EntityType: entity, EntityID: id, Action: action, ActorID: &p.IdentityID, ActorKind: kind,
-		Origin: audit.OriginWeb, CorrelationID: o.correlation, OccurredAt: s.d.Now()}
+		Origin: origin, CorrelationID: o.correlation, OccurredAt: s.d.Now()}
 }
 
 // denied records the decision and a denial audit event on entity in their
@@ -228,4 +256,11 @@ func (s *server) count(code domain.ErrorCode, policyCode string) {
 	if policyCode == string(policy.CodeDeny) {
 		m.OPADenials.Inc()
 	}
+}
+
+func (o op) sourceChannel() string {
+	if o.channel == "" {
+		return "web"
+	}
+	return o.channel
 }

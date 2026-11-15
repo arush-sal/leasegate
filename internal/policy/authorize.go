@@ -27,6 +27,7 @@ type Action string
 // Supported actions.
 const (
 	ActionRequestCreate      Action = "request.create"
+	ActionExtensionCreate    Action = "extension.create" // FLOW-003: a new request sharing the grant's edge
 	ActionEmergencyCreate    Action = "emergency.create"
 	ActionAdminRevoke        Action = "admin.revoke"
 	ActionApprovalApprove    Action = "approval.approve"
@@ -101,6 +102,9 @@ type Request struct {
 	Reason          string      `json:"reason"`
 	Beneficiary     Principal   `json:"-"` // zero means the actor
 	IAM             *IAMContext `json:"-"` // server-derived (provider aws); never decoded
+	// EmergencyRecent is the server-counted emergency requests for the
+	// beneficiary in the last 24 h (emergency.create; FLOW-004).
+	EmergencyRecent int `json:"-"`
 }
 
 // DecodeRequest strictly decodes a caller body: unknown or miscased fields
@@ -222,6 +226,10 @@ func (a *Authorizer) Authorize(ctx context.Context, actor Actor, req Request) (D
 	switch req.Action {
 	case ActionRequestCreate:
 		ep = EntrypointRequest
+	case ActionExtensionCreate:
+		// The guard's share path: the edge must be an exact verified
+		// broker-owned assignment, never written (T-05).
+		ep, op.Share = EntrypointRequest, true
 	case ActionEmergencyCreate:
 		ep, op.Emergency = EntrypointEmergency, true
 	case ActionAdminRevoke:
@@ -261,6 +269,9 @@ func (a *Authorizer) Authorize(ctx context.Context, actor Actor, req Request) (D
 	in := Input{Action: req.Action, Actor: actor, Beneficiary: beneficiary, Request: info,
 		Resource: Resource{Provider: req.Provider, EdgeKey: req.EdgeKey}, Entitlement: req.Entitlement,
 		DurationSeconds: req.DurationSeconds, Reason: req.Reason, IAM: req.IAM}
+	if op.Emergency {
+		in.Emergency = &EmergencyContext{RecentCount: req.EmergencyRecent}
+	}
 	d, err := a.decide(ctx, ep, in, op, evaluatedAt, !op.Destructive)
 	return d, errors.Join(hardErr, err)
 }

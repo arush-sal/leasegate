@@ -26,6 +26,7 @@
     "action": {
       "enum": [
         "request.create",
+        "extension.create",
         "emergency.create",
         "admin.revoke",
         "approval.approve",
@@ -274,6 +275,20 @@
         "evaluated_at": {
           "type": "string",
           "format": "date-time"
+        }
+      }
+    },
+    "emergency": {
+      "description": "emergency.create only (Phase 5, FLOW-004): emergency requests for the beneficiary in the last 24 h, counted by the server under the beneficiary lock.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "recent_count"
+      ],
+      "properties": {
+        "recent_count": {
+          "type": "integer",
+          "minimum": 0
         }
       }
     },

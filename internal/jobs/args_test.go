@@ -30,6 +30,7 @@ func TestArgsContract(t *testing.T) {
 		{jobs.ReconcileArgs{}, "reconcile", 1, `{}`},
 		{jobs.DiscoverArgs{}, "discover_scope", 3, `{}`},
 		{jobs.JanitorArgs{}, "janitor", 4, `{}`},
+		{jobs.ApprovalSweepArgs{}, "approval_sweep", 2, `{}`},
 	} {
 		if c.args.Kind() != c.kind {
 			t.Errorf("%T kind %q, want %q", c.args, c.args.Kind(), c.kind)

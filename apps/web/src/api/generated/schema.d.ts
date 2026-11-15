@@ -551,6 +551,165 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/grants/{id}/extend": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Request more time on an ACTIVE grant (creates a new request that needs approval) */
+        post: operations["extendGrant"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/protected-resources": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Protected-resource evidence: Terraform tag, admin selection and freshness (admin or auditor) */
+        get: operations["listProtectedResources"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Effective non-secret configuration (admin) */
+        get: operations["getAdminConfig"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/notifications": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The caller's portal notifications, newest first */
+        get: operations["listNotifications"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/channels/slack/link": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The caller's Slack identity link */
+        get: operations["getSlackLink"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/channels/slack/link/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** A fresh one-time code (10 min) to run as /leasegate link <code> in Slack, binding that Slack user to the caller */
+        get: operations["startSlackLink"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/integrations/slack/commands": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Slack slash command: link, request, status, help
+         * @description Requires X-Slack-Request-Timestamp and X-Slack-Signature over the raw body. Invalid, stale, duplicate and oversized requests return 401.
+         */
+        post: operations["slackCommand"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/integrations/slack/interactions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Slack interactive approve/reject buttons and the reject-reason modal */
+        post: operations["slackInteraction"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/integrations/jira/webhook": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Jira issue-created webhook: request intake only (never approves)
+         * @description Requires X-Hub-Signature and a unique X-Atlassian-Webhook-Identifier. Invalid, duplicate and oversized requests return 401.
+         */
+        post: operations["jiraWebhook"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -950,6 +1109,8 @@ export interface components {
              * @description Another identity; admin only (ID-004).
              */
             beneficiary_id?: string;
+            /** @description POST /admin/emergency-grants only (required there): the id of a catalog item with emergency: true. */
+            template_id?: string;
         };
         Decision: {
             /** @description The request version being decided (409 when stale). */
@@ -1018,6 +1179,18 @@ export interface components {
             eks_review?: components["schemas"]["EKSReview"];
             /** @description Provider github, GET /requests/{id} only: requested repos, computed team scope and warnings. */
             github_review?: components["schemas"]["GitHubReview"];
+            /**
+             * Format: date-time
+             * @description PENDING_APPROVAL only; the request becomes TIMED_OUT at this time (FLOW-002).
+             */
+            approval_expires_at?: string;
+            /**
+             * Format: uuid
+             * @description An extension request; on approval a new grant shares the extended grant's edge.
+             */
+            extends_grant_id?: string;
+            /** @description Emergency requests; the emergency catalog item used. */
+            template_id?: string;
         };
         /**
          * @description ACTIVE means the provider edge was verified present. EXPIRED means the deadline passed and the edge may
@@ -1113,6 +1286,8 @@ export interface components {
             entitlement: components["schemas"]["Entitlement"];
             /** @description The edge for the caller's (or beneficiary's) mapped principal; absent when unmapped. */
             request_edge_key?: string;
+            /** @description An emergency template (admin emergency grants only; at most 3600 s). */
+            emergency?: boolean;
         };
         Catalog: {
             items: components["schemas"]["CatalogItem"][];
@@ -1231,7 +1406,7 @@ export interface components {
             /** Format: uuid */
             identity_id: string;
             /** @enum {string} */
-            provider: "aws" | "eks" | "github" | "mock";
+            provider: "aws" | "eks" | "github" | "mock" | "slack" | "jira";
             principal_key: string;
             /** @description aws: IAM unique ID (AIDA...); a recreated user does not match. */
             principal_id: string;
@@ -1261,6 +1436,98 @@ export interface components {
         };
         RevokeIdentityMapping: {
             reason: string;
+        };
+        Extend: {
+            /** @description The grant version (409 when stale). */
+            version: number;
+            /** @description The additional time requested; needs a new approval. */
+            duration_seconds: number;
+            reason: string;
+        };
+        ProtectedResource: {
+            /** Format: uuid */
+            resource_id: string;
+            key: string;
+            /** @enum {string} */
+            provider: "aws" | "eks" | "github" | "mock";
+            /** @description How the classification was observed (discovery tag or admin selection). */
+            source: string;
+            tag_protected: boolean;
+            /** @description MANAGEABLE, EXCLUDED or absent (ADR-0012). */
+            admin_selection?: string;
+            /** Format: uuid */
+            selected_by?: string;
+            selection_reason?: string;
+            /** Format: date-time */
+            observed_at: string;
+            /** @description Evidence older than the guard TTL; writes are refused until refreshed. */
+            stale?: boolean;
+            evidence_digest: string;
+        };
+        ProtectedResourcePage: {
+            items: components["schemas"]["ProtectedResource"][];
+            /** Format: uuid */
+            next_cursor?: string;
+        };
+        /** @description The effective non-secret configuration. Secrets are never returned, only whether a channel is enabled. */
+        AdminConfig: {
+            policy_digest: string;
+            default_request_seconds: number;
+            approval_timeout_seconds: number;
+            approval_reminder_seconds: number;
+            emergency_max_seconds: number;
+            emergency_max_per_day: number;
+            channels: {
+                slack: boolean;
+                jira: boolean;
+                email: boolean;
+                jira_status_tracking: boolean;
+            };
+        };
+        Notification: {
+            /** Format: uuid */
+            id: string;
+            /** @description Outbox topic, e.g. request.decided, request.approval_reminder, request.timed_out, grant.state_changed. */
+            topic: string;
+            /** Format: uuid */
+            request_id?: string;
+            /** Format: uuid */
+            grant_id?: string;
+            status?: string;
+            /** @enum {string} */
+            state: "PENDING" | "DELIVERED" | "FAILED";
+            /** Format: date-time */
+            created_at: string;
+        };
+        NotificationPage: {
+            items: components["schemas"]["Notification"][];
+            /** Format: uuid */
+            next_cursor?: string;
+        };
+        SlackLink: {
+            linked: boolean;
+            /** @description T<team>:U<user> when linked. */
+            slack_user?: string;
+            /** @enum {string} */
+            verification_method?: "portal_link_code" | "admin_review";
+            /** Format: date-time */
+            proof_at?: string;
+        };
+        SlackLinkStart: {
+            /** @description One-time code bound to the caller; only its hash is stored. */
+            code: string;
+            /** @description Run this in Slack, e.g. "/leasegate link <code>". */
+            command: string;
+            /** Format: date-time */
+            expires_at: string;
+        };
+        /** @description Slack response body (ephemeral text) or Jira acknowledgment. Never contains secrets. */
+        IntegrationAck: {
+            /** @enum {string} */
+            response_type?: "ephemeral" | "in_channel";
+            text?: string;
+            /** Format: uuid */
+            request_id?: string;
         };
     };
     responses: {
@@ -1810,6 +2077,10 @@ export interface operations {
                 before?: components["parameters"]["before"];
                 entity_type?: string;
                 entity_id?: string;
+                actor_id?: string;
+                action?: string;
+                since?: string;
+                until?: string;
             };
             header?: never;
             path?: never;
@@ -2398,6 +2669,252 @@ export interface operations {
             413: components["responses"]["TooLarge"];
             429: components["responses"]["RateLimited"];
             503: components["responses"]["Unavailable"];
+            default: components["responses"]["Error"];
+        };
+    };
+    extendGrant: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Per actor and operation. A replay returns the identical 202; another body with the same key is 409 IDEMPOTENCY_CONFLICT. */
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+                /** @description The session's token from GET /api/v1/me. Cross-origin writes are also refused. */
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+                /** @description Echoed when it matches the pattern, otherwise replaced by a server value. */
+                "X-Correlation-ID"?: components["parameters"]["CorrelationID"];
+            };
+            path: {
+                id: components["parameters"]["id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Extend"];
+            };
+        };
+        responses: {
+            202: components["responses"]["Accepted"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["TooLarge"];
+            429: components["responses"]["RateLimited"];
+            503: components["responses"]["Unavailable"];
+            default: components["responses"]["Error"];
+        };
+    };
+    listProtectedResources: {
+        parameters: {
+            query?: {
+                limit?: components["parameters"]["limit"];
+                /** @description Cursor; the next_cursor of the previous page. */
+                before?: components["parameters"]["before"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProtectedResourcePage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            default: components["responses"]["Error"];
+        };
+    };
+    getAdminConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminConfig"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            503: components["responses"]["Unavailable"];
+            default: components["responses"]["Error"];
+        };
+    };
+    listNotifications: {
+        parameters: {
+            query?: {
+                limit?: components["parameters"]["limit"];
+                /** @description Cursor; the next_cursor of the previous page. */
+                before?: components["parameters"]["before"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            default: components["responses"]["Error"];
+        };
+    };
+    getSlackLink: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SlackLink"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            default: components["responses"]["Error"];
+        };
+    };
+    startSlackLink: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SlackLinkStart"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            503: components["responses"]["Unavailable"];
+            default: components["responses"]["Error"];
+        };
+    };
+    slackCommand: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/x-www-form-urlencoded": {
+                    [key: string]: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Handled; errors are shown in ephemeral text or modal validation */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IntegrationAck"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            default: components["responses"]["Error"];
+        };
+    };
+    slackInteraction: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/x-www-form-urlencoded": {
+                    /** @description JSON block_actions or view_submission payload. */
+                    payload: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Handled; errors are shown in ephemeral text or modal validation */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IntegrationAck"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            default: components["responses"]["Error"];
+        };
+    };
+    jiraWebhook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Issue-created intake accepted or unsupported event ignored */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IntegrationAck"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             default: components["responses"]["Error"];
         };
     };

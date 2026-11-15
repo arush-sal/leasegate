@@ -24,6 +24,7 @@ type openAPIDoc struct {
 
 type openAPIOperation struct {
 	OperationID string                 `yaml:"operationId"`
+	Tags        []string               `yaml:"tags"`
 	Security    *[]map[string][]string `yaml:"security"`
 	Responses   map[string]any         `yaml:"responses"`
 	RequestBody map[string]any         `yaml:"requestBody"`
@@ -33,6 +34,7 @@ type openAPIOperation struct {
 type specOp struct {
 	method, path string
 	public       bool
+	integration  bool // tag integrations: signature-authenticated, no session or CSRF
 	op           openAPIOperation
 }
 
@@ -58,7 +60,8 @@ func loadSpec(t *testing.T) []specOp {
 			if op.OperationID == "" || len(op.Responses) == 0 {
 				t.Errorf("%s %s: operationId and responses required", m, p)
 			}
-			ops = append(ops, specOp{strings.ToUpper(m), p, op.Security != nil && len(*op.Security) == 0, op})
+			ops = append(ops, specOp{strings.ToUpper(m), p, op.Security != nil && len(*op.Security) == 0,
+				slices.Contains(op.Tags, "integrations"), op})
 		}
 	}
 	return ops
@@ -68,6 +71,9 @@ func loadSpec(t *testing.T) []specOp {
 func TestOpenAPIContractMatchesRoutes(t *testing.T) {
 	var mux []string
 	for _, r := range api.Routes() {
+		mux = append(mux, r.Method+" "+r.Pattern)
+	}
+	for _, r := range api.IntegrationRoutes() {
 		mux = append(mux, r.Method+" "+r.Pattern)
 	}
 	mux = append(mux, httpserver.PublicRoutes()...)
@@ -305,7 +311,7 @@ func TestMeAndVersionAuthenticated(t *testing.T) {
 // Accepted shape and the write-path errors (spec 10).
 func TestOpenAPIWritesDocumented(t *testing.T) {
 	for _, o := range loadSpec(t) {
-		if o.method != http.MethodPost {
+		if o.method != http.MethodPost || o.integration {
 			continue
 		}
 		name := o.method + " " + o.path

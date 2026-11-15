@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/arush-sal/leasegate/internal/auth/oidc"
 	authpolicy "github.com/arush-sal/leasegate/internal/auth/policy"
 	"github.com/arush-sal/leasegate/internal/auth/session"
+	"github.com/arush-sal/leasegate/internal/channels"
 	"github.com/arush-sal/leasegate/internal/config"
 	"github.com/arush-sal/leasegate/internal/guard"
 	"github.com/arush-sal/leasegate/internal/httpserver"
@@ -100,13 +102,30 @@ func serve(args []string, stdout, stderr io.Writer) int {
 		"migrations": migrationsAtHead(store),
 	})
 
-	apiHandler := api.New(api.Deps{
+	apiDeps := api.Deps{
 		Store: store, Jobs: ins, Sessions: sessions, Logger: log, Metrics: metrics,
 		Authz:   &policy.Authorizer{Engine: engine, Guard: g, MaxRoleAge: cfg.Policy.MaxRoleAge},
 		Version: version, Commit: commit, UIMode: uiMode,
 		DefaultDuration: cfg.Policy.DefaultRequestDuration, WritesPerMinute: cfg.RateLimit.WritesPerActorPerMinute,
 		EvidenceTTL: cfg.Guard.EvidenceTTL, Catalog: catalog,
-	})
+		PublicURL: strings.TrimRight(cfg.PublicURL.String(), "/"), ApprovalTimeout: cfg.Approval.Timeout,
+		EmergencyMaxPerDay: cfg.Emergency.MaxPerDay,
+		AdminConfig: api.AdminConfig{PolicyDigest: engine.Digest(),
+			ApprovalReminderSeconds: int64(cfg.Approval.ReminderEvery / time.Second),
+			Channels: api.ChannelsState{Slack: cfg.Slack.Enabled, Jira: cfg.Jira.Enabled, Email: cfg.Email.Enabled,
+				JiraStatusTracking: cfg.Jira.StatusTracking}},
+	}
+	if cfg.Slack.Enabled || cfg.Jira.Enabled {
+		if cfg.Slack.BotToken != "" || cfg.Jira.APIToken != "" {
+			return fail(errors.New("LEASEGATE_SLACK_BOT_TOKEN and LEASEGATE_JIRA_API_TOKEN are worker-only: unset them for serve"))
+		}
+		gv, err := auth.NewGroupVerifier(cfg)
+		if err != nil {
+			return fail(err)
+		}
+		apiDeps.Integrations = channels.NewHandler(channels.HandlerDeps{Config: cfg, Store: store, Metrics: metrics, Core: api.NewCore(apiDeps), Identities: channels.NewIdentities(db.New(store.Pool), cfg, gv)})
+	}
+	apiHandler := api.New(apiDeps)
 	ui, _ := webui.FS()
 	srv := httpserver.NewServer(cfg.HTTPAddr, httpserver.New(httpserver.Config{Version: version, Commit: commit, UIMode: uiMode,
 		UI: ui, API: apiHandler, Auth: authHandler, Ready: health.Ready()}))

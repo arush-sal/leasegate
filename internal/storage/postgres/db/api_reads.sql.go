@@ -181,14 +181,22 @@ const listAuditPage = `-- name: ListAuditPage :many
 SELECT id, entity_type, entity_id, seq, actor_id, actor_kind, origin, action, reason, before_digest, after_digest, payload, decision_id, correlation_id, prev_hash, hash, occurred_at FROM audit_events
 WHERE ($1::text IS NULL OR entity_type = $1)
   AND ($2::uuid IS NULL OR entity_id = $2)
-  AND ($3::uuid IS NULL OR id < $3)
+  AND ($3::uuid IS NULL OR actor_id = $3)
+  AND ($4::text IS NULL OR action = $4)
+  AND ($5::timestamptz IS NULL OR occurred_at >= $5)
+  AND ($6::timestamptz IS NULL OR occurred_at < $6)
+  AND ($7::uuid IS NULL OR id < $7)
 ORDER BY id DESC
-LIMIT $4
+LIMIT $8
 `
 
 type ListAuditPageParams struct {
 	EntityType *string
 	EntityID   *uuid.UUID
+	ActorID    *uuid.UUID
+	Action     *string
+	Since      *time.Time
+	Until      *time.Time
 	Before     *uuid.UUID
 	Lim        int32
 }
@@ -198,6 +206,10 @@ func (q *Queries) ListAuditPage(ctx context.Context, arg ListAuditPageParams) ([
 	rows, err := q.db.Query(ctx, listAuditPage,
 		arg.EntityType,
 		arg.EntityID,
+		arg.ActorID,
+		arg.Action,
+		arg.Since,
+		arg.Until,
 		arg.Before,
 		arg.Lim,
 	)
@@ -292,8 +304,78 @@ func (q *Queries) ListGrants(ctx context.Context, arg ListGrantsParams) ([]Grant
 	return items, nil
 }
 
+const listProtectedResources = `-- name: ListProtectedResources :many
+SELECT p.id, p.resource_id, p.key, r.provider, p.source, p.tag_protected, p.admin_selection, p.selected_by,
+  p.selection_reason, p.observed_at, p.evidence_digest,
+  (p.observed_at <= $1::timestamptz - least(p.ttl_seconds, $2::integer) * interval '1 second') AS stale
+FROM protected_resources p JOIN resources r ON r.id = p.resource_id
+WHERE ($3::uuid IS NULL OR p.id < $3)
+ORDER BY p.id DESC LIMIT $4
+`
+
+type ListProtectedResourcesParams struct {
+	Now        time.Time
+	TtlSeconds int32
+	Before     *uuid.UUID
+	Lim        int32
+}
+
+type ListProtectedResourcesRow struct {
+	ID              uuid.UUID
+	ResourceID      uuid.UUID
+	Key             string
+	Provider        string
+	Source          string
+	TagProtected    bool
+	AdminSelection  *string
+	SelectedBy      *uuid.UUID
+	SelectionReason *string
+	ObservedAt      time.Time
+	EvidenceDigest  string
+	Stale           bool
+}
+
+// Admin evidence view (ADR-0012), newest first by evidence row id.
+func (q *Queries) ListProtectedResources(ctx context.Context, arg ListProtectedResourcesParams) ([]ListProtectedResourcesRow, error) {
+	rows, err := q.db.Query(ctx, listProtectedResources,
+		arg.Now,
+		arg.TtlSeconds,
+		arg.Before,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListProtectedResourcesRow
+	for rows.Next() {
+		var i ListProtectedResourcesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ResourceID,
+			&i.Key,
+			&i.Provider,
+			&i.Source,
+			&i.TagProtected,
+			&i.AdminSelection,
+			&i.SelectedBy,
+			&i.SelectionReason,
+			&i.ObservedAt,
+			&i.EvidenceDigest,
+			&i.Stale,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listRequests = `-- name: ListRequests :many
-SELECT id, version, requester_id, beneficiary_id, source_channel, external_event_id, provider, edge_key, entitlement, scope_hash, duration_seconds, reason, emergency, status, status_reason, required_approvers, decision_id, created_at, updated_at FROM requests
+SELECT id, version, requester_id, beneficiary_id, source_channel, external_event_id, provider, edge_key, entitlement, scope_hash, duration_seconds, reason, emergency, status, status_reason, required_approvers, decision_id, created_at, updated_at, approval_expires_at, reminded_at, extends_grant_id, template_id FROM requests
 WHERE ($1::uuid IS NULL OR requester_id = $1 OR beneficiary_id = $1)
   AND ($2::text IS NULL OR status = $2)
   AND ($3::uuid IS NULL OR id < $3)
@@ -343,6 +425,10 @@ func (q *Queries) ListRequests(ctx context.Context, arg ListRequestsParams) ([]R
 			&i.DecisionID,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.ApprovalExpiresAt,
+			&i.RemindedAt,
+			&i.ExtendsGrantID,
+			&i.TemplateID,
 		); err != nil {
 			return nil, err
 		}

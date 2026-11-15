@@ -46,8 +46,8 @@ func TestUpDownUpPerStep(t *testing.T) {
 		t.Fatal(err)
 	}
 	sources := p.ListSources()
-	if len(sources) != 12 {
-		t.Fatalf("got %d migrations, want 12", len(sources))
+	if len(sources) != 13 {
+		t.Fatalf("got %d migrations, want 13", len(sources))
 	}
 	for _, s := range sources {
 		before := userTables(t, pool)
@@ -130,6 +130,12 @@ func TestCheckParity(t *testing.T) {
 			table, col string
 			want       []string
 		}{tbl, "provider", sorted(domain.ProviderKinds)})
+		if tbl == "identity_mappings" {
+			cases[len(cases)-1].want = sorted(domain.MappingProviders)
+		}
+		if tbl == "identity_mappings" {
+			cases[len(cases)-1].want = sorted(domain.MappingProviders)
+		}
 	}
 	for _, c := range cases {
 		if got := checkValues(t, pool, c.table, c.col); !slices.Equal(got, c.want) {
@@ -191,6 +197,12 @@ func TestConstraints(t *testing.T) {
 	who := f.identity()
 	req := f.request(who)
 	g := f.grant(req)
+
+	// FLOW-002: every PENDING_APPROVAL row has an approval deadline.
+	if n := f.one(`SELECT count(*)::text FROM requests WHERE id=$1 AND approval_expires_at > now()`, req); n != "1" {
+		t.Errorf("pending request without a future default deadline")
+	}
+	wantCode(t, "pending without deadline", f.exec(`UPDATE requests SET approval_expires_at=NULL WHERE id=$1`, req), checkViolation)
 
 	wantCode(t, "ACTIVE without activated_at", f.exec(`UPDATE grants SET state='ACTIVE' WHERE id=$1`, g), checkViolation)
 	wantCode(t, "REVOKED without revoke_verified_at", f.exec(`UPDATE grants SET state='REVOKED' WHERE id=$1`, g), checkViolation)

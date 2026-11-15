@@ -249,6 +249,17 @@ func TestRealPolicyAndGuard(t *testing.T) {
 		t.Fatalf("T-29 not denied by both layers: %+v, %v", d, err)
 	}
 
+	// FLOW-004: the per-day count reaches OPA as input.emergency.recent_count.
+	full := emergency(3600)
+	full.EmergencyRecent = 3
+	if d, err := authorizer(t, e, safeStore()).Authorize(context.Background(), admin, full); !errors.Is(err, policy.ErrPolicyDenied) || d.Allow ||
+		d.Input.Emergency == nil || d.Input.Emergency.RecentCount != 3 {
+		t.Fatalf("emergency over the daily cap: %+v, %v", d, err)
+	}
+	if d, _ := authorizer(t, e, safeStore()).Authorize(context.Background(), requester, githubRead()); d.Input.Emergency != nil {
+		t.Fatalf("non-emergency input carries emergency context: %+v", d.Input.Emergency)
+	}
+
 	s := safeStore()
 	s.evidence[repo] = ev(guard.ProtectedTerraform, time.Hour)
 	_, err = authorizer(t, e, s).Authorize(context.Background(), admin, emergency(3600))

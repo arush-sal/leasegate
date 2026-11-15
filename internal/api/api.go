@@ -81,6 +81,15 @@ type Deps struct {
 	EvidenceTTL             time.Duration // guard evidence TTL for read-time eligibility; <= 0 means 24h
 	Catalog                 []CatalogItem // requestable catalog (LoadCatalog(policies.Bundle))
 	BuildReview             ReviewBuilder // nil means awsiam.BuildReview
+	// Integrations serves IntegrationRoutes (Slack, Jira) outside the session
+	// and CSRF layers; it authenticates every call itself (signature or shared
+	// secret). Nil answers 401 NOT_AUTHORIZED.
+	Integrations http.Handler
+	// Phase 5 (workstream A).
+	PublicURL          string        // portal base URL for channel links (no trailing slash)
+	ApprovalTimeout    time.Duration // FLOW-002 PENDING_APPROVAL deadline; <= 0 means 24h
+	EmergencyMaxPerDay int           // FLOW-004 emergency grants per beneficiary per 24 h; <= 0 means 3
+	AdminConfig        AdminConfig   // GET /admin/config: non-secret effective configuration
 }
 
 // Route is one served method + pattern (OpenAPI contract test).
@@ -99,6 +108,7 @@ var (
 	approverOnly     = []domain.Role{domain.RoleApprover}
 	adminOnly        = []domain.Role{domain.RoleAdmin}
 	auditReaders     = []domain.Role{domain.RoleAuditor, domain.RoleAdmin}
+	channelLinkers   = []domain.Role{domain.RoleRequester, domain.RoleApprover, domain.RoleAdmin}
 )
 
 var table = []route{
@@ -135,7 +145,24 @@ var table = []route{
 	{http.MethodGet, "/api/v1/admin/identity-mappings", adminOnly, (*server).listMappings},
 	{http.MethodPost, "/api/v1/admin/identity-mappings", adminOnly, (*server).createMapping},
 	{http.MethodPost, "/api/v1/admin/identity-mappings/{id}/revoke", adminOnly, (*server).revokeMapping},
+	// Phase 5 (phase5.go).
+	{http.MethodPost, "/api/v1/grants/{id}/extend", requesterOrAdmin, (*server).extendGrant},
+	{http.MethodGet, "/api/v1/admin/protected-resources", auditReaders, (*server).listProtectedResources},
+	{http.MethodGet, "/api/v1/admin/config", adminOnly, (*server).adminConfig},
+	{http.MethodGet, "/api/v1/notifications", nil, (*server).listNotifications},
+	{http.MethodGet, "/api/v1/channels/slack/link", nil, (*server).getSlackLink},
+	{http.MethodGet, "/api/v1/channels/slack/link/start", channelLinkers, (*server).startSlackLink},
 }
+
+// integrationRoutes are served by Deps.Integrations without a session.
+var integrationRoutes = []Route{
+	{http.MethodPost, "/api/v1/integrations/slack/commands"},
+	{http.MethodPost, "/api/v1/integrations/slack/interactions"},
+	{http.MethodPost, "/api/v1/integrations/jira/webhook"},
+}
+
+// IntegrationRoutes lists the signature-authenticated channel routes.
+func IntegrationRoutes() []Route { return slices.Clone(integrationRoutes) }
 
 // Routes lists every served route.
 func Routes() []Route {
@@ -153,6 +180,33 @@ type server struct {
 
 // New returns the /api/ handler. Unknown /api paths are a JSON 404.
 func New(d Deps) http.Handler {
+	d = withDefaults(d)
+	s := &server{d: d, limiter: newLimiter(d.WritesPerMinute)}
+	cop := http.NewCrossOriginProtection()
+	mux := http.NewServeMux()
+	for _, rt := range table {
+		h := s.wrap(rt)
+		if rt.method != http.MethodGet {
+			h = d.Sessions.RequireCSRF(cop.Handler(h))
+		}
+		mux.Handle(rt.method+" "+rt.pattern, d.Sessions.RequireSession(h))
+	}
+	integrations := d.Integrations
+	if integrations == nil {
+		integrations = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			s.fail(w, r, errf(http.StatusUnauthorized, domain.ErrCodeNotAuthorized, "integration not configured"))
+		})
+	}
+	for _, rt := range integrationRoutes {
+		mux.Handle(rt.Method+" "+rt.Pattern, integrations)
+	}
+	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
+		s.fail(w, r, errf(http.StatusNotFound, domain.ErrCodeNotFound, "no such API route"))
+	})
+	return observability.Correlate(mux)
+}
+
+func withDefaults(d Deps) Deps {
 	if d.Now == nil {
 		d.Now = time.Now
 	}
@@ -174,20 +228,13 @@ func New(d Deps) http.Handler {
 	if d.GitHubLink == nil {
 		d.GitHubLink, _ = config.LoadGitHubLink(os.Getenv) // invalid configuration stays unavailable
 	}
-	s := &server{d: d, limiter: newLimiter(d.WritesPerMinute)}
-	cop := http.NewCrossOriginProtection()
-	mux := http.NewServeMux()
-	for _, rt := range table {
-		h := s.wrap(rt)
-		if rt.method != http.MethodGet {
-			h = d.Sessions.RequireCSRF(cop.Handler(h))
-		}
-		mux.Handle(rt.method+" "+rt.pattern, d.Sessions.RequireSession(h))
+	if d.ApprovalTimeout <= 0 {
+		d.ApprovalTimeout = 24 * time.Hour
 	}
-	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
-		s.fail(w, r, errf(http.StatusNotFound, domain.ErrCodeNotFound, "no such API route"))
-	})
-	return observability.Correlate(mux)
+	if d.EmergencyMaxPerDay <= 0 {
+		d.EmergencyMaxPerDay = 3
+	}
+	return d
 }
 
 func (s *server) wrap(rt route) http.Handler {

@@ -14,12 +14,14 @@ import (
 
 	"github.com/arush-sal/leasegate/internal/audit"
 	"github.com/arush-sal/leasegate/internal/auth/session"
+	"github.com/arush-sal/leasegate/internal/channels"
 	"github.com/arush-sal/leasegate/internal/domain"
 	"github.com/arush-sal/leasegate/internal/policy"
 	"github.com/arush-sal/leasegate/internal/providers/awsiam"
 	"github.com/arush-sal/leasegate/internal/providers/eks"
 	"github.com/arush-sal/leasegate/internal/providers/github"
 	"github.com/arush-sal/leasegate/internal/storage/postgres/db"
+	"slices"
 )
 
 // Configuration writes (spec 15 Phase 2, ADR-0016): admin only, CSRF +
@@ -359,9 +361,15 @@ func (s *server) createMapping(w http.ResponseWriter, r *http.Request, p session
 	}
 	acct, t, _, kerr := awsiam.ParseResourceKey(b.PrincipalKey)
 	switch {
-	case b.Provider != string(domain.ProviderAWS):
-		return badf("only provider aws mappings are supported")
-	case kerr != nil || t != awsiam.TypeUser:
+	case !slices.Contains(domain.MappingProviders, domain.ProviderKind(b.Provider)):
+		return badf("unknown mapping provider")
+	case b.Provider != "aws" && b.Provider != "slack" && b.Provider != "jira":
+		return badf("provider requires its verified linking flow")
+	case b.Provider == "slack" && !channels.ValidSlackID(b.PrincipalKey):
+		return badf("principal_key must be a Slack team:user id")
+	case b.Provider == "jira" && (blank(b.PrincipalKey) || len(b.PrincipalKey) > 200 || strings.ContainsAny(b.PrincipalKey, " \t\r\n")):
+		return badf("principal_key must be a Jira accountId")
+	case b.Provider == "aws" && (kerr != nil || t != awsiam.TypeUser):
 		return badf("principal_key must be an IAM user key")
 	case blank(b.Reason) || len(b.Reason) > 2000:
 		return badf("reason required (at most 2000 characters)")
@@ -377,26 +385,30 @@ func (s *server) createMapping(w http.ResponseWriter, r *http.Request, p session
 	} else if err != nil {
 		return err
 	}
-	if _, err := q.ApprovedScope(ctx, db.ApprovedScopeParams{Provider: "aws", ScopeKey: acct}); errors.Is(err, pgx.ErrNoRows) {
-		return outOfScope("AWS account is not an approved scope")
-	} else if err != nil {
-		return err
-	}
-	res, ids, _, err := resourceByKey(ctx, q, b.PrincipalKey)
-	if err != nil {
-		return err
-	}
-	if res == nil || res.Kind != "resource" || blank(ids[awsiam.IDUniqueID]) {
-		return badf("the IAM user has not been discovered")
+	principalID := b.PrincipalKey
+	if b.Provider == "aws" {
+		if _, err := q.ApprovedScope(ctx, db.ApprovedScopeParams{Provider: "aws", ScopeKey: acct}); errors.Is(err, pgx.ErrNoRows) {
+			return outOfScope("AWS account is not an approved scope")
+		} else if err != nil {
+			return err
+		}
+		res, ids, _, lookupErr := resourceByKey(ctx, q, b.PrincipalKey)
+		if lookupErr != nil {
+			return lookupErr
+		}
+		if res == nil || res.Kind != "resource" || blank(ids[awsiam.IDUniqueID]) {
+			return badf("the IAM user has not been discovered")
+		}
+		principalID = ids[awsiam.IDUniqueID]
 	}
 	c := policy.Configuration{Action: policy.ActionIdentityMap, Provider: b.Provider, TargetKey: b.PrincipalKey, Setting: "active", Reason: b.Reason}
 	return s.configure(ctx, w, o, p, c, func(ctx context.Context, q *db.Queries) (accepted, audit.Event, error) {
 		now := s.d.Now()
 		m, err := q.InsertActiveMapping(ctx, db.InsertActiveMappingParams{IdentityID: b.IdentityID, Provider: b.Provider,
-			PrincipalID: ids[awsiam.IDUniqueID], PrincipalName: &b.PrincipalKey, VerificationMethod: verificationAdminReview,
+			PrincipalID: principalID, PrincipalName: &b.PrincipalKey, VerificationMethod: verificationAdminReview,
 			ReviewerID: &p.IdentityID, ProofAt: &now})
 		if errors.Is(err, pgx.ErrNoRows) {
-			return accepted{}, audit.Event{}, conflictf("the identity or the IAM user already has an active mapping (ambiguous)")
+			return accepted{}, audit.Event{}, conflictf("the identity or principal already has an active mapping (ambiguous)")
 		} else if err != nil {
 			return accepted{}, audit.Event{}, err
 		}

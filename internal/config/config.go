@@ -116,6 +116,36 @@ type Config struct {
 		AuthEndpoint, Endpoint string
 	}
 	RateLimit struct{ WritesPerActorPerMinute int }
+	// Approval is FLOW-002: PENDING_APPROVAL becomes TIMED_OUT after Timeout;
+	// approvers are reminded every ReminderEvery until then (workstream A).
+	Approval struct{ Timeout, ReminderEvery time.Duration }
+	// Emergency caps admin emergency grants (FLOW-004): at most MaxPerDay per
+	// beneficiary per 24 h, on top of the 3600 s hard cap (workstream A).
+	Emergency struct{ MaxPerDay int }
+	// Email is the SMTP notification sink (worker only; workstream A). Password
+	// only through LEASEGATE_EMAIL_PASSWORD_FILE in production; never logged.
+	Email struct {
+		Enabled                            bool
+		SMTPAddr, From, Username, Password string
+		StartTLS                           bool
+	}
+	// Slack is the Slack app (workstream B). SigningSecret verifies requests in
+	// the API; BotToken posts notifications from the worker only. Endpoint
+	// overrides https://slack.com/api for local fakes (dev, loopback).
+	Slack struct {
+		Enabled                 bool
+		SigningSecret, BotToken string
+		Endpoint                string
+		ReplayWindow            time.Duration
+	}
+	// Jira is Jira intake and optional status tracking (workstream B).
+	// WebhookSecret authenticates webhooks in the API; APIToken is worker only.
+	Jira struct {
+		Enabled                                              bool
+		WebhookSecret, BaseURL, APIUser, APIToken            string
+		CatalogField, DurationField, ReasonField, ProjectKey string
+		StatusTracking                                       bool
+	}
 }
 
 func defaults() Config {
@@ -134,6 +164,9 @@ func defaults() Config {
 	c.Outbox.PollEvery, c.Outbox.Lease, c.Outbox.MaxAttempts = time.Second, 30*time.Second, 10
 	c.Providers.Mode = "mock"
 	c.RateLimit.WritesPerActorPerMinute = 30
+	c.Approval.Timeout, c.Approval.ReminderEvery = 24*time.Hour, 4*time.Hour
+	c.Emergency.MaxPerDay = 3
+	c.Slack.ReplayWindow = 5 * time.Minute
 	return c
 }
 
@@ -148,6 +181,7 @@ func Load(getenv func(string) string) (Config, error) {
 		slog.Warn("config: LEASEGATE_SESSION_AUDIT_PSEUDONYM_KEY unset; using a per-process dev key, denial pseudonyms will not correlate across restarts")
 	}
 	errs = append(errs, c.validate()...)
+	errs = append(errs, c.ValidateChannels(getenv))
 	if err := errors.Join(errs...); err != nil {
 		return Config{}, fmt.Errorf("config: %w", err)
 	}
@@ -299,6 +333,7 @@ func (c Config) validate() []error {
 	errs = append(errs, c.validateEKS()...)
 	errs = append(errs, c.validateGithubApp()...)
 	errs = append(errs, c.validateGithubLink()...)
+	errs = append(errs, c.validatePhase5()...)
 	switch c.Directory.Mode {
 	case "google":
 	case "static":
