@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -29,7 +30,7 @@ type fakeAuth struct {
 
 func (f *fakeAuth) AuthStart() (oidc.AuthRequest, error) {
 	f.starts++
-	n := string(rune('a'+f.starts)) + "-" + time.Now().Format("150405.000000000")
+	n := fmt.Sprint(f.starts) + "-" + time.Now().Format("150405.000000000")
 	return oidc.AuthRequest{URL: "https://dex.test/auth?state=st" + n, State: "st" + n, Nonce: "no" + n, Verifier: "ve" + n}, nil
 }
 
@@ -114,7 +115,7 @@ func (e *env) loginStart(path string) (*http.Cookie, string) {
 		e.t.Fatalf("login status %d: %s", w.Code, w.Body)
 	}
 	loc, _ := url.Parse(w.Header().Get("Location"))
-	c := cookie(w, LoginCookie(false))
+	c := cookie(w, LoginCookieName(false))
 	if c == nil {
 		e.t.Fatal("no pre-login cookie")
 	}
@@ -126,7 +127,7 @@ func (e *env) login() (*httptest.ResponseRecorder, *http.Cookie) {
 	e.t.Helper()
 	c, state := e.loginStart("/auth/login")
 	w := e.do("GET", "/auth/callback?code=abc&state="+url.QueryEscape(state), []*http.Cookie{c}, nil)
-	return w, cookie(w, SessionCookie(false))
+	return w, cookie(w, CookieName(false))
 }
 
 func (e *env) mustLogin() *http.Cookie {
@@ -158,7 +159,7 @@ func TestCookieAttributes(t *testing.T) {
 	if sc.Name != "__Host-leasegate_session" {
 		t.Errorf("name %q", sc.Name)
 	}
-	if got := cookie(w, LoginCookie(false)); got == nil || got.MaxAge >= 0 {
+	if got := cookie(w, LoginCookieName(false)); got == nil || got.MaxAge >= 0 {
 		t.Errorf("pre-login cookie not cleared: %+v", got)
 	}
 }
@@ -166,7 +167,7 @@ func TestCookieAttributes(t *testing.T) {
 func TestInsecureDevCookies(t *testing.T) {
 	e := newEnv(t, func(_ *authpolicy.Config, s *Config) { s.InsecureDevCookies = true })
 	w := e.do("GET", "/auth/login", nil, nil)
-	c := cookie(w, LoginCookie(true))
+	c := cookie(w, LoginCookieName(true))
 	if c == nil || c.Secure || strings.HasPrefix(c.Name, "__Host-") || !c.HttpOnly {
 		t.Errorf("dev cookie: %+v", c)
 	}
@@ -176,20 +177,20 @@ func TestSessionFixation(t *testing.T) {
 	e := newEnv(t, nil)
 	pre, state := e.loginStart("/auth/login")
 	w := e.do("GET", "/auth/callback?code=x&state="+state, []*http.Cookie{pre}, nil)
-	sc := cookie(w, SessionCookie(false))
+	sc := cookie(w, CookieName(false))
 	if sc == nil || sc.Value == pre.Value {
 		t.Fatalf("session token not rotated: %+v", sc)
 	}
 	// The pre-login token must not authenticate as a session.
-	as := &http.Cookie{Name: SessionCookie(false), Value: pre.Value}
+	as := &http.Cookie{Name: CookieName(false), Value: pre.Value} //nolint:gosec // test request cookie
 	if w := e.do("GET", "/api/v1/me", []*http.Cookie{as}, nil); w.Code != 401 {
 		t.Errorf("pre-login token accepted: %d", w.Code)
 	}
 	// An attacker-planted session cookie presented at callback is not reused.
 	pre2, state2 := e.loginStart("/auth/login")
-	planted := &http.Cookie{Name: SessionCookie(false), Value: "attacker-chosen"}
+	planted := &http.Cookie{Name: CookieName(false), Value: "attacker-chosen"} //nolint:gosec // test request cookie
 	w = e.do("GET", "/auth/callback?code=x&state="+state2, []*http.Cookie{pre2, planted}, nil)
-	if sc2 := cookie(w, SessionCookie(false)); sc2 == nil || sc2.Value == "attacker-chosen" {
+	if sc2 := cookie(w, CookieName(false)); sc2 == nil || sc2.Value == "attacker-chosen" {
 		t.Errorf("planted cookie reused: %+v", sc2)
 	}
 	if w := e.do("GET", "/api/v1/me", []*http.Cookie{planted}, nil); w.Code != 401 {
@@ -320,7 +321,7 @@ func TestLogoutRevokes(t *testing.T) {
 	if w.Code != 204 && w.Code != 302 {
 		t.Fatalf("logout = %d", w.Code)
 	}
-	if c := cookie(w, SessionCookie(false)); c == nil || c.MaxAge >= 0 {
+	if c := cookie(w, CookieName(false)); c == nil || c.MaxAge >= 0 {
 		t.Errorf("cookie not cleared: %+v", c)
 	}
 	var revoked bool

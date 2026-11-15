@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/arush-sal/leasegate/internal/auth/googledir"
@@ -33,7 +34,7 @@ func NewGroupVerifier(cfg config.Config) (authpolicy.GroupVerifier, error) {
 type static map[string]map[string]bool
 
 func newStatic(path string) (static, error) {
-	raw, err := os.ReadFile(path)
+	raw, err := os.ReadFile(filepath.Clean(path))
 	if err != nil {
 		return nil, fmt.Errorf("auth: static directory: %w", err)
 	}

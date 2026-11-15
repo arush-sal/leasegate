@@ -56,7 +56,7 @@ func newFake(t *testing.T) (*fake, config.Config) {
 		st, mem := f.status, f.member
 		f.mu.Unlock()
 		if r.Header.Get("Authorization") != "Bearer tok-1" {
-			http.Error(w, "no auth", 401)
+			http.Error(w, "no auth", http.StatusUnauthorized)
 			return
 		}
 		if st != 0 {

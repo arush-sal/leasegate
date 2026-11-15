@@ -42,10 +42,13 @@ type Config = struct {
 
 const authRequestTTL = 10 * time.Minute
 
-// SessionCookie and LoginCookie name the cookies. __Host- needs Secure, so the
+// CookieName and LoginCookieName name the session and pre-login cookies. __Host- needs Secure, so the
 // dev-only insecure mode drops the prefix with it.
-func SessionCookie(insecureDev bool) string { return cookieName("leasegate_session", insecureDev) }
-func LoginCookie(insecureDev bool) string   { return cookieName("leasegate_login", insecureDev) }
+// CookieName is the session cookie name.
+func CookieName(insecureDev bool) string { return cookieName("leasegate_session", insecureDev) }
+
+// LoginCookieName is the pre-login cookie name.
+func LoginCookieName(insecureDev bool) string { return cookieName("leasegate_login", insecureDev) }
 
 func cookieName(n string, insecureDev bool) string {
 	if insecureDev {
@@ -113,6 +116,7 @@ func writeErr(w http.ResponseWriter, status int, code domain.ErrorCode, msg stri
 }
 
 func (m *Manager) setCookie(w http.ResponseWriter, name, val string, maxAge int) {
+	//nolint:gosec // Secure is false only in config-validated dev loopback mode.
 	http.SetCookie(w, &http.Cookie{Name: name, Value: val, Path: "/", MaxAge: maxAge, HttpOnly: true,
 		Secure: !m.cfg.InsecureDevCookies, SameSite: http.SameSiteLaxMode})
 }
@@ -141,17 +145,17 @@ func (m *Manager) login(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, domain.ErrCodeInvalidRequest, "login unavailable")
 		return
 	}
-	m.setCookie(w, LoginCookie(m.cfg.InsecureDevCookies), tok, int(authRequestTTL/time.Second))
+	m.setCookie(w, LoginCookieName(m.cfg.InsecureDevCookies), tok, int(authRequestTTL/time.Second))
 	http.Redirect(w, r, ar.URL, http.StatusFound)
 }
 
 func (m *Manager) callback(w http.ResponseWriter, r *http.Request) {
-	lc, err := r.Cookie(LoginCookie(m.cfg.InsecureDevCookies))
+	lc, err := r.Cookie(LoginCookieName(m.cfg.InsecureDevCookies))
 	if err != nil || lc.Value == "" {
 		writeErr(w, http.StatusBadRequest, domain.ErrCodeInvalidRequest, "login not started or already used")
 		return
 	}
-	m.setCookie(w, LoginCookie(m.cfg.InsecureDevCookies), "", -1)
+	m.setCookie(w, LoginCookieName(m.cfg.InsecureDevCookies), "", -1)
 	q := db.New(m.st.Pool)
 	// Deleting on read makes the callback single-use, even when later checks fail.
 	row, err := q.ConsumeAuthRequest(r.Context(), db.ConsumeAuthRequestParams{TokenHash: hash(lc.Value), Now: m.now()})
@@ -189,7 +193,7 @@ func (m *Manager) callback(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, domain.ErrCodeInvalidRequest, "login unavailable")
 		return
 	}
-	m.setCookie(w, SessionCookie(m.cfg.InsecureDevCookies), tok, int(m.cfg.AbsoluteTTL/time.Second))
+	m.setCookie(w, CookieName(m.cfg.InsecureDevCookies), tok, int(m.cfg.AbsoluteTTL/time.Second))
 	http.Redirect(w, r, row.ReturnTo, http.StatusFound)
 }
 
@@ -268,7 +272,7 @@ func (m *Manager) CSRFToken(ctx context.Context) string {
 func (m *Manager) RequireSession(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		deny := func() { writeErr(w, http.StatusUnauthorized, domain.ErrCodeNotAuthorized, "authentication required") }
-		c, err := r.Cookie(SessionCookie(m.cfg.InsecureDevCookies))
+		c, err := r.Cookie(CookieName(m.cfg.InsecureDevCookies))
 		if err != nil || c.Value == "" {
 			deny()
 			return
@@ -363,6 +367,6 @@ func (m *Manager) logout(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, domain.ErrCodeInvalidRequest, "logout failed")
 		return
 	}
-	m.setCookie(w, SessionCookie(m.cfg.InsecureDevCookies), "", -1)
+	m.setCookie(w, CookieName(m.cfg.InsecureDevCookies), "", -1)
 	w.WriteHeader(http.StatusNoContent)
 }
