@@ -205,7 +205,7 @@ func (q *Queries) MarkReminded(ctx context.Context, arg MarkRemindedParams) (int
 
 const pendingDueReminder = `-- name: PendingDueReminder :many
 SELECT id, version, requester_id, beneficiary_id, source_channel, external_event_id, provider, edge_key, entitlement, scope_hash, duration_seconds, reason, emergency, status, status_reason, required_approvers, decision_id, created_at, updated_at, approval_expires_at, reminded_at, extends_grant_id, template_id FROM requests
-WHERE status = 'PENDING_APPROVAL' AND (approval_expires_at IS NULL OR approval_expires_at > $1::timestamptz)
+WHERE status = 'PENDING_APPROVAL' AND approval_expires_at > $1::timestamptz
   AND coalesce(reminded_at, created_at) + make_interval(secs => $2::float8) <= $1::timestamptz
 ORDER BY created_at LIMIT $3
 `

@@ -27,7 +27,7 @@ ORDER BY approval_expires_at LIMIT @lim;
 -- name: PendingDueReminder :many
 -- FLOW-002: PENDING_APPROVAL requests not reminded within @every.
 SELECT * FROM requests
-WHERE status = 'PENDING_APPROVAL' AND (approval_expires_at IS NULL OR approval_expires_at > @now::timestamptz)
+WHERE status = 'PENDING_APPROVAL' AND approval_expires_at > @now::timestamptz
   AND coalesce(reminded_at, created_at) + make_interval(secs => @every_seconds::float8) <= @now::timestamptz
 ORDER BY created_at LIMIT @lim;
 

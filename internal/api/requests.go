@@ -228,6 +228,9 @@ func (s *server) submit(ctx context.Context, p session.Principal, o op, b create
 			if err != nil {
 				return accepted{}, err
 			}
+			if n != recent { // OPA evaluated its cap with a stale count; the client resubmits for a fresh decision
+				return accepted{}, errf(http.StatusConflict, domain.ErrCodeConcurrentStateChanged, "a concurrent emergency request changed the daily count; resubmit")
+			}
 			if err := guard.CheckEmergency(time.Duration(duration)*time.Second, n, s.d.EmergencyMaxPerDay); err != nil {
 				return accepted{}, err
 			}
@@ -585,6 +588,9 @@ func (s *server) decide(ctx context.Context, p session.Principal, o op, id uuid.
 		cur, err := q.GetRequestForUpdate(ctx, req.ID)
 		if err != nil {
 			return accepted{}, err
+		}
+		if decision == "APPROVE" && cur.ApprovalExpiresAt != nil && !s.d.Now().Before(*cur.ApprovalExpiresAt) {
+			return accepted{}, errf(http.StatusConflict, domain.ErrCodeConcurrentStateChanged, "the approval deadline has passed")
 		}
 		rec := d.Record(&p.IdentityID, nil)
 		if err := audit.RecordDecision(ctx, q, rec); err != nil {

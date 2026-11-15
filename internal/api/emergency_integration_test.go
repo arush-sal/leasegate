@@ -3,11 +3,42 @@
 package api_test
 
 import (
+	"context"
 	"net/http"
 	"testing"
 
 	"github.com/arush-sal/leasegate/internal/api"
+	"github.com/arush-sal/leasegate/internal/policy"
 )
+
+// racingAuthz commits a concurrent emergency for the beneficiary right after
+// OPA evaluated the cap with the pre-race count.
+type racingAuthz struct {
+	*policy.Authorizer
+	e *env
+}
+
+func (r racingAuthz) Authorize(ctx context.Context, a policy.Actor, req policy.Request) (policy.Decision, error) {
+	d, err := r.Authorizer.Authorize(ctx, a, req)
+	if req.Action == policy.ActionEmergencyCreate {
+		r.e.exec(`INSERT INTO requests (requester_id, beneficiary_id, source_channel, provider, edge_key, entitlement, scope_hash, duration_seconds, emergency, status)
+			VALUES ($1, $1, 'web', 'mock', 'race/'||gen_random_uuid(), '{}', 'h', 600, true, 'APPROVED')`, r.e.ids["admin"].IdentityID)
+	}
+	return d, err
+}
+
+// FLOW-004: the OPA cap is checked against the count re-read under the
+// beneficiary lock, even when the Go cap is higher than the policy cap.
+func TestEmergencyCapRace(t *testing.T) {
+	e := newEnv(t)
+	e = newEnvFrom(e, func(d *api.Deps) { d.EmergencyMaxPerDay = 10; d.Authz = racingAuthz{e.authz.(*policy.Authorizer), e} })
+	if r := e.as("admin").post("/api/v1/admin/emergency-grants", requestBody(edgeSafe, `"duration_seconds":600`)); r.Code != http.StatusConflict {
+		t.Fatalf("emergency with a concurrent emergency committed = %d %s", r.Code, r.Body)
+	}
+	if n := e.count(`SELECT count(*) FROM requests WHERE emergency AND edge_key NOT LIKE 'race/%'`); n != 0 {
+		t.Fatalf("%d emergency requests stored past a stale policy count", n)
+	}
+}
 
 // FLOW-004 / T-29: emergency grants are capped at 3600 s and at
 // EmergencyMaxPerDay per beneficiary per 24 h, in OPA and in Go, and every

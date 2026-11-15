@@ -198,6 +198,12 @@ func TestConstraints(t *testing.T) {
 	req := f.request(who)
 	g := f.grant(req)
 
+	// FLOW-002: every PENDING_APPROVAL row has an approval deadline.
+	if n := f.one(`SELECT count(*)::text FROM requests WHERE id=$1 AND approval_expires_at > now()`, req); n != "1" {
+		t.Errorf("pending request without a future default deadline")
+	}
+	wantCode(t, "pending without deadline", f.exec(`UPDATE requests SET approval_expires_at=NULL WHERE id=$1`, req), checkViolation)
+
 	wantCode(t, "ACTIVE without activated_at", f.exec(`UPDATE grants SET state='ACTIVE' WHERE id=$1`, g), checkViolation)
 	wantCode(t, "REVOKED without revoke_verified_at", f.exec(`UPDATE grants SET state='REVOKED' WHERE id=$1`, g), checkViolation)
 	wantCode(t, "expires_at != activated_at+duration",

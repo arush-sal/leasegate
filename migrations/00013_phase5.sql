@@ -10,6 +10,13 @@ ALTER TABLE requests
   ADD COLUMN reminded_at         timestamptz,
   ADD COLUMN extends_grant_id    uuid REFERENCES grants (id),
   ADD COLUMN template_id         text CHECK (template_id IS NULL OR btrim(template_id) <> '');
+-- Existing pending requests get a deadline (24 h, the default timeout) on
+-- upgrade; rows inserted without one get the same default; a pending row
+-- can never lack a deadline, so the sweep always reaches it.
+UPDATE requests SET approval_expires_at = now() + interval '24 hours'
+  WHERE status = 'PENDING_APPROVAL' AND approval_expires_at IS NULL;
+ALTER TABLE requests ALTER COLUMN approval_expires_at SET DEFAULT now() + interval '24 hours',
+  ADD CONSTRAINT requests_pending_deadline_check CHECK (status <> 'PENDING_APPROVAL' OR approval_expires_at IS NOT NULL);
 CREATE INDEX requests_pending_deadline ON requests (approval_expires_at) WHERE status = 'PENDING_APPROVAL';
 
 ALTER TABLE identity_mappings DROP CONSTRAINT identity_mappings_provider_check,
@@ -48,6 +55,7 @@ ALTER TABLE identity_mappings DROP CONSTRAINT identity_mappings_provider_check,
   ADD CONSTRAINT identity_mappings_provider_check CHECK (provider IN ('aws', 'eks', 'github', 'mock'));
 DROP INDEX requests_pending_deadline;
 ALTER TABLE requests
+  DROP CONSTRAINT requests_pending_deadline_check,
   DROP COLUMN template_id,
   DROP COLUMN extends_grant_id,
   DROP COLUMN reminded_at,

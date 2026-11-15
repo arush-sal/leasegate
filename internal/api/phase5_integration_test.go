@@ -140,3 +140,16 @@ func TestAuditorCannotProvisionAnyChannel(t *testing.T) {
 		t.Fatalf("rows = %d, want only the portal request", n)
 	}
 }
+
+// FLOW-002: an approval past approval_expires_at is refused even before the sweep ran.
+func TestApproveAfterDeadlineRefused(t *testing.T) {
+	e := newEnv(t)
+	reqID := e.create("requester", edgeSafe, "")["request_id"].(string)
+	e.exec(`UPDATE requests SET approval_expires_at = now() - interval '1 second' WHERE id = $1`, reqID)
+	if r := e.approve("approver", reqID, 1, ""); r.Code != http.StatusConflict {
+		t.Fatalf("approve after deadline = %d %s", r.Code, r.Body)
+	}
+	if n := e.count(`SELECT count(*) FROM grants WHERE request_id = $1`, reqID); n != 0 {
+		t.Fatal("grant created past the approval deadline")
+	}
+}
