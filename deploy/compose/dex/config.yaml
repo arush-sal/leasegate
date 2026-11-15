@@ -1,0 +1,23 @@
+# DEV ONLY Dex (rendered by scripts/dev.sh: @DEX_PORT@ and @APP_PORT@ are substituted). Fixture users, no real secrets.
+# The "local" password connector exists only here; LeaseGate must list it in LEASEGATE_AUTH_ALLOWED_CONNECTORS
+# (scripts/dev.sh does) and production never does. Users match tests/fixtures/dev/groups.json.
+issuer: http://127.0.0.1:@DEX_PORT@/dex
+storage:
+  type: memory
+web:
+  http: 0.0.0.0:5556
+oauth2:
+  skipApprovalScreen: true
+enablePasswordDB: true
+staticClients:
+  - id: leasegate
+    name: LeaseGate (dev)
+    secret: dev-only-not-a-secret
+    redirectURIs:
+      - http://localhost:@APP_PORT@/auth/callback
+      - http://localhost:5173/auth/callback
+staticPasswords:
+  # password for every user is "password" (bcrypt cost 10)
+  - {email: alice@example.com, username: alice, userID: 6d1b5a0e-6c0f-4a6e-9c1d-0a1b2c3d4e01, hash: "$2a$10$2b2cU8CPhOTaGrs1HRQuAueS7JTT5ZHsHSzYiFPm1leZck7Mc8T4W"}
+  - {email: bob@example.com, username: bob, userID: 6d1b5a0e-6c0f-4a6e-9c1d-0a1b2c3d4e02, hash: "$2a$10$2b2cU8CPhOTaGrs1HRQuAueS7JTT5ZHsHSzYiFPm1leZck7Mc8T4W"}
+  - {email: carol@example.com, username: carol, userID: 6d1b5a0e-6c0f-4a6e-9c1d-0a1b2c3d4e03, hash: "$2a$10$2b2cU8CPhOTaGrs1HRQuAueS7JTT5ZHsHSzYiFPm1leZck7Mc8T4W"}
