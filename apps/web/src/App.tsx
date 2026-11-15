@@ -5,6 +5,8 @@ import { statusLabel } from "@/lib/status";
 import { IdentityMappings } from "@/components/admin/IdentityMappings";
 import { ResourceSelection } from "@/components/admin/ResourceSelection";
 import { Scopes } from "@/components/admin/Scopes";
+import { EksClusters } from "@/components/admin/EksClusters";
+import { EksRequestForm } from "@/components/eks/EksRequestForm";
 import { Grants } from "@/components/iam/Grants";
 import { IamRequestForm } from "@/components/iam/IamRequestForm";
 import { RequestDetail } from "@/components/iam/RequestDetail";
@@ -18,7 +20,7 @@ export default function App() {
   const [listError, setListError] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
   const [logoutError, setLogoutError] = useState(false);
-  const [view, setView] = useState<"list" | "new" | "admin" | { request: string }>("list");
+  const [view, setView] = useState<"list" | "new" | "new-eks" | "admin" | { request: string }>("list");
 
   const load = useCallback(async (live: () => boolean) => {
     try {
@@ -99,6 +101,7 @@ export default function App() {
         <nav className="mt-4 flex gap-2" aria-label="Sections">
           <Button variant="outline" onClick={() => setView("list")}>Requests</Button>
           <Button variant="outline" onClick={() => setView("new")}>New AWS request</Button>
+          <Button variant="outline" onClick={() => setView("new-eks")}>New EKS request</Button>
           {session.me.roles.includes("admin") && <Button variant="outline" onClick={() => setView("admin")}>Admin</Button>}
         </nav>
       )}
@@ -111,9 +114,19 @@ export default function App() {
           }}
         />
       )}
+      {session.state === "in" && view === "new-eks" && (
+        <EksRequestForm
+          csrf={session.me.csrf_token}
+          onDone={() => {
+            setView("list");
+            void load(() => true);
+          }}
+        />
+      )}
       {session.state === "in" && view === "admin" && (
         <div className="mt-4 space-y-6">
           <Scopes csrf={session.me.csrf_token} />
+          <EksClusters csrf={session.me.csrf_token} />
           <ResourceSelection csrf={session.me.csrf_token} />
           <IdentityMappings csrf={session.me.csrf_token} />
         </div>
