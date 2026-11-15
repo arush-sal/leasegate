@@ -47,8 +47,9 @@ type Resource struct {
 // Operation.ID the provider itself attributes the edge's creation to (an
 // idempotency or creation token), or, with the edge absent, the pending
 // Invitation's. An edge from an accepted invitation carries the operation that
-// issued it. Zero means the provider cannot tell; real adapters may never set
-// it. It is the only proof of broker creation for an APPLY whose result was
+// issued it: mandatory for any adapter that returns OutcomeInvited (ADR-0014,
+// conformance check in contract_test.go). Otherwise zero means the provider
+// cannot tell. It is the only proof of broker creation for an APPLY whose result was
 // never recorded (a crash or error around the call) and for an edge appearing
 // on an invitation; without it such an edge or invitation is never adopted
 // (SEC-003).
