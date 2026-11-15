@@ -9,7 +9,9 @@
     "build:standalone": "tsc --noEmit && vite build --mode standalone",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
-    "test": "vitest run"
+    "test": "vitest run",
+    "gen:api": "openapi-typescript ../../api/openapi.yaml -o src/api/generated/schema.d.ts",
+    "lint:openapi": "redocly lint --config redocly.yaml ../../api/openapi.yaml"
   },
   "dependencies": {
     "@radix-ui/react-slot": "^1.5.0",
@@ -21,6 +23,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@redocly/cli": "^2.78.0",
     "@tailwindcss/vite": "^4.3.5",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/jest-dom": "^7.0.1",
@@ -33,6 +36,7 @@
     "eslint-plugin-react-hooks": "^7.1.1",
     "globals": "^17.14.0",
     "jsdom": "^31.0.1",
+    "openapi-typescript": "^7.13.0",
     "tailwindcss": "^4.3.5",
     "typescript": "^6.0.3",
     "typescript-eslint": "^8.72.2",
@@ -40,6 +44,9 @@
     "vitest": "^5.1.0"
   },
   "overrides": {
-    "minimatch": "^11.0.8"
+    "minimatch": "^11.0.8",
+    "openapi-typescript": {
+      "typescript": "$typescript"
+    }
   }
 }

@@ -1,0 +1,6 @@
+# Lint config for ../../api/openapi.yaml (spec owned by W1). Summaries are
+# advisory until the route contract is filled in; everything else is recommended.
+extends:
+  - recommended
+rules:
+  operation-summary: warn
