@@ -39,6 +39,8 @@ and updates to `LICENSE`, README, docs, SBOMs and release assets.
 - Web image: do not use `nginx-unprivileged:alpine` (busybox and other GPL-2.0-only packages bring GPL
   source-offer duties). Prefer `distroless/static-debian13` plus a Go static server.
 - Dev tools such as golangci-lint (GPL-3.0) are CI-only and must never be redistributed.
-- Open owner approvals: licensor identity and email, Change Date, Additional Use Grant None intent, change
-  license choice, contributor policy (CLA/DCO), README wording, legal review.
+- Owner decisions (2026-11-15): `Additional Use Grant: None` is intended (no free third-party
+  production use before conversion). Contributor policy is DCO sign-off (`git commit -s`), no CLA.
+- Still open: licensor identity/email confirmation, Change Date, GPLv3 vs AGPL change license,
+  README wording, legal review.
 - Re-run `scripts/license-inventory.sh` and Syft SPDX on final images and the docs site before release.
