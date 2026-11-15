@@ -116,3 +116,10 @@ WHERE r.id = @entity_id OR g.id = @entity_id;
 INSERT INTO notification_deliveries (outbox_id, channel, recipient_id, template, attempts, state, delivered_at, evidence)
 VALUES ($1, 'portal', $2, $3, 1, 'DELIVERED', now(), $4)
 ON CONFLICT (outbox_id, channel, recipient_id) DO NOTHING;
+
+-- name: RequestDecisionInput :one
+-- The policy input recorded with the request's server decision: the
+-- request-time requester snapshot the worker re-authorizes from (plan risk #2).
+SELECT r.required_approvers, r.duration_seconds, pd.input_evidence
+FROM requests r JOIN policy_decisions pd ON pd.id = r.decision_id
+WHERE r.id = $1;

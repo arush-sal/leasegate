@@ -516,6 +516,27 @@ func (q *Queries) ReleaseGrantRefs(ctx context.Context, arg ReleaseGrantRefsPara
 	return err
 }
 
+const requestDecisionInput = `-- name: RequestDecisionInput :one
+SELECT r.required_approvers, r.duration_seconds, pd.input_evidence
+FROM requests r JOIN policy_decisions pd ON pd.id = r.decision_id
+WHERE r.id = $1
+`
+
+type RequestDecisionInputRow struct {
+	RequiredApprovers []string
+	DurationSeconds   int64
+	InputEvidence     []byte
+}
+
+// The policy input recorded with the request's server decision: the
+// request-time requester snapshot the worker re-authorizes from (plan risk #2).
+func (q *Queries) RequestDecisionInput(ctx context.Context, id uuid.UUID) (RequestDecisionInputRow, error) {
+	row := q.db.QueryRow(ctx, requestDecisionInput, id)
+	var i RequestDecisionInputRow
+	err := row.Scan(&i.RequiredApprovers, &i.DurationSeconds, &i.InputEvidence)
+	return i, err
+}
+
 const setAssignmentState = `-- name: SetAssignmentState :exec
 UPDATE provider_assignments SET state = $1, lock_version = lock_version + 1, updated_at = now(),
   removable = CASE WHEN $1::text = 'AMBIGUOUS' THEN false ELSE removable END

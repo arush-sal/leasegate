@@ -1,0 +1,98 @@
+//go:build integration
+
+package riverit
+
+import (
+	"context"
+	"encoding/json/v2"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/arush-sal/leasegate/internal/audit"
+	"github.com/arush-sal/leasegate/internal/domain"
+	"github.com/arush-sal/leasegate/internal/jobs"
+	"github.com/arush-sal/leasegate/internal/jobs/jobstest"
+	"github.com/arush-sal/leasegate/internal/policy"
+	"github.com/arush-sal/leasegate/internal/storage/postgres/db"
+	"github.com/arush-sal/leasegate/policies"
+)
+
+// snapshotGrant writes an APPROVED request whose server decision recorded the
+// requester actor with roles, plus its PLANNED grant.
+func snapshotGrant(t *testing.T, e *jobstest.Env, edge string, roles []string, emergency bool) db.Grant {
+	t.Helper()
+	ent, _ := json.Marshal(jobstest.Entitlement)
+	secs := int64(3600)
+	in := policy.Input{SchemaVersion: policy.SchemaVersion, Action: policy.ActionRequestCreate,
+		Actor:       policy.Actor{GoogleSub: "alice", Roles: roles, Groups: []string{}, GroupsVerifiedAt: time.Now()},
+		Beneficiary: policy.Principal{GoogleSub: "alice"}, DurationSeconds: secs}
+	rec := audit.DecisionRecord{ID: uuid.New(), Entrypoint: "data.leasegate.request.decision", Action: string(policy.ActionRequestCreate),
+		Code: "ALLOW", Allow: true, BundleSHA256: "sha256:test", InputDigest: "sha256:test", InputEvidence: in, GuardResult: "PASS", ActorID: &e.User}
+	var g db.Grant
+	if err := e.Store.InTx(ctx, func(ctx context.Context, _ pgx.Tx, q *db.Queries) error {
+		if err := audit.RecordDecision(ctx, q, rec); err != nil {
+			return err
+		}
+		scope := domain.Scope{Provider: domain.ProviderMock, EdgeKey: edge, Entitlement: jobstest.Entitlement, BeneficiaryID: e.User}
+		req, err := q.InsertRequest(ctx, db.InsertRequestParams{RequesterID: e.User, BeneficiaryID: e.User, SourceChannel: "web",
+			Provider: "mock", EdgeKey: edge, Entitlement: ent, ScopeHash: domain.ApprovedDiffHash(scope, 0), DurationSeconds: secs,
+			Reason: "incident", Emergency: emergency, Status: string(domain.RequestApproved), RequiredApprovers: []string{}, DecisionID: &rec.ID})
+		if err != nil {
+			return err
+		}
+		g, err = q.InsertGrant(ctx, db.InsertGrantParams{RequestID: req.ID, Provider: "mock", EdgeKey: edge, Entitlement: ent,
+			ApprovedDurationSeconds: secs, Emergency: emergency, ApprovedDiffHash: domain.ApprovedDiffHash(scope, secs)})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return g
+}
+
+// The worker's real provision authorizer (OPA bundle + Go guard) evaluates
+// the requester as recorded with the request's server decision; a missing
+// snapshot is a policy evaluation error and emergency needs a recorded admin.
+func TestPolicyAuthorizerProvision(t *testing.T) {
+	e := jobstest.New(t, "")
+	engine, err := policy.Load(ctx, policies.Bundle, 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := e.Worker(jobstest.Fast)
+	w.Authorizer = jobs.PolicyAuthorizer{Store: e.Store, Authz: &policy.Authorizer{Engine: engine, Guard: e.Guard()}}
+
+	for name, c := range map[string]struct {
+		grant      func(edge string) db.Grant
+		want       domain.GrantState
+		wantReason domain.ReasonCode
+	}{
+		"requester snapshot": {func(edge string) db.Grant { return snapshotGrant(t, e, edge, []string{"requester"}, false) }, domain.GrantActive, ""},
+		"no snapshot":        {func(edge string) db.Grant { return e.Grant(edge, time.Hour) }, domain.GrantBlocked, domain.ReasonPolicyEvaluationError},
+		"auditor only":       {func(edge string) db.Grant { return snapshotGrant(t, e, edge, []string{"auditor"}, false) }, domain.GrantBlocked, domain.ReasonPolicyDenied},
+		"emergency no admin": {func(edge string) db.Grant { return snapshotGrant(t, e, edge, []string{"requester"}, true) }, domain.GrantBlocked, domain.ReasonPolicyDenied},
+		"emergency admin":    {func(edge string) db.Grant { return snapshotGrant(t, e, edge, []string{"requester", "admin"}, true) }, domain.GrantActive, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			before := e.Mock.Calls("Apply")
+			g := c.grant(e.ManageableEdge(uuid.NewString()[:8]))
+			if err := w.Provision(ctx, g.ID); err != nil {
+				t.Fatal(err)
+			}
+			if s, r := e.State(g.ID); s != string(c.want) || r != string(c.wantReason) {
+				t.Fatalf("grant %s/%s, want %s/%s", s, r, c.want, c.wantReason)
+			}
+			applied := e.Mock.Calls("Apply") - before
+			if (c.want == domain.GrantActive) != (applied == 1) {
+				t.Fatalf("Apply calls %d for %s", applied, c.want)
+			}
+			if n := e.Count(`SELECT count(*) FROM policy_decisions WHERE entrypoint = $1 AND action = $2 AND actor_id = $3 AND bundle_sha256 = $4
+				AND id IN (SELECT decision_id FROM audit_events WHERE entity_type = 'grant' AND entity_id = $5)`,
+				jobs.EntrypointProvision, jobs.ActionProvision, e.User, engine.Digest(), g.ID); c.wantReason != domain.ReasonPolicyEvaluationError && n == 0 {
+				t.Fatal("provision decision not recorded with the bundle digest")
+			}
+		})
+	}
+}

@@ -19,10 +19,12 @@ import (
 	"github.com/arush-sal/leasegate/internal/guard"
 	"github.com/arush-sal/leasegate/internal/jobs"
 	"github.com/arush-sal/leasegate/internal/observability"
+	"github.com/arush-sal/leasegate/internal/policy"
 	"github.com/arush-sal/leasegate/internal/providers"
 	"github.com/arush-sal/leasegate/internal/providers/mock"
 	"github.com/arush-sal/leasegate/internal/storage/postgres"
 	"github.com/arush-sal/leasegate/internal/storage/postgres/db"
+	"github.com/arush-sal/leasegate/policies"
 )
 
 // worker runs River jobs, the overdue detector and the outbox dispatcher,
@@ -60,10 +62,16 @@ func worker(args []string, _, stderr io.Writer) int {
 	metrics := observability.NewMetrics(reg)
 	observability.RegisterDBCollector(reg, st.Pool)
 
-	// W1 wires policy.Authorizer.AuthorizeProvision here; until then every
-	// provision fails closed as POLICY_EVALUATION_ERROR (owned revokes still run).
-	var authz jobs.Authorizer
-	log.Warn("no provision authorizer configured: new grants are blocked")
+	engine, err := policy.Load(ctx, policies.Bundle, cfg.Policy.EvalTimeout)
+	if err != nil {
+		log.Error("policy", "error", err)
+		return 1
+	}
+	if policyDigest != "none" && engine.Digest() != policyDigest {
+		log.Error("policy", "error", fmt.Sprintf("embedded policy digest %s != build digest %s", engine.Digest(), policyDigest))
+		return 1
+	}
+	authz := jobs.PolicyAuthorizer{Store: st, Authz: &policy.Authorizer{Engine: engine, Guard: g, MaxRoleAge: cfg.Policy.MaxRoleAge}}
 	w := &jobs.Worker{Store: st, Providers: providers.Registry{domain.ProviderMock: mock.New(cfg.Providers.MockStatePath)},
 		Guard: g, Authorizer: authz, Metrics: metrics, Log: log,
 		Options: jobs.Options{Grace: cfg.Jobs.Grace, ReconcileEvery: cfg.Jobs.ReconcileEvery, JobTimeout: cfg.Jobs.JobTimeout,
