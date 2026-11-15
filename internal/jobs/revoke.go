@@ -208,8 +208,11 @@ func (w *Worker) revokeUnowned(ctx context.Context, g db.Grant, p providers.Prov
 	if err != nil && !noRows(err) {
 		return err
 	}
+	// Our recorded invitation is withdrawn whatever the op state, including
+	// AMBIGUOUS after an external edge appeared beside it: cancelling it never
+	// touches the edge, and leaving it live outlives the manual review.
 	var inv *db.Invite
-	if hasApply && applyOp.Outcome != nil && *applyOp.Outcome == string(providers.OutcomeInvited) {
+	if err == nil && applyOp.Outcome != nil && *applyOp.Outcome == string(providers.OutcomeInvited) {
 		i, err := q.GrantInvite(ctx, g.ID)
 		if err != nil { // recorded with the INVITED outcome in one tx
 			return fmt.Errorf("jobs: grant %s invited without an invite row: %w", g.ID, err)

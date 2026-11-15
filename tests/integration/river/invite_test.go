@@ -247,6 +247,61 @@ func TestExternalEdgeWhileInvitedNotAdopted(t *testing.T) {
 	}
 }
 
+// Codex P1 re-review #2 residual: external automation adds the identical
+// edge directly while our invitation is still pending, so the grant is held
+// INVITED/AMBIGUOUS_OWNERSHIP (APPLY op AMBIGUOUS). Rollback, on requester
+// cancel or invitation timeout, still withdraws our recorded invitation (a
+// later Accept creates nothing), holds the present edge as ambiguous, never
+// revokes it, and the grant is never REVOKED or ACTIVE.
+func TestExternalEdgeWhileInvitedRollbackCancelsInvitation(t *testing.T) {
+	for name, expire := range map[string]bool{"requester cancel": false, "invitation timeout": true} {
+		t.Run(name, func(t *testing.T) {
+			e := jobstest.New(t, "")
+			w := e.Worker(jobstest.Fast)
+			id, edge := invite(t, e, w, "inv-direct-rb")
+			e.Mock.DirectAdd(edge, expectedAttrs(e)) // keeps our pending invitation
+			var cancel *river.JobCancelError
+			if err := drive(t, w, id); !errors.As(err, &cancel) {
+				s, r := e.State(id)
+				t.Fatalf("want ambiguous hold, got %v (%s/%s)", err, s, r)
+			}
+			if s := e.Str(`SELECT state FROM provider_operations WHERE grant_id = $1 AND kind = 'APPLY'`, id); s != "AMBIGUOUS" {
+				t.Fatalf("APPLY op %s, want AMBIGUOUS", s)
+			}
+			if expire {
+				if _, err := e.Pool.Exec(ctx, `UPDATE invites SET deadline = now() - interval '1 second' WHERE grant_id = $1`, id); err != nil {
+					t.Fatal(err)
+				}
+				if res, err := w.Reconcile(ctx, insertClient(t, e)); err != nil || res.InvitesExpired != 1 {
+					t.Fatalf("reconcile %+v %v", res, err)
+				}
+			}
+			for _, op := range []string{jobs.RevokeRollback, ""} { // rollback, then an operator retry
+				if err := w.Revoke(ctx, id, op); !errors.As(err, &cancel) {
+					s, r := e.State(id)
+					t.Fatalf("revoke %q: want hold, got %v (%s/%s)", op, err, s, r)
+				}
+				if n := e.Mock.Calls("CancelInvitation"); op == jobs.RevokeRollback && n != 1 {
+					t.Fatalf("CancelInvitation %d after rollback, want 1", n)
+				}
+			}
+			if err := e.Mock.Accept(edge); !errors.Is(err, mock.ErrNoInvitation) {
+				t.Fatalf("late Accept: %v, want ErrNoInvitation", err)
+			}
+			if s, r := e.State(id); s != string(domain.GrantRevokeOverdue) || r != string(domain.ReasonAmbiguousOwnership) {
+				t.Fatalf("grant %s/%s, want REVOKE_OVERDUE/AMBIGUOUS_OWNERSHIP", s, r)
+			}
+			if s := e.Str(`SELECT state||':'||broker_created||':'||removable FROM provider_assignments WHERE edge_key = $1`, edge); s != "OBSERVED:false:false" {
+				t.Fatalf("assignment %q, want OBSERVED:false:false", s)
+			}
+			if v, _ := e.Mock.Inspect(ctx, providers.Target{EdgeKey: edge}); !v.Present || e.Mock.Calls("Revoke") != 0 {
+				t.Fatal("external edge was revoked")
+			}
+			neverActive(t, e, id)
+		})
+	}
+}
+
 // withdrawnEvidence is a provider whose readback attributes any present edge
 // to the APPLY op, as if it came from our invitation.
 type withdrawnEvidence struct{ providers.Provider }

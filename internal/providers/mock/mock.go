@@ -401,6 +401,15 @@ func (p *Provider) Seed(edge string, attrs map[string]string) {
 	p.set(func(s *state) { *edgeOf(s, edge) = Edge{Present: true, Attributes: maps.Clone(attrs)} })
 }
 
+// DirectAdd creates the edge out of band (external automation, a team) with
+// no creation evidence, leaving any pending invitation in place.
+func (p *Provider) DirectAdd(edge string, attrs map[string]string) {
+	p.set(func(s *state) {
+		e := edgeOf(s, edge)
+		e.Present, e.Attributes, e.CreatedBy = true, maps.Clone(attrs), uuid.Nil
+	})
+}
+
 // AddResource adds a resource Discover returns for scopeKey.
 func (p *Provider) AddResource(scopeKey string, r providers.Resource) {
 	p.set(func(s *state) { s.Resources[scopeKey] = append(s.Resources[scopeKey], r) })
