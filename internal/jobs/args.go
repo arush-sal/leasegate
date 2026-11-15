@@ -87,6 +87,17 @@ func (DiscoverArgs) InsertOpts() river.InsertOpts {
 	return river.InsertOpts{Priority: 3, UniqueOpts: ReconcileArgs{}.InsertOpts().UniqueOpts}
 }
 
+// JanitorArgs is the periodic housekeeping tick (expired idempotency keys).
+type JanitorArgs struct{}
+
+// Kind returns the River job kind.
+func (JanitorArgs) Kind() string { return "janitor" }
+
+// InsertOpts sets priority 4 and uniqueness only while a tick is pending.
+func (JanitorArgs) InsertOpts() river.InsertOpts {
+	return river.InsertOpts{Priority: 4, UniqueOpts: ReconcileArgs{}.InsertOpts().UniqueOpts}
+}
+
 // NewInsertClient returns the API-side River client: insert-only (InsertTx),
 // no queues, no workers, no provider credentials.
 func NewInsertClient(pool *pgxpool.Pool) (*river.Client[pgx.Tx], error) {

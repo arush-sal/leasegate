@@ -88,8 +88,11 @@ func TestOutOfBandEdgeNeverAdopted(t *testing.T) {
 				t.Fatalf("Apply %d, want %d", n, c.applies)
 			}
 			if n := e.Count(`SELECT count(*) FROM outbox WHERE topic = $1 AND key = $2 AND payload->>'reason' = $3`,
-				audit.TopicRevokeOverdue, g.ID.String(), string(domain.ReasonAmbiguousOwnership)); n != 1 {
-				t.Fatalf("%d ambiguous-ownership alerts, want 1", n)
+				audit.TopicGrantAtRisk, g.ID.String(), string(domain.ReasonAmbiguousOwnership)); n != 1 {
+				t.Fatalf("%d ambiguous-ownership at-risk alerts, want 1", n)
+			}
+			if n := e.Count(`SELECT count(*) FROM outbox WHERE topic = $1 AND key = $2`, audit.TopicRevokeOverdue, g.ID.String()); n != 0 {
+				t.Fatalf("%d revoke.overdue alerts for a grant that was never active", n)
 			}
 			if n := e.Count(`SELECT count(*) FROM grants WHERE activated_at IS NOT NULL`); n != 0 {
 				t.Fatal("grant on an unowned edge was activated")
@@ -311,7 +314,7 @@ func TestVerifyTimeoutAlerted(t *testing.T) {
 	}
 	alerts := func() int {
 		return e.Count(`SELECT count(*) FROM outbox WHERE topic = $1 AND key = $2 AND payload->>'reason' = $3`,
-			audit.TopicRevokeOverdue, g.ID.String(), string(domain.ReasonVerifyTimeout))
+			audit.TopicGrantAtRisk, g.ID.String(), string(domain.ReasonVerifyTimeout))
 	}
 	if n := alerts(); n != 0 {
 		t.Fatalf("%d alerts before the detector ran", n)
@@ -335,6 +338,9 @@ func TestVerifyTimeoutAlerted(t *testing.T) {
 	}
 	if res, err := w.Reconcile(ctx, insertClient(t, e)); err != nil || len(res.AtRisk) != 0 {
 		t.Fatalf("reconcile re-alerted: %+v %v", res, err)
+	}
+	if n := e.Count(`SELECT count(*) FROM outbox WHERE topic = $1 AND key = $2`, audit.TopicRevokeOverdue, g.ID.String()); n != 0 {
+		t.Fatalf("%d revoke.overdue alerts for a grant that was never active", n)
 	}
 }
 
@@ -418,6 +424,9 @@ func TestRollbackIntentApplyNotAdopted(t *testing.T) {
 	}
 	if n := e.Count(`SELECT count(*) FROM provider_assignments WHERE broker_created OR removable OR state = 'PRESENT_VERIFIED'`); n != 0 {
 		t.Fatal("unwritten edge recorded as owned")
+	}
+	if s := e.Str(`SELECT state||':'||broker_created||':'||removable FROM provider_assignments WHERE edge_key = $1`, edge); s != "OBSERVED:false:false" {
+		t.Fatalf("assignment %q, want the unwritten edge recorded OBSERVED:false:false", s)
 	}
 	if v, _ := e.Mock.Inspect(ctx, providers.Target{EdgeKey: edge}); !v.Present || e.Mock.Calls("Revoke") != 0 {
 		t.Fatal("external edge was touched")

@@ -160,8 +160,12 @@ func (j *job[T]) NextRetry(rj *river.Job[T]) time.Time {
 	return time.Now().Add(j.w.backoff(rj.Attempt))
 }
 
+// janitorEvery is the housekeeping period. ponytail: fixed; the sweep is a
+// seq scan of idempotency_keys, add an expires_at index if that table grows.
+const janitorEvery = time.Hour
+
 // NewClient builds the worker-side River client with every job registered and,
-// when ReconcileEvery > 0, the periodic reconcile and discover ticks.
+// when ReconcileEvery > 0, the periodic reconcile, discover and janitor ticks.
 func (w *Worker) NewClient() (*river.Client[pgx.Tx], error) {
 	workers := river.NewWorkers()
 	river.AddWorker(workers, &job[ProvisionArgs]{w: w, fn: func(ctx context.Context, a ProvisionArgs) error {
@@ -179,6 +183,10 @@ func (w *Worker) NewClient() (*river.Client[pgx.Tx], error) {
 	}})
 	river.AddWorker(workers, &job[DiscoverArgs]{w: w, fn: func(ctx context.Context, _ DiscoverArgs) error {
 		return w.Discover(ctx)
+	}})
+	river.AddWorker(workers, &job[JanitorArgs]{w: w, fn: func(ctx context.Context, _ JanitorArgs) error {
+		_, err := w.SweepIdempotencyKeys(ctx)
+		return err
 	}})
 	maxWorkers := w.MaxWorkers
 	if maxWorkers <= 0 {
@@ -202,6 +210,9 @@ func (w *Worker) NewClient() (*river.Client[pgx.Tx], error) {
 		cfg.PeriodicJobs = []*river.PeriodicJob{
 			river.NewPeriodicJob(every, func() (river.JobArgs, *river.InsertOpts) { return ReconcileArgs{}, nil }, opts),
 			river.NewPeriodicJob(every, func() (river.JobArgs, *river.InsertOpts) { return DiscoverArgs{}, nil }, opts),
+			river.NewPeriodicJob(river.PeriodicInterval(janitorEvery), func() (river.JobArgs, *river.InsertOpts) {
+				return JanitorArgs{}, nil
+			}, opts),
 		}
 	}
 	return river.NewClient(riverpgxv5.New(w.Store.Pool), cfg)
@@ -376,7 +387,12 @@ func (w *Worker) operation(op db.ProviderOperation, kind providers.OpKind, t pro
 // stale-operation recovery never act on one operation at the same time; the
 // loser snoozes. It returns the fresh row and the release to defer. The lease
 // lapses on its own (JobTimeout) if this process dies holding it.
-func (w *Worker) claim(ctx context.Context, op db.ProviderOperation) (db.ProviderOperation, func(), error) {
+//
+// The caller read g before claiming: the previous holder may have moved g on
+// and released the lease in between. g is re-read under the lease and any
+// state/version change is a concurrent-change error, so a stale step never
+// calls the provider (a second write, or our own edge held as ambiguous).
+func (w *Worker) claim(ctx context.Context, g db.Grant, op db.ProviderOperation) (db.ProviderOperation, func(), error) {
 	owner := uuid.NewString()
 	lease := w.JobTimeout
 	if lease <= 0 {
@@ -389,10 +405,20 @@ func (w *Worker) claim(ctx context.Context, op db.ProviderOperation) (db.Provide
 	case err != nil:
 		return op, func() {}, err
 	}
-	return c, func() {
+	release := func() {
 		// Best effort: an unreleased lease only delays the next actor until it lapses.
 		_ = w.q().ReleaseOperation(context.WithoutCancel(ctx), db.ReleaseOperationParams{ID: op.ID, Owner: &owner})
-	}, nil
+	}
+	cur, err := w.q().GetGrant(ctx, g.ID)
+	if err == nil && (cur.State != g.State || cur.Version != g.Version) {
+		err = fmt.Errorf("jobs: grant %s moved to %s v%d before its operation was claimed: %w", g.ID, cur.State, cur.Version,
+			domain.ErrConcurrentStateChanged)
+	}
+	if err != nil {
+		release()
+		return c, func() {}, err
+	}
+	return c, release, nil
 }
 
 func jsonb(v any) []byte {

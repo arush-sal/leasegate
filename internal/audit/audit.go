@@ -41,6 +41,9 @@ const (
 	TopicRequestDecided    = "request.decided"
 	TopicEmergencyCreated  = "emergency.created"
 	TopicRevokeOverdue     = "revoke.overdue"
+	// TopicGrantAtRisk alerts on a grant held before ACTIVE where access may
+	// exist with no expiry clock running (VERIFY_TIMEOUT, AMBIGUOUS_OWNERSHIP).
+	TopicGrantAtRisk = "grant.at_risk"
 )
 
 // ErrChainBroken reports a missing, reordered or altered audit event.

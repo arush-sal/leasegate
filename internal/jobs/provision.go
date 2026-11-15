@@ -358,7 +358,7 @@ func (w *Worker) apply(ctx context.Context, g db.Grant) error {
 	if err != nil {
 		return fmt.Errorf("jobs: grant %s PROVISIONING without an APPLY operation: %w", g.ID, err)
 	}
-	opRow, release, err := w.claim(ctx, opRow)
+	opRow, release, err := w.claim(ctx, g, opRow)
 	defer release()
 	if err != nil {
 		return err
@@ -453,7 +453,8 @@ func (w *Worker) refuseAdoption(ctx context.Context, g db.Grant, opRow db.Provid
 			Kind: string(domain.ReasonAmbiguousOwnership), Expected: opRow.ExpectedPost, Observed: jsonb(obs.Attributes)}); err != nil {
 			return err
 		}
-		return w.setReason(ctx, q, g.ID, domain.ReasonAmbiguousOwnership, audit.TopicRevokeOverdue, cause)
+		// Never ACTIVE, so not a revoke: the at-risk alert (AlertAtRisk sees it and stays quiet).
+		return w.setReason(ctx, q, g.ID, domain.ReasonAmbiguousOwnership, audit.TopicGrantAtRisk, cause)
 	})
 	if err != nil {
 		return err
@@ -515,7 +516,7 @@ func (w *Worker) verifyApply(ctx context.Context, g db.Grant) error {
 			return err
 		}
 		var release func()
-		opRow, release, err = w.claim(ctx, opRow)
+		opRow, release, err = w.claim(ctx, g, opRow)
 		defer release()
 		if err != nil {
 			return err

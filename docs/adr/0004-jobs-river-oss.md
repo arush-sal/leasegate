@@ -57,7 +57,9 @@ then the provision policy check (`jobs.Authorizer`, W1's `AuthorizeProvision`; n
 must pass; the decision is recorded and the APPLY op INTENT plus PROVISIONING commit together. Apply is
 preceded by readback and a second `guard.Check` (TF-001). INVITED waits (River snooze) for acceptance; the
 clock starts only at a verified readback (VERIFYING -> ACTIVE sets `activated_at`, T-13). A readback that
-never verifies within `VerifyTimeout` is held with `VERIFY_TIMEOUT` and an alert, never ACTIVE.
+never verifies within `VerifyTimeout` is held with `VERIFY_TIMEOUT` and an alert, never ACTIVE. Holds before
+ACTIVE (`VERIFY_TIMEOUT`, provision-side `AMBIGUOUS_OWNERSHIP`) alert once per hold on `grant.at_risk`, not
+`revoke.overdue`: access may exist with no expiry clock, but nothing is overdue for revocation.
 
 **Revoke**: release this grant's reference under the assignment lock; other ACTIVE references => RELEASED
 `RELEASED_SHARED` (naming PROPOSED). Last reference => assignment REVOKING, REVOKE op INTENT,
@@ -72,7 +74,7 @@ never re-enqueues held grants or grants with a discarded revoke job; an operator
 **Reconciler** (spec 8.3 order): pure-SQL overdue detector (also a River-independent loop,
 `RunOverdueDetector`) -> ACTIVE past `expires_at` to EXPIRED + priority-1 revoke -> INTENT/SENT operations
 older than `JobTimeout` to `recover_operation` (readback first) -> invites past their deadline rolled back ->
-dead-letter sweep.
+dead-letter sweep. An hourly `janitor` periodic job (same leader-elected periodic set) deletes expired idempotency keys.
 
 **Dead letters**: `DeadLetterHook` archives the final non-cancel attempt to `job_dead_letters`; the
 reconciler's SQL sweep copies every `discarded` `river_job` row (`ON CONFLICT DO NOTHING`), so rows the
