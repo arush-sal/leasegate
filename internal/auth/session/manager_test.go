@@ -721,7 +721,7 @@ func TestCachedGroupAnswerKeepsLookupTime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	refreshed := &http.Cookie{Name: CookieName(false), Value: tok}
+	refreshed := &http.Cookie{Name: CookieName(false), Value: tok} //nolint:gosec // test request cookie
 	for name, sc := range map[string]*http.Cookie{"second": second, "refreshed": refreshed} {
 		if p := e.principal(sc); !p.Has(domain.RoleAdmin) || !p.GroupsVerifiedAt.Equal(t0) {
 			t.Fatalf("%s: roles %v verified %v, want admin verified at the t0 lookup %v", name, p.Roles, p.GroupsVerifiedAt, t0)
@@ -740,7 +740,7 @@ func TestCachedGroupAnswerKeepsLookupTime(t *testing.T) {
 // Codex P1 #5: a token endpoint error body (oauth2.RetrieveError carries it in
 // Error()) never reaches the log; the callback logs a fixed error class.
 func TestTokenExchangeFailureLogHasNoUpstreamBody(t *testing.T) {
-	const secret = "upstream-diag-secret-7f3a9c"
+	const secret = "upstream-diag-secret-7f3a9c" //nolint:gosec // G101: canary value the log must not contain
 	var srv *httptest.Server
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
