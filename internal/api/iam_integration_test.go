@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -268,9 +267,6 @@ func TestIAMApprovalBindsReviewDigest(t *testing.T) {
 }
 
 func TestIAMCustomPolicyRequest(t *testing.T) {
-	if _, err := iampolicy.Parse(`{}`); errors.Is(err, iampolicy.ErrNotImplemented) {
-		t.Skip("needs workstream A's iampolicy.Parse")
-	}
 	e := newEnv(t)
 	e.seedAWS()
 	c := e.as("requester")

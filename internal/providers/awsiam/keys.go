@@ -264,3 +264,13 @@ func (e Edge) Entitlement() (kind, permission string) {
 	}
 	return "", ""
 }
+
+// DeriveParents gives an AWS IAM edge that has no stored row yet its
+// canonical parents (guard.DerivedParents.Derive); other keys are not ok.
+func DeriveParents(edgeKey string) ([]string, bool) {
+	e, err := ParseEdgeKey(edgeKey)
+	if err != nil {
+		return nil, false
+	}
+	return e.ParentKeys(), true
+}

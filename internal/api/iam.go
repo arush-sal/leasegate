@@ -167,14 +167,15 @@ func (s *server) reviewEvidence(ctx context.Context, q *db.Queries, e awsiam.Edg
 				return err
 			}
 			for name, doc := range inline {
-				in.PolicyDocuments[group+"#inline/"+name] = doc
+				in.PolicyDocuments[awsiam.InlineSourceKey(group, name)] = doc
 			}
 		}
 	case awsiam.EdgeRoleAssume:
-		_, _, meta, err := resourceByKey(ctx, q, awsiam.RoleKey(e.Account, e.Role))
+		_, ids, meta, err := resourceByKey(ctx, q, awsiam.RoleKey(e.Account, e.Role))
 		if err != nil {
 			return err
 		}
+		in.RoleARN = ids[awsiam.IDARN] // the worker's Provider.Review uses the live ARN: a pathed role must match
 		in.TrustPolicy = meta[awsiam.MetaTrustPolicy]
 		in.RoleMaxSessionSeconds, _ = strconv.ParseInt(meta[awsiam.MetaMaxSessionSeconds], 10, 64) // 0 = unknown: worst case
 	}

@@ -183,7 +183,7 @@ func InsertApproved(ctx context.Context, q *db.Queries, user uuid.UUID, edge str
 // Guard returns a guard over the database evidence with a 24h TTL.
 func (e *Env) Guard() *guard.Guard {
 	e.T.Helper()
-	g, err := guard.New(postgres.NewGuardStore(e.Q), guard.MaxEvidenceTTL, nil)
+	g, err := guard.New(guard.DerivedParents{Store: postgres.NewGuardStore(e.Q), Derive: awsiam.DeriveParents}, guard.MaxEvidenceTTL, nil)
 	if err != nil {
 		e.T.Fatal(err)
 	}

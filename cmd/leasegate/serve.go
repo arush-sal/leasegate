@@ -72,7 +72,7 @@ func serve(args []string, stdout, stderr io.Writer) int {
 		return fail(fmt.Errorf("embedded policy digest %s != build digest %s", engine.Digest(), policyDigest))
 	}
 	// IAM edges are requestable before they exist: their parents come from the key grammar.
-	g, err := guard.New(guard.DerivedParents{Store: postgres.NewGuardStore(db.New(store.Pool)), Derive: deriveIAMParents},
+	g, err := guard.New(guard.DerivedParents{Store: postgres.NewGuardStore(db.New(store.Pool)), Derive: awsiam.DeriveParents},
 		cfg.Guard.EvidenceTTL, nil)
 	if err != nil {
 		return fail(err)
@@ -129,15 +129,6 @@ func serve(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	return code
-}
-
-// deriveIAMParents gives an absent AWS IAM edge its canonical parents.
-func deriveIAMParents(edgeKey string) ([]string, bool) {
-	e, err := awsiam.ParseEdgeKey(edgeKey)
-	if err != nil {
-		return nil, false
-	}
-	return e.ParentKeys(), true
 }
 
 // newSessions builds the session layer (W2's session.Manager) and its /auth
