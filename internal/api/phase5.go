@@ -4,9 +4,13 @@ import (
 	"encoding/json/v2"
 	"net/http"
 	"strings"
+	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/arush-sal/leasegate/internal/auth/session"
 	"github.com/arush-sal/leasegate/internal/domain"
+	"github.com/arush-sal/leasegate/internal/guard"
 	"github.com/arush-sal/leasegate/internal/policy"
 	"github.com/arush-sal/leasegate/internal/storage/postgres/db"
 )
@@ -96,17 +100,84 @@ func (s *server) extendGrant(w http.ResponseWriter, r *http.Request, p session.P
 	return respond(w, acc, err)
 }
 
-func (s *server) listProtectedResources(w http.ResponseWriter, _ *http.Request, _ session.Principal) error {
-	writeJSON(w, http.StatusOK, map[string]any{"items": []any{}})
+type protectedView struct {
+	ResourceID      uuid.UUID  `json:"resource_id"`
+	Key             string     `json:"key"`
+	Provider        string     `json:"provider"`
+	Source          string     `json:"source"`
+	TagProtected    bool       `json:"tag_protected"`
+	AdminSelection  *string    `json:"admin_selection,omitempty"`
+	SelectedBy      *uuid.UUID `json:"selected_by,omitempty"`
+	SelectionReason *string    `json:"selection_reason,omitempty"`
+	ObservedAt      time.Time  `json:"observed_at"`
+	Stale           bool       `json:"stale"`
+	EvidenceDigest  string     `json:"evidence_digest"`
+}
+
+// listProtectedResources is the admin/auditor evidence view (ADR-0012):
+// tag, admin selection and freshness against the guard TTL.
+func (s *server) listProtectedResources(w http.ResponseWriter, r *http.Request, _ session.Principal) error {
+	limit, before, err := paging(r)
+	if err != nil {
+		return err
+	}
+	rows, err := db.New(s.d.Store.Pool).ListProtectedResources(r.Context(), db.ListProtectedResourcesParams{Now: s.d.Now(),
+		TtlSeconds: int32(s.d.EvidenceTTL / time.Second), Before: before, Lim: limit}) //nolint:gosec // G115: TTL <= 24h
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, newPage(rows, limit, func(p db.ListProtectedResourcesRow) protectedView {
+		return protectedView{p.ResourceID, p.Key, p.Provider, p.Source, p.TagProtected, p.AdminSelection, p.SelectedBy,
+			p.SelectionReason, p.ObservedAt, p.Stale, p.EvidenceDigest}
+	}, func(p db.ListProtectedResourcesRow) uuid.UUID { return p.ID }))
 	return nil
 }
 
-func (s *server) adminConfig(http.ResponseWriter, *http.Request, session.Principal) error {
-	return notYet("admin configuration view")
+// adminConfig is the effective non-secret configuration (admin).
+func (s *server) adminConfig(w http.ResponseWriter, _ *http.Request, _ session.Principal) error {
+	c := s.d.AdminConfig
+	c.DefaultRequestSeconds = int64(s.d.DefaultDuration / time.Second)
+	c.ApprovalTimeoutSeconds = int64(s.d.ApprovalTimeout / time.Second)
+	c.EmergencyMaxSeconds = int64(guard.EmergencyMaxDuration / time.Second)
+	c.EmergencyMaxPerDay = s.d.EmergencyMaxPerDay
+	writeJSON(w, http.StatusOK, c)
+	return nil
 }
 
-func (s *server) listNotifications(w http.ResponseWriter, _ *http.Request, _ session.Principal) error {
-	writeJSON(w, http.StatusOK, map[string]any{"items": []any{}})
+type notificationView struct {
+	ID        uuid.UUID  `json:"id"`
+	Topic     string     `json:"topic"`
+	RequestID *uuid.UUID `json:"request_id,omitempty"`
+	GrantID   *uuid.UUID `json:"grant_id,omitempty"`
+	Status    string     `json:"status,omitempty"`
+	State     string     `json:"state"`
+	CreatedAt time.Time  `json:"created_at"`
+}
+
+// listNotifications is the caller's own portal notifications, newest first.
+func (s *server) listNotifications(w http.ResponseWriter, r *http.Request, p session.Principal) error {
+	limit, before, err := paging(r)
+	if err != nil {
+		return err
+	}
+	rows, err := db.New(s.d.Store.Pool).ListNotifications(r.Context(), db.ListNotificationsParams{RecipientID: p.IdentityID,
+		Before: before, Lim: limit})
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, newPage(rows, limit, func(n db.ListNotificationsRow) notificationView {
+		var pl struct {
+			RequestID *uuid.UUID `json:"request_id"`
+			GrantID   *uuid.UUID `json:"grant_id"`
+			Status    string     `json:"status"`
+			State     string     `json:"state"`
+		}
+		_ = json.Unmarshal(n.Payload, &pl) // server-written payload; unknown members ignored
+		if pl.Status == "" {
+			pl.Status = pl.State
+		}
+		return notificationView{n.ID, n.Topic, pl.RequestID, pl.GrantID, pl.Status, n.State, n.CreatedAt}
+	}, func(n db.ListNotificationsRow) uuid.UUID { return n.ID }))
 	return nil
 }
 

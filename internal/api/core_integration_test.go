@@ -109,3 +109,12 @@ func TestCoreRefusesEmergencyTemplate(t *testing.T) {
 	_, err := api.NewCore(e.d).Submit(context.Background(), e.ids["admin"], intake("t"), channels.RequestInput{CatalogID: "break-glass", Reason: "x"})
 	chErr(t, err, domain.ErrCodeInvalidRequest)
 }
+
+func mustUUID(t *testing.T, s string) uuid.UUID {
+	t.Helper()
+	id, err := uuid.Parse(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}

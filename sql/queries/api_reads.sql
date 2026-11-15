@@ -49,6 +49,19 @@ LIMIT @lim;
 SELECT * FROM audit_events
 WHERE (sqlc.narg(entity_type)::text IS NULL OR entity_type = sqlc.narg(entity_type))
   AND (sqlc.narg(entity_id)::uuid IS NULL OR entity_id = sqlc.narg(entity_id))
+  AND (sqlc.narg(actor_id)::uuid IS NULL OR actor_id = sqlc.narg(actor_id))
+  AND (sqlc.narg(action)::text IS NULL OR action = sqlc.narg(action))
+  AND (sqlc.narg(since)::timestamptz IS NULL OR occurred_at >= sqlc.narg(since))
+  AND (sqlc.narg(until)::timestamptz IS NULL OR occurred_at < sqlc.narg(until))
   AND (sqlc.narg(before)::uuid IS NULL OR id < sqlc.narg(before))
 ORDER BY id DESC
 LIMIT @lim;
+
+-- name: ListProtectedResources :many
+-- Admin evidence view (ADR-0012), newest first by evidence row id.
+SELECT p.id, p.resource_id, p.key, r.provider, p.source, p.tag_protected, p.admin_selection, p.selected_by,
+  p.selection_reason, p.observed_at, p.evidence_digest,
+  (p.observed_at <= sqlc.arg(now)::timestamptz - least(p.ttl_seconds, sqlc.arg(ttl_seconds)::integer) * interval '1 second') AS stale
+FROM protected_resources p JOIN resources r ON r.id = p.resource_id
+WHERE (sqlc.narg(before)::uuid IS NULL OR p.id < sqlc.narg(before))
+ORDER BY p.id DESC LIMIT @lim;
