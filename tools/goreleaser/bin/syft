@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# PATH shim so GoReleaser's `cmd: syft` uses the version pinned in tools/go.mod, not whatever is installed.
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+exec go tool -modfile="$root/tools/go.mod" syft "$@"

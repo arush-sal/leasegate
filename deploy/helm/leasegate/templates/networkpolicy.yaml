@@ -1,0 +1,45 @@
+{{- if .Values.networkPolicy.enabled }}
+# Skeleton: deny everything for this release's pods, then re-open only DNS egress and, when ingressFrom is set, the serving port.
+# Add Postgres, Dex and provider-API egress through networkPolicy.egress for your environment.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "leasegate.name" . }}-default-deny
+  labels: {{ include "leasegate.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: leasegate
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "leasegate.name" . }}-allow
+  labels: {{ include "leasegate.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: leasegate
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  policyTypes: [Ingress, Egress]
+  {{- with .Values.networkPolicy.ingressFrom }}
+  ingress:
+    - from: {{ toYaml . | nindent 8 }}
+      ports:
+        - {port: 8080, protocol: TCP}
+  {{- end }}
+  egress:
+    - to:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - {port: 53, protocol: UDP}
+        - {port: 53, protocol: TCP}
+    {{- with .Values.networkPolicy.egress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}

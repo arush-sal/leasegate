@@ -1,0 +1,4 @@
+# Contexts are staged (GoReleaser dockers_v2 or `make docker-local`); never ship repo files by accident.
+**
+!linux/
+!apps/web/dist-standalone/
