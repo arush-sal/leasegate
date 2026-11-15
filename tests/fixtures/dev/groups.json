@@ -1,0 +1,8 @@
+{
+  "_comment": "Dev-only static directory (LEASEGATE_DIRECTORY_MODE=static). Maps a user email to the groups it belongs to. Never used in production.",
+  "users": {
+    "alice@example.com": ["admins@example.com", "approvers@example.com", "engineers@example.com"],
+    "bob@example.com": ["engineers@example.com"],
+    "carol@example.com": ["auditors@example.com"]
+  }
+}
