@@ -145,11 +145,18 @@ func (e Edge) Key() string { return e.EntryKey() + "/assoc/" + e.PolicyARN }
 // (aws/<acct>/iam/user/<name>); it must equal the beneficiary's active
 // identity mapping (identity_mappings.provider_principal_name, ID-003).
 func (e Edge) PrincipalKey() string {
-	m := userARNRe.FindStringSubmatch(e.PrincipalARN)
-	if m == nil {
-		return ""
+	if n := e.UserName(); n != "" {
+		return awsiam.UserKey(e.Account, n)
 	}
-	return awsiam.UserKey(e.Account, m[2])
+	return ""
+}
+
+// UserName is the IAM user name of the principal ARN ("" when not a user).
+func (e Edge) UserName() string {
+	if m := userARNRe.FindStringSubmatch(e.PrincipalARN); m != nil {
+		return m[2]
+	}
+	return ""
 }
 
 // ParentKeys are the canonical parents of an association: cluster, then IAM

@@ -42,11 +42,41 @@ func eksTarget(ctx context.Context, q *db.Queries, req db.Request, t *providers.
 	return mappedPrincipal(ctx, q, req, e.PrincipalKey(), t)
 }
 
-// eksPrepare runs before the guard at preflight: the mapping must be active
-// now, and the association gets its resources row so the guard sees its parents.
-func (w *Worker) eksPrepare(ctx context.Context, q *db.Queries, req db.Request, t providers.Target) (domain.ReasonCode, error) {
+// iamUsers is the aws adapter's live user check (awsiam.Provider.UserIs).
+type iamUsers interface {
+	UserIs(ctx context.Context, name, arn, uniqueID string) (bool, error)
+}
+
+// eksPrincipal requires the beneficiary's mapping to be active now and the
+// live IAM user to still have the mapped ARN and unique ID (ID-003, Codex P3
+// H4): a user deleted and recreated under the same ARN is refused. Without
+// the aws adapter the user cannot be resolved: fail closed.
+func (w *Worker) eksPrincipal(ctx context.Context, q *db.Queries, req db.Request, t providers.Target, principal string) (domain.ReasonCode, error) {
 	e, _ := eks.ParseEdgeKey(t.EdgeKey) // parsed by eksTarget
-	if reason, err := mappingActive(ctx, q, req, e.PrincipalKey(), t.PrincipalID); reason != "" || err != nil {
+	if reason, err := mappingActive(ctx, q, req, e.PrincipalKey(), principal); reason != "" || err != nil {
+		return reason, err
+	}
+	u, ok := w.Providers[domain.ProviderAWS].(iamUsers)
+	if !ok {
+		return domain.ReasonProviderUnavailable, nil
+	}
+	same, err := u.UserIs(ctx, e.UserName(), e.PrincipalARN, principal)
+	switch {
+	case errors.Is(err, ErrPermanent):
+		return domain.ReasonExternalPrerequisite, nil
+	case err != nil:
+		return "", err
+	case !same:
+		return domain.ReasonExternalPrerequisite, nil // an admin must remap the identity
+	}
+	return "", nil
+}
+
+// eksPrepare runs before the guard at preflight: the principal must be the
+// mapped live IAM user, and the association gets its resources row so the
+// guard sees its parents.
+func (w *Worker) eksPrepare(ctx context.Context, q *db.Queries, req db.Request, t providers.Target) (domain.ReasonCode, error) {
+	if reason, err := w.eksPrincipal(ctx, q, req, t, t.PrincipalID); reason != "" || err != nil {
 		return reason, err
 	}
 	return "", q.EnsureEdgeResource(ctx, db.EnsureEdgeResourceParams{Provider: string(domain.ProviderEKS), Key: t.EdgeKey,
@@ -73,7 +103,7 @@ func (w *Worker) eksCheck(ctx context.Context, q *db.Queries, t providers.Target
 	if err != nil {
 		return domain.ReasonScopeConflict, nil
 	}
-	raw, err := q.EKSClusterConfig(ctx, e.ClusterKey())
+	row, err := q.EKSClusterConfig(ctx, e.ClusterKey())
 	switch {
 	case noRows(err):
 		return domain.ReasonScopeConflict, nil // deregistered
@@ -81,8 +111,11 @@ func (w *Worker) eksCheck(ctx context.Context, q *db.Queries, t providers.Target
 		return "", err
 	}
 	var cfg eks.ClusterConfig
-	if json.Unmarshal(raw, &cfg) != nil || !cfg.Allows(e.PolicyARN, want) {
+	if json.Unmarshal(row.EksConfig, &cfg) != nil || !cfg.Allows(e.PolicyARN, want) {
 		return domain.ReasonScopeConflict, nil
+	}
+	if freshProtected(row, obs) {
+		return domain.ReasonProtectedTerraform, nil
 	}
 	if obs.Present {
 		if live, ok := eks.ObservedScope(obs.Attributes); !ok || !live.Equal(want) {
@@ -129,14 +162,75 @@ func (w *Worker) eksBeforeApply(ctx context.Context, q *db.Queries, t providers.
 	if err != nil {
 		return "", err
 	}
-	e, _ := eks.ParseEdgeKey(t.EdgeKey)
 	if principal != t.PrincipalID {
 		return domain.ReasonExternalPrerequisite, nil
 	}
-	if reason, err := mappingActive(ctx, q, req, e.PrincipalKey(), principal); reason != "" || err != nil {
+	if reason, err := w.eksPrincipal(ctx, q, req, t, principal); reason != "" || err != nil {
 		return reason, err
 	}
 	return w.eksCheck(ctx, q, t, ent, obs)
+}
+
+// freshProtected evaluates the cluster's configured protect tag on the live
+// cluster and entry tags of a fresh readback (Codex P3 H6): a tag added at
+// AWS since discovery forbids the mutation before cached evidence notices.
+func freshProtected(row db.EKSClusterConfigRow, obs providers.ObservedState) bool {
+	if row.ProtectTagKey == nil || row.ProtectTagValue == nil {
+		return true // CHECKed for approved scopes; fail closed anyway
+	}
+	for _, attr := range []string{eks.AttrClusterTags, eks.AttrEntryTags} {
+		var tags map[string]string
+		_ = json.Unmarshal([]byte(obs.Attributes[attr]), &tags) // absent: no tags
+		if v, ok := tags[*row.ProtectTagKey]; ok && v == *row.ProtectTagValue {
+			return true
+		}
+	}
+	return false
+}
+
+// eksFreshProtected is the revocation-side fresh protect-tag check on obs
+// (a readback taken just before the mutation): denied is guard-style.
+func eksFreshProtected(ctx context.Context, q *db.Queries, edgeKey string, obs providers.ObservedState) (denied, err error) {
+	e, err := eks.ParseEdgeKey(edgeKey)
+	if err != nil {
+		return nil, nil
+	}
+	row, err := q.EKSClusterConfig(ctx, e.ClusterKey())
+	switch {
+	case noRows(err):
+		return fmt.Errorf("%w: cluster %q is not registered", guard.ErrOwnershipUnknown, e.ClusterKey()), nil
+	case err != nil:
+		return nil, err
+	case freshProtected(row, obs):
+		return fmt.Errorf("%w: cluster or access entry of %q carries the protect tag at AWS", guard.ErrProtectedTerraform, edgeKey), nil
+	}
+	return nil, nil
+}
+
+// eksEntryLock serializes, across workers, every broker write that depends
+// on one access entry's association set: provisioning (APPLY recheck through
+// Apply) and entry cleanup (refcount through delete), Codex P3 H3. It is a
+// session advisory lock on a dedicated pooled connection, released by the
+// returned func; a dropped connection releases it too. The lock connection
+// serves the caller's queries (q), so a holder needs no second connection.
+// ponytail: guard reads during cleanup still use the pool; size the pool above
+// worker concurrency (it already must be for River).
+func (w *Worker) eksEntryLock(ctx context.Context, entryKey string) (*db.Queries, func(), error) {
+	c, err := w.Store.Pool.Acquire(ctx)
+	if err != nil {
+		return nil, func() {}, err
+	}
+	const key = `hashtext('eks-entry:' || $1::text)`
+	if _, err := c.Exec(ctx, `SELECT pg_advisory_lock(`+key+`)`, entryKey); err != nil {
+		c.Release()
+		return nil, func() {}, err
+	}
+	return db.New(c), func() {
+		if _, err := c.Exec(context.Background(), `SELECT pg_advisory_unlock(`+key+`)`, entryKey); err != nil {
+			_ = c.Conn().Close(context.Background()) // session gone: lock gone
+		}
+		c.Release()
+	}, nil
 }
 
 // eksEntryProtected guards the access entry on the revocation side: once
@@ -198,8 +292,13 @@ func (w *Worker) eksCleanup(ctx context.Context, g db.Grant, p providers.Provide
 }
 
 func (w *Worker) eksCleanupEntry(ctx context.Context, g db.Grant, c entryCleaner, p providers.Provider, t providers.Target) (bool, error) {
-	q := w.q()
 	e, err := eks.ParseEdgeKey(g.EdgeKey)
+	if err != nil {
+		return false, err
+	}
+	// Held from the refcount through the delete and its readback (Codex P3 H3).
+	q, unlock, err := w.eksEntryLock(ctx, e.EntryKey())
+	defer unlock()
 	if err != nil {
 		return false, err
 	}
@@ -221,6 +320,9 @@ func (w *Worker) eksCleanupEntry(ctx context.Context, g db.Grant, c entryCleaner
 	obs, err := p.Inspect(ctx, t)
 	if err != nil || obs.Attributes[eks.AttrEntryPresent] != "true" || obs.Attributes[eks.AttrEntryBrokerCreated] != "true" {
 		return false, err
+	}
+	if denied, err := eksFreshProtected(ctx, q, g.EdgeKey, obs); denied != nil || err != nil {
+		return false, errors.Join(denied, err)
 	}
 	id, err := uuid.Parse(obs.Attributes[eks.AttrEntryOperation])
 	if err != nil {

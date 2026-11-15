@@ -1,8 +1,9 @@
 -- Phase 3 workstream A: EKS worker queries.
 
 -- name: EKSClusterConfig :one
--- The approved cluster's admin allowlist (eks.ClusterConfig JSON).
-SELECT eks_config FROM approved_provider_scopes
+-- The approved cluster's admin allowlist (eks.ClusterConfig JSON) and its
+-- protect tag, evaluated on fresh readbacks before every mutation.
+SELECT eks_config, protect_tag_key, protect_tag_value FROM approved_provider_scopes
 WHERE provider = 'eks' AND scope_key = @scope_key AND status = 'approved';
 
 -- name: EKSEntryInUse :one

@@ -11,6 +11,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/eks/types"
 	"github.com/google/uuid"
+	"github.com/riverqueue/river"
 
 	"github.com/arush-sal/leasegate/internal/domain"
 	"github.com/arush-sal/leasegate/internal/jobs"
@@ -44,8 +45,9 @@ var (
 
 type eksEnv struct {
 	*jobstest.Env
-	f *ekfake.Fake
-	w *jobs.Worker
+	f    *ekfake.Fake
+	iamf *iamfake.Fake
+	w    *jobs.Worker
 }
 
 // newEKS builds the aws scope (alice discovered, MANAGEABLE, mapped unless
@@ -67,7 +69,7 @@ func newEKS(t *testing.T, mapped bool, prep func(*ekfake.Fake), exclude ...strin
 		prep(f)
 	}
 	e.EKS(w, f, acct, ekRegion, "prod", allowlist, exclude...)
-	return &eksEnv{Env: e, f: f, w: w}
+	return &eksEnv{Env: e, f: f, iamf: iamf, w: w}
 }
 
 func assocKey(cluster, policy string) string {
@@ -392,5 +394,116 @@ func TestEKSDrift(t *testing.T) {
 	}
 	if k := y.Str(`SELECT kind FROM drift_events WHERE provider = 'eks'`); k != eks.DriftEntryRetained {
 		t.Fatalf("drift kind %q", k)
+	}
+}
+
+// ID-003 / Codex P3 H4: the IAM user is deleted and recreated under the same
+// ARN after the mapping was recorded: the mapping still names the old unique
+// ID, so the replacement user never gets an entry or association.
+func TestEKSRecreatedIAMUserRefused(t *testing.T) {
+	x := newEKS(t, true, nil)
+	x.iamf.DeleteUser("alice")
+	x.iamf.AddUser("alice", nil)
+	g := x.EKSGrant(assocKey("prod", viewARN), entNS, time.Hour)
+	x.provision(g)
+	x.want(g.ID, domain.GrantBlocked, string(domain.ReasonExternalPrerequisite))
+	if x.f.Writes() != 0 {
+		t.Fatalf("%d writes for a recreated principal", x.f.Writes())
+	}
+}
+
+// Codex P3 H6: a protect tag added at AWS after discovery is honoured from
+// the fresh readback before every mutation, without rediscovery.
+func TestEKSFreshProtectTag(t *testing.T) {
+	protect := func(tags *map[string]string) {
+		if *tags == nil {
+			*tags = map[string]string{}
+		}
+		(*tags)[jobstest.ProtectKey] = jobstest.ProtectValue
+	}
+	t.Run("provision onto a preexisting entry", func(t *testing.T) {
+		x := newEKS(t, true, func(f *ekfake.Fake) { f.AddEntry("prod", aliceARN, eks.EntryTypeStandard, nil) })
+		x.f.Mutate(func(s *ekfake.State) { protect(&s.Clusters["prod"].Entries[aliceARN].Tags) })
+		g := x.EKSGrant(assocKey("prod", viewARN), entNS, time.Hour)
+		x.provision(g)
+		x.want(g.ID, domain.GrantBlocked, string(domain.ReasonProtectedTerraform))
+		if x.f.Writes() != 0 {
+			t.Fatalf("%d writes", x.f.Writes())
+		}
+	})
+	for name, tag := range map[string]func(*ekfake.State){
+		"entry":   func(s *ekfake.State) { protect(&s.Clusters["prod"].Entries[aliceARN].Tags) },
+		"cluster": func(s *ekfake.State) { protect(&s.Clusters["prod"].Tags) },
+	} {
+		t.Run("revoke under a protected "+name, func(t *testing.T) {
+			x := newEKS(t, true, nil)
+			g := x.EKSGrant(assocKey("prod", viewARN), entNS, time.Hour)
+			x.provision(g)
+			x.want(g.ID, domain.GrantActive, "")
+			x.f.Mutate(tag)
+			if err := x.w.Revoke(context.Background(), g.ID, jobs.RevokeSurrender); err == nil {
+				t.Fatal("revoke under a fresh protect tag did not hold")
+			}
+			x.want(g.ID, domain.GrantRevoking, string(domain.ReasonRevokeGuardDenied))
+			if x.f.Calls("DisassociateAccessPolicy")+x.f.Calls("DeleteAccessEntry") != 0 {
+				t.Fatal("protected target mutated")
+			}
+		})
+	}
+}
+
+// Codex P3 H3: provisioning (recheck through Apply) and entry cleanup
+// (refcount through delete) are serialized by one entry lock across workers.
+func TestEKSEntryLockSerializes(t *testing.T) {
+	ctx := context.Background()
+	x := newEKS(t, true, nil)
+	entry := eks.Edge{Account: acct, Region: ekRegion, Cluster: "prod", PrincipalARN: aliceARN}.EntryKey()
+	run := func(fn func() error) chan error {
+		done := make(chan error, 1)
+		go func() { done <- fn() }()
+		return done
+	}
+	hold := func() func() {
+		release, err := x.w.EKSEntryLock(ctx, entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return release
+	}
+	g := x.EKSGrant(assocKey("prod", viewARN), entNS, time.Hour)
+	release := hold()
+	done := run(func() error {
+		var snooze *river.JobSnoozeError
+		for {
+			if err := x.w.Provision(ctx, g.ID); !errors.As(err, &snooze) {
+				return err
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	})
+	time.Sleep(300 * time.Millisecond)
+	if n := x.f.Calls("CreateAccessEntry") + x.f.Calls("AssociateAccessPolicy"); n != 0 {
+		t.Fatalf("%d writes while another worker held the entry lock", n)
+	}
+	release()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	x.want(g.ID, domain.GrantActive, "")
+
+	release = hold()
+	done = run(func() error { return x.w.Revoke(ctx, g.ID, jobs.RevokeSurrender) })
+	time.Sleep(300 * time.Millisecond)
+	if x.f.Calls("DeleteAccessEntry") != 0 {
+		t.Fatal("entry deleted while another worker held the entry lock")
+	}
+	release()
+	if err := <-done; err != nil && !errors.Is(err, jobs.ErrStillPresent) {
+		t.Fatal(err)
+	}
+	x.revoke(g, "")
+	x.want(g.ID, domain.GrantRevoked, string(domain.ReasonSurrendered))
+	if x.f.Entry("prod", aliceARN) != nil {
+		t.Fatal("entry not cleaned after the lock was released")
 	}
 }

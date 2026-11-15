@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awseks "github.com/aws/aws-sdk-go-v2/service/eks"
@@ -257,15 +258,61 @@ func setupWithEntry(t *testing.T, typ string) (*ekfake.Fake, *eks.Provider) {
 	return f, p
 }
 
-// A permanent association failure leaves no orphan entry this call created.
-func TestAssociateFailureRemovesCreatedEntry(t *testing.T) {
+// A permanent association failure never deletes the entry from Apply
+// (Codex P3 H2): another grant may already depend on it. The worker's
+// guarded, serialized cleanup decides; Reconcile reports it meanwhile.
+func TestAssociateFailureKeepsEntry(t *testing.T) {
 	f, p := setup(t, eks.AuthModeAPI)
 	f.FailNext("AssociateAccessPolicy", &types.InvalidParameterException{Message: aws.String("bad scope")})
 	if _, err := p.Apply(context.Background(), op(providers.OpApply, view, nsEnt)); !errors.Is(err, providers.ErrPermanent) {
 		t.Fatalf("Apply: %v", err)
 	}
-	if f.Entry("prod", alice) != nil {
-		t.Fatal("orphan entry left behind")
+	if f.Entry("prod", alice) == nil || f.Calls("DeleteAccessEntry") != 0 {
+		t.Fatal("Apply deleted the entry")
+	}
+}
+
+// Codex P3 H5: the ownership hash binds the association's associatedAt and
+// the entry's identity, so an association removed and recreated with the
+// same policy and scope (or an entry recreated) is not the one we verified.
+func TestReplacementChangesHash(t *testing.T) {
+	ctx := context.Background()
+	f, p := setup(t, eks.AuthModeAPI)
+	o := op(providers.OpApply, view, nsEnt)
+	mustApply(t, p, o, providers.OutcomeApplied)
+	v, err := p.VerifyApply(ctx, o)
+	if err != nil || !v.MatchesExpected {
+		t.Fatalf("VerifyApply %+v %v", v, err)
+	}
+	f.Mutate(func(s *ekfake.State) {
+		a := s.Clusters["prod"].Entries[alice].Assoc[view]
+		a.AssociatedAt = a.AssociatedAt.Add(time.Second)
+	})
+	if obs, _ := p.Inspect(ctx, o.Target); !obs.Present || obs.Hash == v.Observed.Hash {
+		t.Fatal("recreated association has the verified hash")
+	}
+	f.Mutate(func(s *ekfake.State) {
+		e := s.Clusters["prod"].Entries[alice]
+		e.Assoc[view].AssociatedAt = e.Assoc[view].AssociatedAt.Add(-time.Second)
+		e.CreatedAt = e.CreatedAt.Add(time.Second)
+	})
+	if obs, _ := p.Inspect(ctx, o.Target); obs.Hash == v.Observed.Hash {
+		t.Fatal("recreated entry has the verified hash")
+	}
+}
+
+// Codex P3 H6: every readback carries the live cluster and entry tags so the
+// worker evaluates the protect tag fresh before each mutation.
+func TestObservedTags(t *testing.T) {
+	ctx := context.Background()
+	f, p := setup(t, eks.AuthModeAPI)
+	f.AddEntry("prod", alice, eks.EntryTypeStandard, map[string]string{"protect": "yes"})
+	obs, err := p.Inspect(ctx, target(view))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if obs.Attributes[eks.AttrClusterTags] != `{"env":"prod"}` || obs.Attributes[eks.AttrEntryTags] != `{"protect":"yes"}` {
+		t.Fatalf("attributes %v", obs.Attributes)
 	}
 }
 

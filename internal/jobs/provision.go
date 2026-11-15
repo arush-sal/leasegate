@@ -16,6 +16,7 @@ import (
 	"github.com/arush-sal/leasegate/internal/guard"
 	"github.com/arush-sal/leasegate/internal/policy"
 	"github.com/arush-sal/leasegate/internal/providers"
+	"github.com/arush-sal/leasegate/internal/providers/eks"
 	"github.com/arush-sal/leasegate/internal/storage/postgres"
 	"github.com/arush-sal/leasegate/internal/storage/postgres/db"
 )
@@ -417,6 +418,16 @@ func (w *Worker) apply(ctx context.Context, g db.Grant) error {
 	}
 	if opRow.State != "INTENT" && opRow.State != "SENT" {
 		return fmt.Errorf("jobs: APPLY operation for grant %s is %s: %w", g.ID, opRow.State, domain.ErrConcurrentStateChanged)
+	}
+	if t.Provider == domain.ProviderEKS {
+		// One writer per access entry from this readback through Apply,
+		// shared with entry cleanup (Codex P3 H1/H3).
+		e, _ := eks.ParseEdgeKey(t.EdgeKey) // parsed by eksTarget
+		_, unlock, err := w.eksEntryLock(ctx, e.EntryKey())
+		defer unlock()
+		if err != nil {
+			return err
+		}
 	}
 	op := w.operation(opRow, providers.OpApply, t, ent, g)
 	obs, err := p.Inspect(ctx, t)

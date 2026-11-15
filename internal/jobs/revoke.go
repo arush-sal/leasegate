@@ -161,6 +161,15 @@ func (w *Worker) revokeStep(ctx context.Context, g db.Grant) error {
 	if err != nil {
 		return err
 	}
+	if t.Provider == domain.ProviderEKS && obs.Present {
+		// The protect tag as AWS shows it now, not as discovered (Codex P3 H6).
+		if gerr, err := eksFreshProtected(ctx, w.q(), g.EdgeKey, obs); err != nil || gerr != nil {
+			if err != nil {
+				return err
+			}
+			return w.holdGuard(ctx, g, gerr)
+		}
+	}
 	if obs.Present && (a.PostStateHash == nil || obs.Hash != *a.PostStateHash) {
 		// Readback differs from the post-state we verified: someone else may
 		// own part of this edge now. Never delete speculatively (T-32).

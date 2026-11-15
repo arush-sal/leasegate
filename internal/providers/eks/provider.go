@@ -57,6 +57,8 @@ const (
 	AttrEntryOperation     = "entry_operation" // the TagOperation of a broker-created entry
 	AttrScopeType          = "scope_type"
 	AttrNamespaces         = "namespaces"
+	AttrClusterTags        = "cluster_tags" // live cluster tags (JSON), for the fresh protect-tag check
+	AttrEntryTags          = "entry_tags"   // live entry tags (JSON)
 )
 
 // transientCodes are retried; every other API error is permanent (spec 8.3).
@@ -133,6 +135,7 @@ func (p *Provider) edge(t providers.Target, needPrincipal bool) (Edge, API, erro
 // state is one live readback of an association target.
 type state struct {
 	edge        Edge
+	clusterTags map[string]string
 	entry       *types.AccessEntry // nil: no entry for the principal
 	assoc       *types.AssociatedAccessPolicy
 	assocs      int // associations on the entry
@@ -221,6 +224,7 @@ func (p *Provider) read(ctx context.Context, t providers.Target) (state, API, er
 	if err != nil {
 		return st, api, err
 	}
+	st.clusterTags = c.Tags
 	if err := supported(c); err != nil {
 		return st, api, err
 	}
@@ -260,14 +264,29 @@ func namespacesJSON(ns []string) string {
 	return string(b)
 }
 
+func tagsJSON(m map[string]string) string {
+	b, _ := json.Marshal(nonNil(m), json.Deterministic(true)) // strings: cannot fail
+	return string(b)
+}
+
+func stamp(t *time.Time) string {
+	if t == nil {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339Nano)
+}
+
 // observed: Present is the policy ARN associated (any scope). The hash binds
-// principal, policy and scope only, so the hash of a verified post-state
-// equals any later readback of the same association; entry facts are
-// attributes for the worker's checks.
+// principal, policy, scope, the association's associatedAt and the entry's
+// identity (ARN, createdAt), so it equals any later readback of the same
+// association and differs for one removed and recreated, even with the same
+// scope (Codex P3 H5). Entry facts and live tags are attributes for the
+// worker's checks, outside the hash.
 func (st state) observed(t providers.Target) providers.ObservedState {
 	o := providers.ObservedState{Target: t, ObservedAt: time.Now().UTC(), Attributes: map[string]string{
-		AttrEntryPresent: strconv.FormatBool(st.entry != nil)}}
+		AttrEntryPresent: strconv.FormatBool(st.entry != nil), AttrClusterTags: tagsJSON(st.clusterTags)}}
 	if st.entry != nil {
+		o.Attributes[AttrEntryTags] = tagsJSON(st.entry.Tags)
 		o.Attributes[AttrEntryType] = aws.ToString(st.entry.Type)
 		o.Attributes[AttrEntryBrokerCreated] = strconv.FormatBool(st.brokerEntry())
 		if st.brokerEntry() {
@@ -278,7 +297,9 @@ func (st state) observed(t providers.Target) providers.ObservedState {
 		return o
 	}
 	o.Present = true
-	id := map[string]string{"edge": st.edge.Key(), "principal_arn": st.edge.PrincipalARN, "policy_arn": st.edge.PolicyARN}
+	id := map[string]string{"edge": st.edge.Key(), "principal_arn": st.edge.PrincipalARN, "policy_arn": st.edge.PolicyARN,
+		"associated_at": stamp(st.assoc.AssociatedAt), "entry_arn": aws.ToString(st.entry.AccessEntryArn),
+		"entry_created_at": stamp(st.entry.CreatedAt)}
 	if st.assoc.AccessScope != nil {
 		id[AttrScopeType] = string(st.assoc.AccessScope.Type)
 		id[AttrNamespaces] = namespacesJSON(st.scope.Namespaces)
@@ -351,10 +372,14 @@ func awsScope(s Scope) *types.AccessScope {
 // Apply implements providers.Provider. With no entry for the principal it
 // creates a STANDARD one carrying the broker creation tags (idempotent per
 // operation via ClientRequestToken); a present entry is used as is and never
-// changed. A present association (any scope) is NOOP_ALREADY_PRESENT. The
-// association response's associatedAt != modifiedAt means the upsert wrote
-// over an association that appeared after our readback: NOOP_ALREADY_PRESENT,
-// so the worker never owns it (SEC-003).
+// changed. A present association (any scope) is NOOP_ALREADY_PRESENT.
+// EKS has no conditional association write (the call upserts), so absence
+// is established by this fresh readback under the worker's entry lock, which
+// excludes every other broker writer on the entry (Codex P3 H1/H3). An
+// out-of-band writer racing that window cannot be excluded by the API: the
+// response's associatedAt != modifiedAt exposes the overwrite, the result is
+// NOOP_ALREADY_PRESENT, so the worker never owns it (SEC-003) and holds the
+// grant AMBIGUOUS_OWNERSHIP with a drift event and alert.
 func (p *Provider) Apply(ctx context.Context, op providers.Operation) (providers.OperationResult, error) {
 	noop := providers.OperationResult{Outcome: providers.OutcomeNoopAlreadyPresent}
 	if _, _, err := p.edge(op.Target, true); err != nil {
@@ -373,7 +398,6 @@ func (p *Provider) Apply(ctx context.Context, op providers.Operation) (providers
 	}
 	e := st.edge
 	cl, pr := aws.String(e.Cluster), aws.String(e.PrincipalARN)
-	created := false
 	if st.entry == nil {
 		_, err := api.CreateAccessEntry(ctx, &eks.CreateAccessEntryInput{ClusterName: cl, PrincipalArn: pr,
 			Type: aws.String(EntryTypeStandard), ClientRequestToken: aws.String(op.ID.String()),
@@ -381,17 +405,14 @@ func (p *Provider) Apply(ctx context.Context, op providers.Operation) (providers
 		if err != nil {
 			return providers.OperationResult{}, classify("CreateAccessEntry", err)
 		}
-		created = true
 	}
 	out, err := api.AssociateAccessPolicy(ctx, &eks.AssociateAccessPolicyInput{ClusterName: cl, PrincipalArn: pr,
 		PolicyArn: aws.String(e.PolicyARN), AccessScope: awsScope(want)})
-	if err = classify("AssociateAccessPolicy", err); err != nil {
-		if errors.Is(err, providers.ErrPermanent) && created {
-			// Never leave an orphan this call created: it has no associations and is ours.
-			_, derr := api.DeleteAccessEntry(ctx, &eks.DeleteAccessEntryInput{ClusterName: cl, PrincipalArn: pr})
-			err = errors.Join(err, classify("DeleteAccessEntry", derr))
-		}
-		return providers.OperationResult{}, err
+	if err != nil {
+		// Never delete the entry here (Codex P3 H2): another grant may depend
+		// on it. An entry this call created stays until the worker's guarded,
+		// serialized cleanup removes it; Reconcile reports it meanwhile.
+		return providers.OperationResult{}, classify("AssociateAccessPolicy", err)
 	}
 	if a := out.AssociatedAccessPolicy; a != nil && a.AssociatedAt != nil && a.ModifiedAt != nil && !a.AssociatedAt.Equal(*a.ModifiedAt) {
 		return noop, nil
@@ -457,9 +478,9 @@ func (p *Provider) VerifyRevoke(ctx context.Context, op providers.Operation) (pr
 // entry carrying the broker owner tag and creatorOp as its operation tag (the
 // caller proved creatorOp is one of its own EKS APPLY operations) and it has
 // no associations at all. deleted is true once readback shows no entry.
-// ponytail: a grant associating to this entry between the association list
-// and the delete loses its association; the worker serializes grants under
-// one entry (refcount), VerifyApply/Reconcile catch the residual race.
+// The worker calls it under the entry lock it also holds from the APPLY
+// recheck through Apply, so no broker association can land between the
+// association list and the delete (Codex P3 H3).
 func (p *Provider) CleanupEntry(ctx context.Context, t providers.Target, creatorOp uuid.UUID) (bool, error) {
 	st, api, err := p.read(ctx, t)
 	switch {

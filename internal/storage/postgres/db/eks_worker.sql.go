@@ -32,17 +32,24 @@ func (q *Queries) EKSApplyOperation(ctx context.Context, arg EKSApplyOperationPa
 
 const eKSClusterConfig = `-- name: EKSClusterConfig :one
 
-SELECT eks_config FROM approved_provider_scopes
+SELECT eks_config, protect_tag_key, protect_tag_value FROM approved_provider_scopes
 WHERE provider = 'eks' AND scope_key = $1 AND status = 'approved'
 `
 
+type EKSClusterConfigRow struct {
+	EksConfig       []byte
+	ProtectTagKey   *string
+	ProtectTagValue *string
+}
+
 // Phase 3 workstream A: EKS worker queries.
-// The approved cluster's admin allowlist (eks.ClusterConfig JSON).
-func (q *Queries) EKSClusterConfig(ctx context.Context, scopeKey string) ([]byte, error) {
+// The approved cluster's admin allowlist (eks.ClusterConfig JSON) and its
+// protect tag, evaluated on fresh readbacks before every mutation.
+func (q *Queries) EKSClusterConfig(ctx context.Context, scopeKey string) (EKSClusterConfigRow, error) {
 	row := q.db.QueryRow(ctx, eKSClusterConfig, scopeKey)
-	var eks_config []byte
-	err := row.Scan(&eks_config)
-	return eks_config, err
+	var i EKSClusterConfigRow
+	err := row.Scan(&i.EksConfig, &i.ProtectTagKey, &i.ProtectTagValue)
+	return i, err
 }
 
 const eKSEntryInUse = `-- name: EKSEntryInUse :one

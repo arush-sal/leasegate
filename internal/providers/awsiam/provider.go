@@ -86,6 +86,15 @@ func (p *Provider) user(ctx context.Context, name, uniqueID string) (types.User,
 	return u, aws.ToString(u.UserId) == uniqueID, nil
 }
 
+// UserIs reports whether IAM user name exists now with exactly arn and
+// unique ID uniqueID (ID-003): false when it is gone or was recreated under
+// the same ARN. Read-only; the EKS worker hooks resolve the mapped principal
+// with it before every write (Codex P3 H4).
+func (p *Provider) UserIs(ctx context.Context, name, arn, uniqueID string) (bool, error) {
+	u, ok, err := p.user(ctx, name, uniqueID)
+	return err == nil && ok && aws.ToString(u.Arn) == arn, err
+}
+
 func (p *Provider) mustUser(ctx context.Context, e Edge, uniqueID string) (types.User, error) {
 	u, ok, err := p.user(ctx, e.User, uniqueID)
 	if err == nil && !ok {
