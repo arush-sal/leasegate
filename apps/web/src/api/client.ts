@@ -1,11 +1,10 @@
 // Same-origin API client. No tokens are stored in the browser; the CSRF token
 // comes from /me and lives only in component state.
-import type { paths } from "./generated/schema";
+import type { components, paths } from "./generated/schema";
 
 type Route = keyof paths;
-// ponytail: response shapes are hand-typed until W1 fills in the OpenAPI schemas; then use generated types.
-export type Me = { sub: string; email: string; roles: string[]; csrf_token: string };
-export type LeaseRequest = { id: string; status: string };
+export type Me = components["schemas"]["Me"];
+export type LeaseRequest = components["schemas"]["Request"];
 
 const get = (path: Route) =>
   fetch(path, { headers: { Accept: "application/json" }, credentials: "same-origin" });
@@ -14,14 +13,17 @@ export async function getMe(): Promise<Me | null> {
   const res = await get("/api/v1/me");
   if (res.status === 401) return null;
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return (await res.json()) as Me;
+  const me = (await res.json()) as Me;
+  // Without a CSRF token every write (logout included) would 403; fail loudly instead.
+  if (!me.csrf_token) throw new Error("session response has no csrf_token");
+  return me;
 }
 
 export async function listRequests(): Promise<LeaseRequest[]> {
   const res = await get("/api/v1/requests");
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const body = (await res.json()) as LeaseRequest[] | { items: LeaseRequest[] };
-  return Array.isArray(body) ? body : body.items;
+  const body = (await res.json()) as components["schemas"]["RequestPage"];
+  return body.items;
 }
 
 export async function logout(csrf: string): Promise<void> {

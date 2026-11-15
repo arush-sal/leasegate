@@ -44,7 +44,7 @@ it("signed-in header shows email and roles; list uses honest labels", async () =
 it("logout sends the CSRF header and returns to signed-out", async () => {
   const f = stub({
     "/api/v1/me": json(200, me),
-    "/api/v1/requests": json(200, []),
+    "/api/v1/requests": json(200, { items: [] }),
     "/auth/logout": json(204, null),
   });
   render(<App />);

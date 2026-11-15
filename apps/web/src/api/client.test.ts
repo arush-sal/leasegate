@@ -29,10 +29,13 @@ it("logout POSTs /auth/logout with the CSRF token from /me", async () => {
   expect(init.headers["X-CSRF-Token"]).toBe("tok-1");
 });
 
-it("listRequests accepts a bare array or an items envelope", async () => {
+it("getMe rejects a session response without a CSRF token", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(json(200, { email: "a@example.com", roles: [] })));
+  await expect(getMe()).rejects.toThrow("csrf_token");
+});
+
+it("listRequests returns the items of the request page", async () => {
   const r = { id: "1", status: "ACTIVE" };
-  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(json(200, [r])));
-  expect(await listRequests()).toEqual([r]);
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue(json(200, { items: [r] })));
   expect(await listRequests()).toEqual([r]);
 });
