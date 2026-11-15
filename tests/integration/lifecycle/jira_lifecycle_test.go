@@ -20,7 +20,7 @@ import (
 
 func channelJiraCall(t *testing.T, e *channelLifecycle, event, reporter, webhookID string) (int, map[string]any) {
 	t.Helper()
-	b, _ := json.Marshal(map[string]any{"webhookEvent": event, "issue": map[string]any{"key": "LG-101", "fields": map[string]any{"reporter": map[string]string{"accountId": reporter, "emailAddress": "untrusted@example.com"}, "custom_catalog": "channel-access", "custom_duration": 2, "custom_reason": "lifecycle incident"}}})
+	b, _ := json.Marshal(map[string]any{"webhookEvent": event, "user": map[string]string{"accountId": reporter}, "issue": map[string]any{"key": "LG-101", "fields": map[string]any{"reporter": map[string]string{"accountId": reporter, "emailAddress": "untrusted@example.com"}, "custom_catalog": "channel-access", "custom_duration": 2, "custom_reason": "lifecycle incident"}}})
 	r, err := http.NewRequestWithContext(context.Background(), "POST", e.server.URL+"/api/v1/integrations/jira/webhook", strings.NewReader(string(b)))
 	if err != nil {
 		t.Fatal(err)

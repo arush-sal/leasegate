@@ -131,7 +131,7 @@ func TestJiraNeverApproves(t *testing.T) {
 	for _, event := range []string{"jira:issue_created", "jira:issue_updated", "approve"} {
 		c := &fakeCore{}
 		h := testHandler(c, fakeIDs{})
-		b, _ := json.Marshal(map[string]any{"webhookEvent": event, "issue": map[string]any{"key": "LG-1", "fields": map[string]any{"reporter": map[string]string{"accountId": "account"}, "catalog": "developers", "duration": 7200, "reason": "incident"}}})
+		b, _ := json.Marshal(map[string]any{"webhookEvent": event, "user": map[string]string{"accountId": "account"}, "issue": map[string]any{"key": "LG-1", "fields": map[string]any{"reporter": map[string]string{"accountId": "account"}, "catalog": "developers", "duration": 7200, "reason": "incident"}}})
 		r := httptest.NewRequest("POST", "/api/v1/integrations/jira/webhook", strings.NewReader(string(b)))
 		r.Header.Set("X-Hub-Signature", "sha256="+channelhttp.MAC("jira-test", string(b)))
 		r.Header.Set("X-Atlassian-Webhook-Identifier", "event-1")
@@ -146,6 +146,37 @@ func TestJiraNeverApproves(t *testing.T) {
 		if event != "jira:issue_created" && c.submit != 0 {
 			t.Fatal("unexpected intake")
 		}
+	}
+}
+
+// Reporter is editable in Jira; only the signed initiating user is the actor.
+func TestJiraActorIsInitiatingUser(t *testing.T) {
+	post := func(fields map[string]any, user any) (*fakeCore, int) {
+		c := &fakeCore{}
+		h := testHandler(c, fakeIDs{})
+		body := map[string]any{"webhookEvent": "jira:issue_created", "issue": map[string]any{"key": "LG-2", "fields": fields}}
+		if user != nil {
+			body["user"] = user
+		}
+		b, _ := json.Marshal(body)
+		r := httptest.NewRequest("POST", "/api/v1/integrations/jira/webhook", strings.NewReader(string(b)))
+		r.Header.Set("X-Hub-Signature", "sha256="+channelhttp.MAC("jira-test", string(b)))
+		r.Header.Set("X-Atlassian-Webhook-Identifier", "event-2")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return c, w.Code
+	}
+	base := func(reporter string) map[string]any {
+		return map[string]any{"reporter": map[string]string{"accountId": reporter}, "catalog": "developers", "reason": "incident"}
+	}
+	if c, code := post(base("victim"), map[string]string{"accountId": "attacker"}); code != 403 || c.submit != 0 {
+		t.Fatalf("reporter != initiating user: code=%d submit=%d", code, c.submit)
+	}
+	if c, code := post(base("victim"), nil); code == 200 || c.submit != 0 {
+		t.Fatalf("missing initiating user: code=%d submit=%d", code, c.submit)
+	}
+	if c, code := post(base("me"), map[string]string{"accountId": "me"}); code != 200 || c.submit != 1 {
+		t.Fatalf("self intake: code=%d submit=%d", code, c.submit)
 	}
 }
 

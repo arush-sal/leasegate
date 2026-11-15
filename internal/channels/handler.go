@@ -339,6 +339,9 @@ func (h handler) jira(w http.ResponseWriter, r *http.Request) {
 	}
 	var b struct {
 		Event string `json:"webhookEvent"`
+		User  struct {
+			AccountID string `json:"accountId"`
+		} `json:"user"`
 		Issue struct {
 			Key    string                     `json:"key"`
 			Fields map[string]json.RawMessage `json:"fields"`
@@ -356,8 +359,14 @@ func (h handler) jira(w http.ResponseWriter, r *http.Request) {
 		AccountID string `json:"accountId"`
 	}
 	var catalog, reason string
-	if json.Unmarshal(b.Issue.Fields["reporter"], &reporter) != nil || reporter.AccountID == "" || json.Unmarshal(b.Issue.Fields[c.CatalogField], &catalog) != nil || catalog == "" || json.Unmarshal(b.Issue.Fields[c.ReasonField], &reason) != nil || strings.TrimSpace(reason) == "" || b.Issue.Key == "" {
+	if b.User.AccountID == "" || json.Unmarshal(b.Issue.Fields["reporter"], &reporter) != nil || reporter.AccountID == "" || json.Unmarshal(b.Issue.Fields[c.CatalogField], &catalog) != nil || catalog == "" || json.Unmarshal(b.Issue.Fields[c.ReasonField], &reason) != nil || strings.TrimSpace(reason) == "" || b.Issue.Key == "" {
 		channelhttp.JSON(w, 400, map[string]string{"code": "INVALID_REQUEST", "message": "required fields missing"})
+		return
+	}
+	// Reporter is user-editable in Jira; the signed initiating user is the actor.
+	// On-behalf requests must go through the portal's admin on-behalf check.
+	if reporter.AccountID != b.User.AccountID {
+		channelhttp.JSON(w, 403, map[string]string{"code": "NOT_AUTHORIZED", "message": "reporter must be the initiating user; use the portal for on-behalf requests"})
 		return
 	}
 	var seconds *int64
@@ -380,7 +389,7 @@ func (h handler) jira(w http.ResponseWriter, r *http.Request) {
 		channelhttp.Unauthorized(w)
 		return
 	}
-	p, err := h.d.Identities.Resolve(r.Context(), Jira, reporter.AccountID)
+	p, err := h.d.Identities.Resolve(r.Context(), Jira, b.User.AccountID)
 	if err != nil {
 		channelhttp.JSON(w, 403, map[string]string{"code": "NOT_AUTHORIZED", "message": safeError(err)})
 		return

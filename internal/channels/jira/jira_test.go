@@ -37,6 +37,9 @@ func TestVerify(t *testing.T) {
 	if run(body, sig, "one") == nil {
 		t.Fatal("replay accepted")
 	}
+	if run(body, sig, "other-unsigned-id") == nil {
+		t.Fatal("replay with rotated unsigned identifier accepted")
+	}
 	if run(body, "bad", "two") == nil {
 		t.Fatal("bad signature accepted")
 	}
