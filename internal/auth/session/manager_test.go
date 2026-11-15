@@ -15,10 +15,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
+	"github.com/arush-sal/leasegate/internal/audit"
 	"github.com/arush-sal/leasegate/internal/auth/oidc"
 	authpolicy "github.com/arush-sal/leasegate/internal/auth/policy"
 	"github.com/arush-sal/leasegate/internal/domain"
 	"github.com/arush-sal/leasegate/internal/storage/postgres"
+	"github.com/arush-sal/leasegate/internal/storage/postgres/db"
 	"github.com/arush-sal/leasegate/internal/storage/postgres/pgtest"
 )
 
@@ -498,3 +502,137 @@ func TestPrincipalCarriesVerifiedGroups(t *testing.T) {
 }
 
 func (f *fakeAuth) Issuer() string { return "https://dex.test" }
+
+func assertInternalError(t *testing.T, what string, w *httptest.ResponseRecorder) {
+	t.Helper()
+	var body struct{ Code, Message string }
+	if w.Code != http.StatusInternalServerError || json.Unmarshal(w.Body.Bytes(), &body) != nil || body.Code != "INTERNAL_ERROR" {
+		t.Errorf("%s: want 500 INTERNAL_ERROR, got %d %s", what, w.Code, w.Body)
+	}
+}
+
+// A server fault is 500 INTERNAL_ERROR, never a client error code.
+func TestServerFaultsAreInternalError(t *testing.T) {
+	e := newEnv(t, nil)
+	sc := e.mustLogin()
+	pre, state := e.loginStart("/auth/login")
+	e.st.Pool.Close()
+	assertInternalError(t, "session lookup", e.do("GET", "/api/v1/me", []*http.Cookie{sc}, nil))
+	assertInternalError(t, "login start", e.do("GET", "/auth/login", nil, nil))
+	assertInternalError(t, "callback", e.do("GET", "/auth/callback?code=x&state="+url.QueryEscape(state), []*http.Cookie{pre}, nil))
+}
+
+type auditRow struct {
+	EntityType, Action, Reason string
+	EntityID                   uuid.UUID
+	ActorID                    *uuid.UUID
+	Payload                    string
+}
+
+func (e *env) audits() []auditRow {
+	e.t.Helper()
+	rows, err := e.st.Pool.Query(context.Background(),
+		"SELECT entity_type, action, reason, entity_id, actor_id, payload::text FROM audit_events ORDER BY id")
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	var out []auditRow
+	for rows.Next() {
+		var a auditRow
+		if err := rows.Scan(&a.EntityType, &a.Action, &a.Reason, &a.EntityID, &a.ActorID, &a.Payload); err != nil {
+			e.t.Fatal(err)
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
+func (e *env) identityID(subject string) uuid.UUID {
+	e.t.Helper()
+	var id uuid.UUID
+	if err := e.st.Pool.QueryRow(context.Background(), "SELECT id FROM identities WHERE subject = $1", subject).Scan(&id); err != nil {
+		e.t.Fatal(err)
+	}
+	return id
+}
+
+// Login, logout and every login denial are audited; denials carry a reason
+// code and only hashes of the subject and email.
+func TestLoginAndLogoutAudited(t *testing.T) {
+	e := newEnv(t, nil)
+	sc := e.mustLogin()
+	if w := e.do("POST", "/auth/logout", []*http.Cookie{sc}, map[string]string{"X-CSRF-Token": e.csrf(sc)}); w.Code != 204 {
+		t.Fatalf("logout = %d", w.Code)
+	}
+	alice := e.identityID("sub-alice")
+	got := e.audits()
+	if len(got) != 2 || got[0].Action != "session.login" || got[1].Action != "session.logout" {
+		t.Fatalf("audits = %+v", got)
+	}
+	for _, a := range got {
+		if a.EntityType != "identity" || a.EntityID != alice || a.ActorID == nil || *a.ActorID != alice {
+			t.Errorf("audit %+v not on alice's identity chain", a)
+		}
+	}
+	if !strings.Contains(got[0].Payload, `"requester"`) {
+		t.Errorf("login audit payload lacks roles: %s", got[0].Payload)
+	}
+	if err := audit.VerifyChain(context.Background(), db.New(e.st.Pool), "identity", alice); err != nil {
+		t.Fatal(err)
+	}
+
+	e.fa.id = &oidc.Identity{Subject: "sub-bob", Email: "bob@example.com", Connector: "google"}
+	if w, _ := e.login(); w.Code != 403 {
+		t.Fatalf("bob = %d", w.Code)
+	}
+	e.fa.err = errors.New("oidc: nonce mismatch")
+	if w, _ := e.login(); w.Code != 400 {
+		t.Fatalf("oidc failure = %d", w.Code)
+	}
+	e.fa.err = nil
+	e.fa.id = &oidc.Identity{Subject: "sub-alice", Email: "alice@example.com", Connector: "google"}
+	if _, err := e.st.Pool.Exec(context.Background(), "UPDATE identities SET status='disabled'"); err != nil {
+		t.Fatal(err)
+	}
+	if w, _ := e.login(); w.Code != 403 {
+		t.Fatalf("disabled = %d", w.Code)
+	}
+	denied := e.audits()[2:]
+	want := []string{"POLICY_DENIED", "OIDC_FAILED", "IDENTITY_DISABLED"}
+	if len(denied) != len(want) {
+		t.Fatalf("denial audits = %+v", denied)
+	}
+	for i, a := range denied {
+		if a.Action != "session.login.denied" || a.Reason != want[i] || a.EntityType != "login" || a.ActorID != nil {
+			t.Errorf("denial %d = %+v, want reason %s", i, a, want[i])
+		}
+		for _, pii := range []string{"bob@", "alice@", "sub-bob", "sub-alice"} {
+			if strings.Contains(a.Payload, pii) {
+				t.Errorf("denial %d payload leaks %q: %s", i, pii, a.Payload)
+			}
+		}
+	}
+	if !strings.Contains(denied[0].Payload, `"email_sha256": "sha256:`) || !strings.Contains(denied[0].Payload, `"subject_sha256": "sha256:`) {
+		t.Errorf("policy denial lacks hashes: %s", denied[0].Payload)
+	}
+}
+
+// The audit append shares the session write's transaction: when it fails,
+// no session is created and logout does not revoke.
+func TestSessionAuditAtomic(t *testing.T) {
+	e := newEnv(t, nil)
+	sc := e.mustLogin()
+	csrf := e.csrf(sc)
+	if _, err := e.st.Pool.Exec(context.Background(), `
+		CREATE FUNCTION fail_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected'; END $$;
+		CREATE TRIGGER fail_audit BEFORE INSERT ON audit_events FOR EACH ROW EXECUTE FUNCTION fail_audit();`); err != nil {
+		t.Fatal(err)
+	}
+	if w, c := e.login(); w.Code != 500 || c != nil || e.sessionCount() != 1 {
+		t.Errorf("login with failing audit: %d cookie=%v sessions=%d", w.Code, c, e.sessionCount())
+	}
+	assertInternalError(t, "logout with failing audit", e.do("POST", "/auth/logout", []*http.Cookie{sc}, map[string]string{"X-CSRF-Token": csrf}))
+	if w := e.do("GET", "/api/v1/me", []*http.Cookie{sc}, nil); w.Code != 200 {
+		t.Errorf("session revoked without its audit: %d", w.Code)
+	}
+}
