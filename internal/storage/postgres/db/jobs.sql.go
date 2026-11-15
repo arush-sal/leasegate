@@ -22,7 +22,7 @@ func (q *Queries) AcceptInvites(ctx context.Context, grantID uuid.UUID) error {
 }
 
 const approvedScopes = `-- name: ApprovedScopes :many
-SELECT id, provider, scope_key, external_id, status, approved_by, approved_at, allowed_catalogs, protect_tag_key, protect_tag_value, created_at, updated_at, eks_config FROM approved_provider_scopes WHERE status = 'approved' ORDER BY provider, scope_key
+SELECT id, provider, scope_key, external_id, status, approved_by, approved_at, allowed_catalogs, protect_tag_key, protect_tag_value, created_at, updated_at, eks_config, github_config FROM approved_provider_scopes WHERE status = 'approved' ORDER BY provider, scope_key
 `
 
 func (q *Queries) ApprovedScopes(ctx context.Context) ([]ApprovedProviderScope, error) {
@@ -48,6 +48,7 @@ func (q *Queries) ApprovedScopes(ctx context.Context) ([]ApprovedProviderScope, 
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.EksConfig,
+			&i.GithubConfig,
 		); err != nil {
 			return nil, err
 		}

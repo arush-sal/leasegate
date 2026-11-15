@@ -226,13 +226,24 @@ var ErrorCodes = []ErrorCode{ErrCodeNotAuthorized, ErrCodePolicyDenied, ErrCodeP
 	ErrCodeNotFound, ErrCodeRateLimited, ErrCodeIdempotencyConflict}
 
 // Entitlement is the requested permission on the target. IAM is set only for
-// provider aws (Phase 2), EKS only for provider eks (Phase 3); both are
-// omitted when nil so existing scope hashes are unchanged.
+// provider aws (Phase 2), EKS only for provider eks (Phase 3), GitHub only for
+// provider github kind github_team_member (Phase 4); all are omitted when nil
+// so existing scope hashes are unchanged.
 type Entitlement struct {
-	Kind       string          `json:"kind"`
-	Permission string          `json:"permission"`
-	IAM        *IAMEntitlement `json:"iam,omitzero"`
-	EKS        *EKSEntitlement `json:"eks,omitzero"`
+	Kind       string             `json:"kind"`
+	Permission string             `json:"permission"`
+	IAM        *IAMEntitlement    `json:"iam,omitzero"`
+	EKS        *EKSEntitlement    `json:"eks,omitzero"`
+	GitHub     *GitHubEntitlement `json:"github,omitzero"`
+}
+
+// GitHubEntitlement is the caller's GitHub detail, immutable with the request
+// scope. Repos lists the repository keys an existing-team membership request
+// is for (spec 4.3, GH-014): the approval main view shows them as requested;
+// any other repository the team reaches is extra scope (GH-019). Validated by
+// github.CheckEntitlement.
+type GitHubEntitlement struct {
+	Repos []string `json:"repos,omitzero"`
 }
 
 // EKSEntitlement is the caller's EKS detail, immutable with the request

@@ -397,6 +397,108 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/github/orgs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Approved GitHub orgs with discovered repos and teams and the beneficiary's linked GitHub user */
+        get: operations["listGitHubOrgs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/github/link": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The caller's GitHub identity link (immutable GitHub user id) */
+        get: operations["getGitHubLink"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/github/link/authorize": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** A fresh one-time GitHub OAuth authorize URL (state bound to the caller, PKCE) for linking the signed-in identity to an authenticated GitHub account */
+        get: operations["authorizeGitHubLink"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/github/link/complete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Finish the link with GitHub's code and state; stores the immutable GitHub user id (audited) */
+        post: operations["completeGitHubLink"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/drift-events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** External drift awaiting or after admin review (admin, auditor) */
+        get: operations["listDriftEvents"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/drift-events/{id}/review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Record the admin review of a drift event (configuration policy; audited; no provider change) */
+        post: operations["reviewDriftEvent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/identities": {
         parameters: {
             query?: never;
@@ -521,6 +623,162 @@ export interface components {
             permission: string;
             iam?: components["schemas"]["IAMEntitlement"];
             eks?: components["schemas"]["EKSEntitlement"];
+            github?: components["schemas"]["GitHubEntitlement"];
+        };
+        /**
+         * @description Provider github, kind github_team_member only: the repositories the membership is requested for
+         *     (shown as requested on the approval main view; any other repo the team reaches is TEAM_EXTRA_REPOS).
+         *     Kinds (edge_key, permission): repository_collaborator (github/<org>/repo/<repo>/collab/<user>, read |
+         *     triage | write | maintain); github_team_member (github/<org>/team/<team>/member/<user>, member);
+         *     github_temp_team_member (github/<org>/repo/<repo>/temp-team/<perm>/member/<user>, perm). Every id is
+         *     GitHub's numeric database id; <user> is the caller's linked github_user_id.
+         */
+        GitHubEntitlement: {
+            repos: string[];
+        };
+        /** @enum {string} */
+        GitHubPermission: "read" | "triage" | "write" | "maintain";
+        /** @description An approved org's configuration (github.OrgConfig). */
+        GitHubOrgConfig: {
+            allowed_permissions: components["schemas"]["GitHubPermission"][];
+            /** @description Decimal repo id -> allowlist replacing allowed_permissions for that repo (empty disables it). */
+            repo_permissions?: {
+                [key: string]: components["schemas"]["GitHubPermission"][];
+            };
+            /** @description Direct collaborator requests for non-org-members (an invitation the user must accept). */
+            allow_outside_collaborators: boolean;
+            allow_temp_teams: boolean;
+        };
+        GitHubRepoPermission: {
+            repo_key: string;
+            full_name: string;
+            permission: string;
+        };
+        GitHubRepo: {
+            /** @description github/<org_id>/repo/<repo_id> */
+            repo_key: string;
+            /** Format: int64 */
+            repo_id: number;
+            full_name: string;
+            allowed_permissions: components["schemas"]["GitHubPermission"][];
+        };
+        GitHubTeam: {
+            /** @description github/<org_id>/team/<team_id> */
+            team_key: string;
+            /** Format: int64 */
+            team_id: number;
+            slug: string;
+            /** @description IdP/team-sync managed; never requestable (membership is never mutated). */
+            idp_synced: boolean;
+            /** @description Every repo the team reaches, including through ancestor teams. */
+            computed_repos: components["schemas"]["GitHubRepoPermission"][];
+        };
+        /** @description An approved org a requester may target, from current discovery evidence. */
+        GitHubOrg: {
+            /** Format: uuid */
+            scope_id: string;
+            /** @description github/<org_id> */
+            org_key: string;
+            /** Format: int64 */
+            org_id: number;
+            login: string;
+            config: components["schemas"]["GitHubOrgConfig"];
+            repos: components["schemas"]["GitHubRepo"][];
+            teams: components["schemas"]["GitHubTeam"][];
+            /**
+             * Format: int64
+             * @description The beneficiary's linked GitHub user id (null when not linked); the <user> of every edge_key.
+             */
+            github_user_id: number | null;
+            /** @description Discovered active org membership of the beneficiary (null when unlinked). */
+            org_member: boolean | null;
+        };
+        GitHubOrgPage: {
+            items: components["schemas"]["GitHubOrg"][];
+        };
+        GitHubLink: {
+            linked: boolean;
+            /** Format: int64 */
+            github_user_id: number | null;
+            /** @description Login at proof time (display only; the id is authoritative). */
+            login: string | null;
+            /** Format: date-time */
+            proof_at: string | null;
+        };
+        GitHubLinkStart: {
+            /**
+             * Format: uri
+             * @description Navigate here; GitHub returns to <public_url>/?github_link=callback&code=...&state=...
+             */
+            authorize_url: string;
+            /** Format: date-time */
+            expires_at: string;
+        };
+        GitHubLinkComplete: {
+            code: string;
+            state: string;
+        };
+        GitHubWarning: {
+            /** @enum {string} */
+            code: "TEAM_EXTRA_REPOS" | "EFFECTIVE_ACCESS_EXISTS" | "OUTSIDE_COLLABORATOR_INVITATION" | "ORG_MEMBERSHIP_UNVERIFIED" | "PENDING_INVITATION_EXISTS" | "TEMP_TEAM_CREATION";
+            detail: string;
+        };
+        /**
+         * @description What the approver sees for a GitHub request, from current discovery evidence. requested_repos is the
+         *     confirmed request; computed_scope (teams) is every repo the membership reaches. TEAM_EXTRA_REPOS sets
+         *     requires_ack: approve must send acknowledged_review_digest = digest.
+         */
+        GitHubReview: {
+            /** @enum {string} */
+            kind: "repository_collaborator" | "github_team_member" | "github_temp_team_member";
+            org_key: string;
+            org_login: string;
+            /** Format: int64 */
+            user_id: number;
+            user_login?: string;
+            permission: string;
+            requested_repos: components["schemas"]["GitHubRepoPermission"][];
+            team_key?: string;
+            team_slug?: string;
+            computed_scope: components["schemas"]["GitHubRepoPermission"][];
+            /** @description Temporary team the broker creates or shares (github_temp_team_member). */
+            temp_team_slug?: string;
+            /** @description Not an org member; the grant waits INVITED until the user accepts and access is verified. */
+            invitation_expected: boolean;
+            warnings: components["schemas"]["GitHubWarning"][];
+            requires_ack: boolean;
+            digest: string;
+        };
+        DriftEvent: {
+            /** Format: uuid */
+            id: string;
+            /** @enum {string} */
+            provider: "aws" | "eks" | "github" | "mock";
+            edge_key: string;
+            /** @description For example GITHUB_TEAM_SCOPE_CHANGED, GITHUB_TEMP_TEAM_EXTERNAL, AMBIGUOUS. */
+            kind: string;
+            expected?: Record<string, never> | null;
+            observed?: Record<string, never> | null;
+            /** Format: date-time */
+            first_observed_at: string;
+            /** Format: date-time */
+            last_observed_at: string;
+            /** @enum {string} */
+            review_status: "OPEN" | "REVIEWED" | "RESOLVED";
+            resolution?: string;
+            /** Format: uuid */
+            reviewer_id?: string;
+        };
+        DriftEventPage: {
+            items: components["schemas"]["DriftEvent"][];
+            /** Format: uuid */
+            next_cursor: string | null;
+        };
+        /** @description Admin review of external drift; never restores or removes provider access (GH-023). */
+        DriftReview: {
+            /** @enum {string} */
+            review_status: "REVIEWED" | "RESOLVED";
+            resolution: string;
         };
         /**
          * @description Provider eks, kind eks_access_policy_association. The permission is the access scope type
@@ -683,7 +941,7 @@ export interface components {
             approved_duration_seconds?: number;
             /** @description Required (non-blank) to reject; shown to the requester. */
             reason?: string;
-            /** @description Approve only. Must equal the request's iam_review.digest when iam_review.requires_ack (else 409 BROADER_SCOPE_REQUIRES_ACK). */
+            /** @description Approve only. Must equal the request's iam_review.digest (or github_review.digest) when it requires_ack (else 409 BROADER_SCOPE_REQUIRES_ACK). */
             acknowledged_review_digest?: string;
         };
         Cancel: {
@@ -741,6 +999,8 @@ export interface components {
             iam_review?: components["schemas"]["IAMReview"];
             /** @description Provider eks, GET /requests/{id} only: scope, namespace warning and preexisting-entry notice. */
             eks_review?: components["schemas"]["EKSReview"];
+            /** @description Provider github, GET /requests/{id} only: requested repos, computed team scope and warnings. */
+            github_review?: components["schemas"]["GitHubReview"];
         };
         /**
          * @description ACTIVE means the provider edge was verified present. EXPIRED means the deadline passed and the edge may
@@ -774,6 +1034,11 @@ export interface components {
             revoke_verified_at?: string;
             /** Format: date-time */
             overdue_at?: string;
+            /**
+             * Format: date-time
+             * @description INVITED only; the pending invitation is withdrawn after this unless accepted and verified.
+             */
+            invitation_deadline?: string;
             /** Format: date-time */
             created_at: string;
             /** Format: date-time */
@@ -892,6 +1157,9 @@ export interface components {
             protect_tag_value?: string;
             allowed_catalogs: string[];
             eks?: components["schemas"]["EKSClusterConfig"];
+            github?: components["schemas"]["GitHubOrgConfig"];
+            /** @description github: the GitHub App installation id found by discovery. */
+            external_id?: string;
             /** Format: uuid */
             approved_by?: string;
             /** Format: date-time */
@@ -904,11 +1172,15 @@ export interface components {
         };
         RegisterScope: {
             /** @enum {string} */
-            provider: "aws" | "eks";
-            /** @description aws: the 12-digit account ID. eks: the cluster key aws/<acct>/eks/<region>/<cluster>. */
+            provider: "aws" | "eks" | "github";
+            /** @description aws: the 12-digit account ID. eks: the cluster key aws/<acct>/eks/<region>/<cluster>. github: the org key github/<org_id> of a pending org found by discovery (approval of a discovered org, GH-002). */
             scope_key: string;
             /** @description Required for provider eks, forbidden otherwise. */
             eks?: components["schemas"]["EKSClusterConfig"];
+            /** @description Required for provider github, forbidden otherwise. */
+            github?: components["schemas"]["GitHubOrgConfig"];
+            /** @description Required for provider github; must equal the discovered installation id (external_id). */
+            installation_id?: string;
             protect_tag_key: string;
             protect_tag_value: string;
             allowed_catalogs?: string[];
@@ -1809,6 +2081,183 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            default: components["responses"]["Error"];
+        };
+    };
+    listGitHubOrgs: {
+        parameters: {
+            query?: {
+                /** @description Admin only; fills github_user_id and org_member for that identity. */
+                beneficiary_id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitHubOrgPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            default: components["responses"]["Error"];
+        };
+    };
+    getGitHubLink: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitHubLink"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            default: components["responses"]["Error"];
+        };
+    };
+    authorizeGitHubLink: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Navigate to authorize_url. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitHubLinkStart"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            503: components["responses"]["Unavailable"];
+            default: components["responses"]["Error"];
+        };
+    };
+    completeGitHubLink: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Per actor and operation. A replay returns the identical 202; another body with the same key is 409 IDEMPOTENCY_CONFLICT. */
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+                /** @description The session's token from GET /api/v1/me. Cross-origin writes are also refused. */
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+                /** @description Echoed when it matches the pattern, otherwise replaced by a server value. */
+                "X-Correlation-ID"?: components["parameters"]["CorrelationID"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GitHubLinkComplete"];
+            };
+        };
+        responses: {
+            /** @description Linked: identity_mappings provider github is active (entity_id = mapping id, status active). Read GET /api/v1/github/link for the result. 409 when that GitHub user is linked to another identity. */
+            202: {
+                headers: {
+                    "X-Correlation-ID": components["headers"]["CorrelationID"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Accepted"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["TooLarge"];
+            429: components["responses"]["RateLimited"];
+            503: components["responses"]["Unavailable"];
+            default: components["responses"]["Error"];
+        };
+    };
+    listDriftEvents: {
+        parameters: {
+            query?: {
+                limit?: components["parameters"]["limit"];
+                /** @description Cursor; the next_cursor of the previous page. */
+                before?: components["parameters"]["before"];
+                provider?: "aws" | "eks" | "github" | "mock";
+                review_status?: "OPEN" | "REVIEWED" | "RESOLVED";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DriftEventPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            default: components["responses"]["Error"];
+        };
+    };
+    reviewDriftEvent: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Per actor and operation. A replay returns the identical 202; another body with the same key is 409 IDEMPOTENCY_CONFLICT. */
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+                /** @description The session's token from GET /api/v1/me. Cross-origin writes are also refused. */
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+                /** @description Echoed when it matches the pattern, otherwise replaced by a server value. */
+                "X-Correlation-ID"?: components["parameters"]["CorrelationID"];
+            };
+            path: {
+                id: components["parameters"]["id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DriftReview"];
+            };
+        };
+        responses: {
+            202: components["responses"]["Accepted"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["TooLarge"];
+            429: components["responses"]["RateLimited"];
+            503: components["responses"]["Unavailable"];
             default: components["responses"]["Error"];
         };
     };

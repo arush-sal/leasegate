@@ -120,6 +120,10 @@ type Entitlement struct {
 	Permission string                 `json:"permission"`
 	IAM        *domain.IAMEntitlement `json:"iam,omitzero"`
 	EKS        *domain.EKSEntitlement `json:"eks,omitzero"` // provider eks (schema 4)
+	// GitHub: provider github kind github_team_member. Phase 4 workstream B adds
+	// it to schemas/policy-input.json (schema 5); until then a set value fails
+	// input validation (deny by default).
+	GitHub *domain.GitHubEntitlement `json:"github,omitzero"`
 }
 
 // IAMContext is the server-derived IAM review handed to policy for provider

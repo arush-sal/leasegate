@@ -207,6 +207,189 @@ components:
         permission: {type: string, minLength: 1, maxLength: 128}
         iam: {$ref: '#/components/schemas/IAMEntitlement'}
         eks: {$ref: '#/components/schemas/EKSEntitlement'}
+        github: {$ref: '#/components/schemas/GitHubEntitlement'}
+    GitHubEntitlement:
+      type: object
+      additionalProperties: false
+      description: |
+        Provider github, kind github_team_member only: the repositories the membership is requested for
+        (shown as requested on the approval main view; any other repo the team reaches is TEAM_EXTRA_REPOS).
+        Kinds (edge_key, permission): repository_collaborator (github/<org>/repo/<repo>/collab/<user>, read |
+        triage | write | maintain); github_team_member (github/<org>/team/<team>/member/<user>, member);
+        github_temp_team_member (github/<org>/repo/<repo>/temp-team/<perm>/member/<user>, perm). Every id is
+        GitHub's numeric database id; <user> is the caller's linked github_user_id.
+      required: [repos]
+      properties:
+        repos:
+          type: array
+          minItems: 1
+          maxItems: 25
+          uniqueItems: true
+          items: {type: string, pattern: '^github/[1-9][0-9]*/repo/[1-9][0-9]*$'}
+    GitHubPermission: {type: string, enum: [read, triage, write, maintain]}
+    GitHubOrgConfig:
+      type: object
+      additionalProperties: false
+      description: An approved org's configuration (github.OrgConfig).
+      required: [allowed_permissions, allow_outside_collaborators, allow_temp_teams]
+      properties:
+        allowed_permissions:
+          type: array
+          minItems: 1
+          maxItems: 4
+          uniqueItems: true
+          items: {$ref: '#/components/schemas/GitHubPermission'}
+        repo_permissions:
+          type: object
+          description: Decimal repo id -> allowlist replacing allowed_permissions for that repo (empty disables it).
+          additionalProperties:
+            type: array
+            maxItems: 4
+            uniqueItems: true
+            items: {$ref: '#/components/schemas/GitHubPermission'}
+        allow_outside_collaborators:
+          type: boolean
+          description: Direct collaborator requests for non-org-members (an invitation the user must accept).
+        allow_temp_teams: {type: boolean}
+    GitHubRepoPermission:
+      type: object
+      required: [repo_key, full_name, permission]
+      properties:
+        repo_key: {type: string}
+        full_name: {type: string}
+        permission: {type: string}
+    GitHubRepo:
+      type: object
+      required: [repo_key, repo_id, full_name, allowed_permissions]
+      properties:
+        repo_key: {type: string, description: 'github/<org_id>/repo/<repo_id>'}
+        repo_id: {type: integer, format: int64}
+        full_name: {type: string}
+        allowed_permissions: {type: array, items: {$ref: '#/components/schemas/GitHubPermission'}}
+    GitHubTeam:
+      type: object
+      required: [team_key, team_id, slug, idp_synced, computed_repos]
+      properties:
+        team_key: {type: string, description: 'github/<org_id>/team/<team_id>'}
+        team_id: {type: integer, format: int64}
+        slug: {type: string}
+        idp_synced: {type: boolean, description: IdP/team-sync managed; never requestable (membership is never mutated).}
+        computed_repos:
+          type: array
+          description: Every repo the team reaches, including through ancestor teams.
+          items: {$ref: '#/components/schemas/GitHubRepoPermission'}
+    GitHubOrg:
+      type: object
+      description: An approved org a requester may target, from current discovery evidence.
+      required: [scope_id, org_key, org_id, login, config, repos, teams, github_user_id, org_member]
+      properties:
+        scope_id: {type: string, format: uuid}
+        org_key: {type: string, description: 'github/<org_id>'}
+        org_id: {type: integer, format: int64}
+        login: {type: string}
+        config: {$ref: '#/components/schemas/GitHubOrgConfig'}
+        repos: {type: array, items: {$ref: '#/components/schemas/GitHubRepo'}}
+        teams: {type: array, items: {$ref: '#/components/schemas/GitHubTeam'}}
+        github_user_id:
+          type: [integer, 'null']
+          format: int64
+          description: The beneficiary's linked GitHub user id (null when not linked); the <user> of every edge_key.
+        org_member:
+          type: [boolean, 'null']
+          description: Discovered active org membership of the beneficiary (null when unlinked).
+    GitHubOrgPage:
+      type: object
+      required: [items]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/GitHubOrg'}}
+    GitHubLink:
+      type: object
+      required: [linked, github_user_id, login, proof_at]
+      properties:
+        linked: {type: boolean}
+        github_user_id: {type: [integer, 'null'], format: int64}
+        login: {type: [string, 'null'], description: Login at proof time (display only; the id is authoritative).}
+        proof_at: {type: [string, 'null'], format: date-time}
+    GitHubLinkStart:
+      type: object
+      required: [authorize_url, expires_at]
+      properties:
+        authorize_url:
+          type: string
+          format: uri
+          description: Navigate here; GitHub returns to <public_url>/?github_link=callback&code=...&state=...
+        expires_at: {type: string, format: date-time}
+    GitHubLinkComplete:
+      type: object
+      additionalProperties: false
+      required: [code, state]
+      properties:
+        code: {type: string, minLength: 1, maxLength: 512}
+        state: {type: string, minLength: 1, maxLength: 512}
+    GitHubWarning:
+      type: object
+      required: [code, detail]
+      properties:
+        code:
+          type: string
+          enum: [TEAM_EXTRA_REPOS, EFFECTIVE_ACCESS_EXISTS, OUTSIDE_COLLABORATOR_INVITATION, ORG_MEMBERSHIP_UNVERIFIED,
+                 PENDING_INVITATION_EXISTS, TEMP_TEAM_CREATION]
+        detail: {type: string}
+    GitHubReview:
+      type: object
+      description: |
+        What the approver sees for a GitHub request, from current discovery evidence. requested_repos is the
+        confirmed request; computed_scope (teams) is every repo the membership reaches. TEAM_EXTRA_REPOS sets
+        requires_ack: approve must send acknowledged_review_digest = digest.
+      required: [kind, org_key, org_login, user_id, permission, requested_repos, computed_scope, invitation_expected,
+                 warnings, requires_ack, digest]
+      properties:
+        kind: {type: string, enum: [repository_collaborator, github_team_member, github_temp_team_member]}
+        org_key: {type: string}
+        org_login: {type: string}
+        user_id: {type: integer, format: int64}
+        user_login: {type: string}
+        permission: {type: string}
+        requested_repos: {type: array, items: {$ref: '#/components/schemas/GitHubRepoPermission'}}
+        team_key: {type: string}
+        team_slug: {type: string}
+        computed_scope: {type: array, items: {$ref: '#/components/schemas/GitHubRepoPermission'}}
+        temp_team_slug: {type: string, description: Temporary team the broker creates or shares (github_temp_team_member).}
+        invitation_expected:
+          type: boolean
+          description: Not an org member; the grant waits INVITED until the user accepts and access is verified.
+        warnings: {type: array, items: {$ref: '#/components/schemas/GitHubWarning'}}
+        requires_ack: {type: boolean}
+        digest: {type: string}
+    DriftEvent:
+      type: object
+      required: [id, provider, edge_key, kind, first_observed_at, last_observed_at, review_status]
+      properties:
+        id: {type: string, format: uuid}
+        provider: {type: string, enum: [aws, eks, github, mock]}
+        edge_key: {type: string}
+        kind: {type: string, description: 'For example GITHUB_TEAM_SCOPE_CHANGED, GITHUB_TEMP_TEAM_EXTERNAL, AMBIGUOUS.'}
+        expected: {type: [object, 'null']}
+        observed: {type: [object, 'null']}
+        first_observed_at: {type: string, format: date-time}
+        last_observed_at: {type: string, format: date-time}
+        review_status: {type: string, enum: [OPEN, REVIEWED, RESOLVED]}
+        resolution: {type: string}
+        reviewer_id: {type: string, format: uuid}
+    DriftEventPage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/DriftEvent'}}
+        next_cursor: {type: [string, 'null'], format: uuid}
+    DriftReview:
+      type: object
+      additionalProperties: false
+      description: Admin review of external drift; never restores or removes provider access (GH-023).
+      required: [review_status, resolution]
+      properties:
+        review_status: {type: string, enum: [REVIEWED, RESOLVED]}
+        resolution: {type: string, minLength: 1, maxLength: 2000}
     EKSEntitlement:
       type: object
       additionalProperties: false
@@ -424,7 +607,7 @@ components:
         reason: {type: string, description: Required (non-blank) to reject; shown to the requester.}
         acknowledged_review_digest:
           type: string
-          description: Approve only. Must equal the request's iam_review.digest when iam_review.requires_ack (else 409 BROADER_SCOPE_REQUIRES_ACK).
+          description: Approve only. Must equal the request's iam_review.digest (or github_review.digest) when it requires_ack (else 409 BROADER_SCOPE_REQUIRES_ACK).
     Cancel:
       type: object
       additionalProperties: false
@@ -488,6 +671,9 @@ components:
         eks_review:
           description: 'Provider eks, GET /requests/{id} only: scope, namespace warning and preexisting-entry notice.'
           allOf: [{$ref: '#/components/schemas/EKSReview'}]
+        github_review:
+          description: 'Provider github, GET /requests/{id} only: requested repos, computed team scope and warnings.'
+          allOf: [{$ref: '#/components/schemas/GitHubReview'}]
     Grant:
       type: object
       description: |
@@ -517,6 +703,10 @@ components:
         early_revoke_reason: {type: string}
         revoke_verified_at: {type: string, format: date-time}
         overdue_at: {type: string, format: date-time}
+        invitation_deadline:
+          type: string
+          format: date-time
+          description: INVITED only; the pending invitation is withdrawn after this unless accepted and verified.
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
         residual_exposure:
@@ -627,6 +817,8 @@ components:
         protect_tag_value: {type: string}
         allowed_catalogs: {type: array, items: {type: string}}
         eks: {$ref: '#/components/schemas/EKSClusterConfig'}
+        github: {$ref: '#/components/schemas/GitHubOrgConfig'}
+        external_id: {type: string, description: 'github: the GitHub App installation id found by discovery.'}
         approved_by: {type: string, format: uuid}
         approved_at: {type: string, format: date-time}
         created_at: {type: string, format: date-time}
@@ -640,14 +832,23 @@ components:
       additionalProperties: false
       required: [provider, scope_key, protect_tag_key, protect_tag_value, reason]
       properties:
-        provider: {type: string, enum: [aws, eks]}
+        provider: {type: string, enum: [aws, eks, github]}
         scope_key:
           type: string
           maxLength: 256
-          description: 'aws: the 12-digit account ID. eks: the cluster key aws/<acct>/eks/<region>/<cluster>.'
+          description: >-
+            aws: the 12-digit account ID. eks: the cluster key aws/<acct>/eks/<region>/<cluster>. github: the org key
+            github/<org_id> of a pending org found by discovery (approval of a discovered org, GH-002).
         eks:
           description: Required for provider eks, forbidden otherwise.
           allOf: [{$ref: '#/components/schemas/EKSClusterConfig'}]
+        github:
+          description: Required for provider github, forbidden otherwise.
+          allOf: [{$ref: '#/components/schemas/GitHubOrgConfig'}]
+        installation_id:
+          type: string
+          pattern: '^[1-9][0-9]*$'
+          description: Required for provider github; must equal the discovered installation id (external_id).
         protect_tag_key: {type: string, minLength: 1, maxLength: 128}
         protect_tag_value: {type: string, maxLength: 256}
         allowed_catalogs: {type: array, items: {type: string, maxLength: 128}}
@@ -1236,6 +1437,138 @@ paths:
         "400": {$ref: '#/components/responses/BadRequest'}
         "401": {$ref: '#/components/responses/Unauthorized'}
         "403": {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/github/orgs:
+    get:
+      operationId: listGitHubOrgs
+      tags: [catalog]
+      summary: Approved GitHub orgs with discovered repos and teams and the beneficiary's linked GitHub user
+      parameters:
+        - name: beneficiary_id
+          in: query
+          description: Admin only; fills github_user_id and org_member for that identity.
+          schema: {type: string, format: uuid}
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/GitHubOrgPage'}
+        "400": {$ref: '#/components/responses/BadRequest'}
+        "401": {$ref: '#/components/responses/Unauthorized'}
+        "403": {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/github/link:
+    get:
+      operationId: getGitHubLink
+      tags: [session]
+      summary: The caller's GitHub identity link (immutable GitHub user id)
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/GitHubLink'}
+        "401": {$ref: '#/components/responses/Unauthorized'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/github/link/authorize:
+    get:
+      operationId: authorizeGitHubLink
+      tags: [session]
+      summary: >-
+        A fresh one-time GitHub OAuth authorize URL (state bound to the caller, PKCE) for linking the signed-in
+        identity to an authenticated GitHub account
+      responses:
+        "200":
+          description: Navigate to authorize_url.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/GitHubLinkStart'}
+        "401": {$ref: '#/components/responses/Unauthorized'}
+        "403": {$ref: '#/components/responses/Forbidden'}
+        "503": {$ref: '#/components/responses/Unavailable'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/github/link/complete:
+    post:
+      operationId: completeGitHubLink
+      tags: [session]
+      summary: Finish the link with GitHub's code and state; stores the immutable GitHub user id (audited)
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/CSRFToken'}
+        - {$ref: '#/components/parameters/CorrelationID'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/GitHubLinkComplete'}
+      responses:
+        "202":
+          description: >-
+            Linked: identity_mappings provider github is active (entity_id = mapping id, status active). Read
+            GET /api/v1/github/link for the result. 409 when that GitHub user is linked to another identity.
+          headers:
+            X-Correlation-ID: {$ref: '#/components/headers/CorrelationID'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Accepted'}
+        "400": {$ref: '#/components/responses/BadRequest'}
+        "401": {$ref: '#/components/responses/Unauthorized'}
+        "403": {$ref: '#/components/responses/Forbidden'}
+        "409": {$ref: '#/components/responses/Conflict'}
+        "413": {$ref: '#/components/responses/TooLarge'}
+        "429": {$ref: '#/components/responses/RateLimited'}
+        "503": {$ref: '#/components/responses/Unavailable'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/admin/drift-events:
+    get:
+      operationId: listDriftEvents
+      tags: [configuration]
+      summary: External drift awaiting or after admin review (admin, auditor)
+      parameters:
+        - {$ref: '#/components/parameters/limit'}
+        - {$ref: '#/components/parameters/before'}
+        - name: provider
+          in: query
+          schema: {type: string, enum: [aws, eks, github, mock]}
+        - name: review_status
+          in: query
+          schema: {type: string, enum: [OPEN, REVIEWED, RESOLVED]}
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DriftEventPage'}
+        "400": {$ref: '#/components/responses/BadRequest'}
+        "401": {$ref: '#/components/responses/Unauthorized'}
+        "403": {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/admin/drift-events/{id}/review:
+    post:
+      operationId: reviewDriftEvent
+      tags: [configuration]
+      summary: Record the admin review of a drift event (configuration policy; audited; no provider change)
+      parameters:
+        - {$ref: '#/components/parameters/id'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/CSRFToken'}
+        - {$ref: '#/components/parameters/CorrelationID'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DriftReview'}
+      responses:
+        "202": {$ref: '#/components/responses/Accepted'}
+        "400": {$ref: '#/components/responses/BadRequest'}
+        "401": {$ref: '#/components/responses/Unauthorized'}
+        "403": {$ref: '#/components/responses/Forbidden'}
+        "404": {$ref: '#/components/responses/NotFound'}
+        "409": {$ref: '#/components/responses/Conflict'}
+        "413": {$ref: '#/components/responses/TooLarge'}
+        "429": {$ref: '#/components/responses/RateLimited'}
+        "503": {$ref: '#/components/responses/Unavailable'}
         default: {$ref: '#/components/responses/Error'}
   /api/v1/admin/identities:
     get:
