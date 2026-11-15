@@ -100,13 +100,12 @@ test-policy:
 	$(GO_TOOL) opa test policies
 	$(GO_TOOL) regal lint policies
 
-# ./tests/... (Phase 0 River spike) joins the integration-tag golangci run once W3 rewrites it onto the real schema.
 lint:
 	@out="$$(gofmt -l $(GODIRS))"; [ -z "$$out" ] || { echo "gofmt needed:"; echo "$$out"; exit 1; }
 	go vet $(GOPKGS)
 	go vet -tags integration $(GOPKGS) ./tests/...
 	$(GOLANGCI) run $(GOPKGS)
-	$(GOLANGCI) run --build-tags integration $(GOPKGS)
+	$(GOLANGCI) run --build-tags integration $(GOPKGS) ./tests/...
 	$(NVM) cd apps/web && npm run lint
 
 security:
