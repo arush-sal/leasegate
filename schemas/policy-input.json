@@ -5,17 +5,18 @@
   "description": "Input to every data.leasegate.<entrypoint>.decision query (spec 7.3). Built by the server; actor, ownership and context are trusted server values, never caller supplied (T-31). Go type: internal/policy.Input.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema_version", "action", "actor", "beneficiary", "resource", "entitlement", "duration_seconds", "reason", "ownership", "context"],
+  "required": ["schema_version", "action", "actor", "beneficiary", "request", "resource", "entitlement", "duration_seconds", "reason", "ownership", "context"],
   "properties": {
-    "schema_version": {"const": "1"},
-    "action": {"enum": ["request.create", "emergency.create", "admin.revoke"]},
+    "schema_version": {"const": "2"},
+    "action": {"enum": ["request.create", "emergency.create", "admin.revoke", "approval.approve", "approval.reject", "provision.preflight"]},
     "actor": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["google_sub", "roles", "groups_verified_at"],
+      "required": ["google_sub", "roles", "groups", "groups_verified_at"],
       "properties": {
         "google_sub": {"type": "string", "minLength": 1},
         "roles": {"type": "array", "items": {"type": "string"}},
+        "groups": {"type": "array", "items": {"type": "string", "pattern": "^group:.+"}},
         "groups_verified_at": {"type": "string", "format": "date-time"}
       }
     },
@@ -25,12 +26,25 @@
       "required": ["google_sub"],
       "properties": {"google_sub": {"type": "string", "minLength": 1}}
     },
+    "request": {
+      "description": "The request under decision; id is empty before the request exists (request.create, emergency.create).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "requester_sub", "beneficiary_sub", "required_approvers", "requested_duration_seconds"],
+      "properties": {
+        "id": {"type": "string"},
+        "requester_sub": {"type": "string", "minLength": 1},
+        "beneficiary_sub": {"type": "string", "minLength": 1},
+        "required_approvers": {"type": "array", "items": {"type": "string", "pattern": "^(group|user):.+"}},
+        "requested_duration_seconds": {"type": "integer", "minimum": 0}
+      }
+    },
     "resource": {
       "type": "object",
       "additionalProperties": false,
       "required": ["provider", "resource_keys", "edge_key"],
       "properties": {
-        "provider": {"enum": ["aws", "eks", "github"]},
+        "provider": {"enum": ["aws", "eks", "github", "mock"]},
         "resource_keys": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
         "edge_key": {"type": "string", "minLength": 1}
       }

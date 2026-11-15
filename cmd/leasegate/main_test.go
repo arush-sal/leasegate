@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -10,6 +12,8 @@ import (
 )
 
 func TestRun(t *testing.T) {
+	defer func(old func(string) string) { getenv = old }(getenv)
+	getenv = func(string) string { return "" }
 	for _, tc := range []struct {
 		args []string
 		code int
@@ -19,6 +23,7 @@ func TestRun(t *testing.T) {
 		{nil, 2, ""},
 		{[]string{"bogus"}, 2, ""},
 		{[]string{"serve", "-bogus"}, 2, ""},
+		{[]string{"serve"}, 1, ""}, // no LEASEGATE_* config: refuses to start
 		{[]string{"worker"}, 1, ""},
 		{[]string{"migrate"}, 1, ""},
 		{[]string{"doctor"}, 1, ""},
@@ -57,5 +62,25 @@ func TestVersionPolicyDigest(t *testing.T) {
 		if code != 0 && o.Len() != 0 {
 			t.Fatalf("mismatch printed a version line: %q", o.String())
 		}
+	}
+}
+
+// Until the W2 session manager is wired, serve fails closed: every API call is 401.
+func TestServeSessionsFailClosed(t *testing.T) {
+	s, auth, err := newSessions()
+	if err != nil || auth != nil {
+		t.Fatalf("newSessions: %v %v", auth, err)
+	}
+	called := false
+	next := http.HandlerFunc(func(http.ResponseWriter, *http.Request) { called = true })
+	for _, h := range []http.Handler{s.RequireSession(next), s.RequireCSRF(next)} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest("POST", "/api/v1/requests", nil))
+		if rec.Code != http.StatusUnauthorized && rec.Code != http.StatusForbidden {
+			t.Fatalf("code = %d", rec.Code)
+		}
+	}
+	if called || s.CSRFToken(t.Context()) != "" {
+		t.Fatal("deny-all session layer let a request through")
 	}
 }

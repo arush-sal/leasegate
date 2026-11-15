@@ -7,39 +7,130 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/arush-sal/leasegate/internal/api"
+	"github.com/arush-sal/leasegate/internal/config"
+	"github.com/arush-sal/leasegate/internal/guard"
 	"github.com/arush-sal/leasegate/internal/httpserver"
+	"github.com/arush-sal/leasegate/internal/jobs"
+	"github.com/arush-sal/leasegate/internal/observability"
+	"github.com/arush-sal/leasegate/internal/policy"
+	"github.com/arush-sal/leasegate/internal/storage/postgres"
+	"github.com/arush-sal/leasegate/internal/storage/postgres/db"
 	"github.com/arush-sal/leasegate/internal/webui"
+	"github.com/arush-sal/leasegate/policies"
 )
 
+// getenv is the configuration source (tests replace it).
+var getenv = os.Getenv
+
+// serve runs the public API + UI on HTTPAddr and metrics on MetricsAddr. It
+// refuses to start on invalid config, an unreachable database or a policy
+// bundle that fails to load or differs from the build digest (no fallback).
 func serve(args []string, stdout, stderr io.Writer) int {
 	fl := flag.NewFlagSet("serve", flag.ContinueOnError)
 	fl.SetOutput(stderr)
-	addr := fl.String("addr", ":8080", "listen address")
+	addr := fl.String("addr", "", "listen address (default LEASEGATE_HTTP_ADDR)")
 	if err := fl.Parse(args); err != nil {
 		return 2
 	}
-	ui, _ := webui.FS()
-	srv := httpserver.NewServer(*addr, httpserver.New(httpserver.Config{Version: version, Commit: commit, UIMode: uiMode, UI: ui}))
+	fail := func(err error) int { fmt.Fprintf(stderr, "leasegate serve: %v\n", err); return 1 }
+	cfg, err := config.Load(getenv)
+	if err != nil {
+		return fail(err)
+	}
+	if *addr != "" {
+		cfg.HTTPAddr = *addr
+	}
+	log := observability.NewLogger(stderr, cfg.LogLevel)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	errc := make(chan error, 1)
+
+	store, err := postgres.Open(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return fail(err)
+	}
+	defer store.Pool.Close()
+	engine, err := policy.Load(ctx, policies.Bundle, cfg.Policy.EvalTimeout)
+	if err != nil {
+		return fail(err)
+	}
+	if policyDigest != "none" && engine.Digest() != policyDigest {
+		return fail(fmt.Errorf("embedded policy digest %s != build digest %s", engine.Digest(), policyDigest))
+	}
+	g, err := guard.New(postgres.NewGuardStore(db.New(store.Pool)), cfg.Guard.EvidenceTTL, nil)
+	if err != nil {
+		return fail(err)
+	}
+	ins, err := jobs.NewInsertClient(store.Pool)
+	if err != nil {
+		return fail(err)
+	}
+	sessions, authHandler, err := newSessions()
+	if err != nil {
+		return fail(err)
+	}
+	reg := prometheus.NewRegistry()
+	metrics := observability.NewMetrics(reg)
+	observability.RegisterDBCollector(reg, store.Pool)
+	health := observability.NewHealth(map[string]observability.Check{
+		"database": func(ctx context.Context) error { return store.Pool.Ping(ctx) },
+	})
+
+	apiHandler := api.New(api.Deps{
+		Store: store, Jobs: ins, Sessions: sessions, Logger: log, Metrics: metrics,
+		Authz:   &policy.Authorizer{Engine: engine, Guard: g, MaxRoleAge: cfg.Policy.MaxRoleAge},
+		Version: version, Commit: commit, UIMode: uiMode,
+		DefaultDuration: cfg.Policy.DefaultRequestDuration, WritesPerMinute: cfg.RateLimit.WritesPerActorPerMinute,
+	})
+	ui, _ := webui.FS()
+	srv := httpserver.NewServer(cfg.HTTPAddr, httpserver.New(httpserver.Config{Version: version, Commit: commit, UIMode: uiMode,
+		UI: ui, API: apiHandler, Auth: authHandler, Ready: health.Ready()}))
+	msrv := httpserver.NewServer(cfg.MetricsAddr, observability.MetricsHandler(reg)) // never on the public mux
+
+	errc := make(chan error, 2)
 	go func() { errc <- srv.ListenAndServe() }()
-	fmt.Fprintf(stdout, "leasegate serve: listening on %s ui=%s\n", *addr, uiMode)
+	go func() { errc <- msrv.ListenAndServe() }()
+	fmt.Fprintf(stdout, "leasegate serve: listening on %s (metrics %s) ui=%s policy=%s\n", cfg.HTTPAddr, cfg.MetricsAddr, uiMode, engine.Digest())
+	code := 0
 	select {
 	case err := <-errc:
 		fmt.Fprintf(stderr, "leasegate serve: %v\n", err)
-		return 1
+		code = 1
 	case <-ctx.Done():
 	}
 	shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if err := srv.Shutdown(shutCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		fmt.Fprintf(stderr, "leasegate serve: shutdown: %v\n", err)
-		return 1
+	for _, s := range []*http.Server{srv, msrv} {
+		if err := s.Shutdown(shutCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			fmt.Fprintf(stderr, "leasegate serve: shutdown: %v\n", err)
+			code = 1
+		}
 	}
-	return 0
+	return code
 }
+
+// newSessions is the W2 seam. Until internal/auth/session.Manager is wired
+// here (NewManager(...), Routes on an /auth mux), serve fails closed: every
+// /api/v1 call is 401 and /auth/* is the reserved 404.
+func newSessions() (api.Sessions, http.Handler, error) { return denySessions{}, nil, nil }
+
+type denySessions struct{}
+
+func deny(code int) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(code)
+		_, _ = io.WriteString(w, `{"code":"NOT_AUTHORIZED","message":"session layer not configured"}`+"\n")
+	})
+}
+
+func (denySessions) RequireSession(http.Handler) http.Handler { return deny(http.StatusUnauthorized) }
+func (denySessions) RequireCSRF(http.Handler) http.Handler    { return deny(http.StatusForbidden) }
+func (denySessions) CSRFToken(context.Context) string         { return "" }
