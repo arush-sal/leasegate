@@ -33,5 +33,6 @@ export async function logout(csrf: string): Promise<void> {
     headers: { "X-CSRF-Token": csrf },
     credentials: "same-origin",
   });
+  if (res.status === 401) return; // session already gone: effectively signed out
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
 }

@@ -13,6 +13,18 @@ export default function App() {
   const [signingOut, setSigningOut] = useState(false);
   const [logoutError, setLogoutError] = useState(false);
 
+  const load = useCallback(async (live: () => boolean) => {
+    try {
+      const items = await listRequests();
+      if (!live()) return;
+      if (items === null) return setSession({ state: "out" }); // session expired
+      setListError(false);
+      setRequests(items);
+    } catch {
+      if (live()) setListError(true);
+    }
+  }, []);
+
   useEffect(() => {
     let live = true;
     getMe()
@@ -20,20 +32,13 @@ export default function App() {
         if (!live) return;
         if (!me) return setSession({ state: "out" });
         setSession({ state: "in", me });
-        try {
-          const items = await listRequests();
-          if (!live) return;
-          if (items === null) return setSession({ state: "out" }); // session expired
-          setRequests(items);
-        } catch {
-          if (live) setListError(true);
-        }
+        await load(() => live);
       })
       .catch((e) => live && setSession({ state: "error", msg: e instanceof Error ? e.message : "request failed" }));
     return () => {
       live = false;
     };
-  }, []);
+  }, [load]);
 
   const signOut = useCallback(async () => {
     if (session.state !== "in") return;
@@ -87,7 +92,12 @@ export default function App() {
         <section className="mt-6" aria-label="Requests">
           <h2 className="text-lg font-medium">Requests</h2>
           {listError ? (
-            <p role="alert">Could not load requests.</p>
+            <div role="alert">
+              <p>Could not load requests.</p>
+              <Button variant="outline" onClick={() => void load(() => true)}>
+                Retry
+              </Button>
+            </div>
           ) : requests === null ? (
             <p className="text-neutral-600">Loading requests...</p>
           ) : requests.length === 0 ? (

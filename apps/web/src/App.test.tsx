@@ -121,3 +121,34 @@ it("logout shows progress and disables the button while in flight", async () => 
   release(json(204, null));
   expect(await screen.findByRole("link", { name: /sign in/i })).toBeInTheDocument();
 });
+
+it("logout 401 means the session is already gone: signed out, no error", async () => {
+  stub({
+    "/api/v1/me": json(200, me),
+    "/api/v1/requests": json(200, { items: [] }),
+    "/auth/logout": json(401, {}),
+  });
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: /log ?out/i }));
+  expect(await screen.findByRole("link", { name: /sign in/i })).toBeInTheDocument();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+it("list error offers retry; success clears the error and shows the list", async () => {
+  let n = 0;
+  const f = vi.fn(async (url: string) =>
+    url === "/api/v1/me"
+      ? json(200, me)
+      : url === "/api/v1/requests"
+        ? ++n === 1
+          ? json(500, {})
+          : json(200, { items: [{ id: "r1", status: "ACTIVE" }] })
+        : json(404, {}),
+  );
+  vi.stubGlobal("fetch", f);
+  render(<App />);
+  expect(await screen.findByRole("alert")).toHaveTextContent(/could not load requests/i);
+  fireEvent.click(screen.getByRole("button", { name: /retry/i }));
+  expect(await screen.findByText("verified active")).toBeInTheDocument();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
