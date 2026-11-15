@@ -50,7 +50,7 @@ var entrypoints = []Entrypoint{EntrypointRequest, EntrypointEmergency, Entrypoin
 
 // SchemaVersion is the Input contract version (schemas/policy-input.json).
 // Load rejects a bundle whose data.leasegate.lib.input_schema_version differs.
-const SchemaVersion = "4"
+const SchemaVersion = "5"
 
 const schemaVersionRef = "data.leasegate.lib.input_schema_version"
 
@@ -120,9 +120,7 @@ type Entitlement struct {
 	Permission string                 `json:"permission"`
 	IAM        *domain.IAMEntitlement `json:"iam,omitzero"`
 	EKS        *domain.EKSEntitlement `json:"eks,omitzero"` // provider eks (schema 4)
-	// GitHub: provider github kind github_team_member. Phase 4 workstream B adds
-	// it to schemas/policy-input.json (schema 5); until then a set value fails
-	// input validation (deny by default).
+	// GitHub carries the requested repositories for an existing team (schema 5).
 	GitHub *domain.GitHubEntitlement `json:"github,omitzero"`
 }
 

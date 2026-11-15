@@ -1,5 +1,6 @@
 package tests.request_test
 
+import data.leasegate.lib
 import data.leasegate.request
 
 test_empty_input_denied if {
@@ -95,5 +96,21 @@ test_groups_must_be_array if {
 		data.fixtures.allow.request.github_read,
 		[{"op": "replace", "path": "/actor/groups", "value": "group:x"}],
 	)
+	not request.decision.allow with input as f
+}
+
+test_github_maintain_requires_explicit_data if {
+	f := json.patch(data.fixtures.allow.request.github_read, [
+		{"op": "replace", "path": "/entitlement/permission", "value": "maintain"},
+	])
+	not request.decision.allow with input as f
+	expanded := object.union(lib.limits, {"allowed_github_permissions": ["read", "write", "maintain"]})
+	request.decision.allow with input as f with data.data.limits as expanded
+}
+
+test_unknown_github_kind_denied if {
+	f := json.patch(data.fixtures.allow.request.github_read, [
+		{"op": "replace", "path": "/entitlement/kind", "value": "organization_owner"},
+	])
 	not request.decision.allow with input as f
 }

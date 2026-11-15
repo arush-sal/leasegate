@@ -675,6 +675,11 @@ export interface components {
         };
         /** @description An approved org a requester may target, from current discovery evidence. */
         GitHubOrg: {
+            /**
+             * @description Approval status of this org.
+             * @enum {string}
+             */
+            status?: "approved";
             /** Format: uuid */
             scope_id: string;
             /** @description github/<org_id> */
@@ -693,8 +698,20 @@ export interface components {
             /** @description Discovered active org membership of the beneficiary (null when unlinked). */
             org_member: boolean | null;
         };
+        /** @description A discovered org awaiting admin approval; returned only to admins. */
+        GitHubPendingOrg: {
+            /** Format: uuid */
+            scope_id: string;
+            org_key: string;
+            /** Format: int64 */
+            org_id: number;
+            login: string;
+            installation_id: string | null;
+        };
         GitHubOrgPage: {
             items: components["schemas"]["GitHubOrg"][];
+            link?: components["schemas"]["GitHubLink"];
+            pending?: components["schemas"]["GitHubPendingOrg"][];
         };
         GitHubLink: {
             linked: boolean;

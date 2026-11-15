@@ -53,3 +53,10 @@ test_request_entrypoint_inputs_denied if {
 		not approval.decision.allow with input as f
 	}
 }
+
+# GH-013: a normal approver may approve a temporary team request.
+test_normal_approver_temp_team if {
+	f := data.fixtures.allow.approval.github_temp_team
+	not "admin" in f.actor.roles
+	approval.decision.allow with input as f
+}

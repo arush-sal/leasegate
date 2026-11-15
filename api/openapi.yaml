@@ -283,6 +283,7 @@ components:
       description: An approved org a requester may target, from current discovery evidence.
       required: [scope_id, org_key, org_id, login, config, repos, teams, github_user_id, org_member]
       properties:
+        status: {type: string, enum: [approved], description: Approval status of this org.}
         scope_id: {type: string, format: uuid}
         org_key: {type: string, description: 'github/<org_id>'}
         org_id: {type: integer, format: int64}
@@ -297,11 +298,23 @@ components:
         org_member:
           type: [boolean, 'null']
           description: Discovered active org membership of the beneficiary (null when unlinked).
+    GitHubPendingOrg:
+      type: object
+      description: A discovered org awaiting admin approval; returned only to admins.
+      required: [scope_id, org_key, org_id, login, installation_id]
+      properties:
+        scope_id: {type: string, format: uuid}
+        org_key: {type: string}
+        org_id: {type: integer, format: int64}
+        login: {type: string}
+        installation_id: {type: [string, 'null']}
     GitHubOrgPage:
       type: object
       required: [items]
       properties:
         items: {type: array, items: {$ref: '#/components/schemas/GitHubOrg'}}
+        link: {$ref: '#/components/schemas/GitHubLink'}
+        pending: {type: array, items: {$ref: '#/components/schemas/GitHubPendingOrg'}}
     GitHubLink:
       type: object
       required: [linked, github_user_id, login, proof_at]
