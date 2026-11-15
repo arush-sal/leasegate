@@ -51,7 +51,7 @@ type Identity struct {
 	Subject         string // iss-scoped, Dex-encoded
 	Email           string
 	HostedDomain    string // Google "hd" if the issuer forwards it; "" otherwise
-	Connector       string // federated_claims.connector_id
+	Connector       string // federated_claims.connector_id; policy pins it (needs scope federated:id)
 	UpstreamSubject string // federated_claims.user_id
 }
 
@@ -89,9 +89,14 @@ func (c *Client) AuthStart() (AuthRequest, error) {
 	}, nil
 }
 
-// Complete exchanges the code and returns a verified Identity.
+// Complete exchanges the code and returns a verified Identity. An AuthRequest
+// with any empty State, Nonce or Verifier is rejected before any network call,
+// so a missing session can never reduce the checks to "" == "".
 func (c *Client) Complete(ctx context.Context, ar AuthRequest, gotState, code string) (*Identity, error) {
-	if subtle.ConstantTimeCompare([]byte(ar.State), []byte(gotState)) != 1 || ar.State == "" {
+	if ar.State == "" || ar.Nonce == "" || ar.Verifier == "" {
+		return nil, errors.New("oidc: incomplete auth request")
+	}
+	if subtle.ConstantTimeCompare([]byte(ar.State), []byte(gotState)) != 1 {
 		return nil, errors.New("oidc: state mismatch")
 	}
 	tok, err := c.oauth.Exchange(ctx, code, oauth2.VerifierOption(ar.Verifier))

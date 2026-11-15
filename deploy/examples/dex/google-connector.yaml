@@ -1,5 +1,9 @@
 # EXAMPLE ONLY. Placeholders, no real values. Merge into Dex's config.yaml.
 # Dex Google connector status upstream: "alpha" (https://dexidp.io/docs/connectors/).
+# Image: ghcr.io/dexidp/dex:v2.46.1@sha256:65b72ca0f4b0bf6d4ada84ec21da8851782563404ac7b8f926923d27ceced9ab
+# LeaseGate policy must pin this connector: AllowedConnectors: ["google"]. Do not
+# enable enablePasswordDB or add other connectors; logins through them skip the
+# hostedDomains check below and LeaseGate denies them.
 issuer: https://dex.example.com/dex
 storage:
   type: memory            # use postgres/kubernetes in real deployments

@@ -1,5 +1,5 @@
 # Local-only Dex for the Phase 0 OIDC smoke test. Dev fixture, no real secrets.
-# Run: docker run -d -p 127.0.0.1:5556:5556 -v $PWD/tests/fixtures/dex/config.yaml:/etc/dex/config.yaml:ro ghcr.io/dexidp/dex:v2.46.1 dex serve /etc/dex/config.yaml
+# Run: docker run -d -p 127.0.0.1:5556:5556 -v $PWD/tests/fixtures/dex/config.yaml:/etc/dex/config.yaml:ro ghcr.io/dexidp/dex:v2.46.1@sha256:65b72ca0f4b0bf6d4ada84ec21da8851782563404ac7b8f926923d27ceced9ab dex serve /etc/dex/config.yaml
 issuer: http://127.0.0.1:5556/dex
 storage:
   type: memory
@@ -7,7 +7,7 @@ web:
   http: 0.0.0.0:5556   # published only on host 127.0.0.1 by docker -p 127.0.0.1:5556:5556
 oauth2:
   skipApprovalScreen: true
-enablePasswordDB: true
+enablePasswordDB: true   # connector id "local": TEST ONLY; never list it in LeaseGate AllowedConnectors
 staticClients:
   - id: leasegate
     name: LeaseGate (dev)

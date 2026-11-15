@@ -3,6 +3,7 @@ package policy
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -10,19 +11,26 @@ import (
 )
 
 func id(email, hd string) *oidc.Identity {
-	return &oidc.Identity{Subject: "s", Email: email, HostedDomain: hd}
+	return &oidc.Identity{Subject: "s", Email: email, HostedDomain: hd, Connector: "google"}
+}
+
+func conn(c string) *oidc.Identity {
+	i := id("alice@example.com", "")
+	i.Connector = c
+	return i
 }
 
 func base() Config {
 	return Config{
-		AllowedDomains: []string{"example.com"},
-		AllowedUsers:   []string{"alice@example.com"},
-		AllowedGroups:  []string{"eng@example.com"},
-		AdminUsers:     []string{"root@example.com"},
-		AdminGroups:    []string{"admins@example.com"},
-		ApproverGroups: []string{"approvers@example.com"},
-		CacheTTL:       time.Minute,
-		StaleGrace:     time.Hour,
+		AllowedDomains:    []string{"example.com"},
+		AllowedConnectors: []string{"google"},
+		AllowedUsers:      []string{"alice@example.com"},
+		AllowedGroups:     []string{"eng@example.com"},
+		AdminUsers:        []string{"root@example.com"},
+		AdminGroups:       []string{"admins@example.com"},
+		ApproverGroups:    []string{"approvers@example.com"},
+		CacheTTL:          time.Minute,
+		StaleGrace:        time.Hour,
 	}
 }
 
@@ -46,7 +54,26 @@ func TestEvaluate(t *testing.T) {
 		{name: "require hd, present", cfg: func(c *Config) { c.RequireHD = true }, id: id("alice@example.com", "example.com"), allowed: true},
 		{name: "not allowlisted, not in group", id: id("bob@example.com", "example.com")},
 		{name: "member of requester group", id: id("bob@example.com", ""), members: map[string]bool{"eng@example.com|bob@example.com": true}, allowed: true},
-		{name: "domain-only mode", cfg: func(c *Config) { c.AllowedUsers, c.AllowedGroups = nil, nil }, id: id("bob@example.com", ""), allowed: true},
+		{name: "empty allowlists fail closed", cfg: func(c *Config) { c.AllowedUsers, c.AllowedGroups = nil, nil }, id: id("bob@example.com", "")},
+		{name: "domain-only mode needs explicit flag", cfg: func(c *Config) { c.AllowedUsers, c.AllowedGroups, c.AllowAnyDomainUser = nil, nil, true }, id: id("bob@example.com", ""), allowed: true},
+		{name: "flag ignored when allowlists set", cfg: func(c *Config) { c.AllowAnyDomainUser = true }, id: id("bob@example.com", "")},
+		{name: "empty allowlists: admin by email still allowed", cfg: func(c *Config) { c.AllowedUsers, c.AllowedGroups = nil, nil }, id: id("root@example.com", ""), allowed: true, admin: true},
+		{name: "connector local denied", id: conn("local")},
+		{name: "connector github denied", id: conn("github")},
+		{name: "connector missing denied", id: conn("")},
+		{name: "connector match is exact", id: conn("Google")},
+		{name: "no allowed connectors configured: deny", cfg: func(c *Config) { c.AllowedConnectors = nil }, id: id("alice@example.com", "")},
+		{name: "kelvin sign does not fold to k", cfg: func(c *Config) { c.AdminUsers = []string{"kate@example.com"} }, id: id("\u212aate@example.com", "")},
+		{name: "long s does not fold to s", cfg: func(c *Config) { c.AllowedUsers = []string{"sam@example.com"} }, id: id("\u017fam@example.com", "")},
+		{name: "non-ascii domain does not fold", cfg: func(c *Config) {
+			c.AllowedDomains = []string{"korp.io"}
+			c.AllowAnyDomainUser = true
+			c.AllowedUsers, c.AllowedGroups = nil, nil
+		}, id: id("ops@\u212aorp.io", "")},
+		{name: "non-ascii hd does not fold", cfg: func(c *Config) { c.AllowedDomains = []string{"korp.io"}; c.AllowedUsers = []string{"ops@korp.io"} }, id: id("ops@korp.io", "\u212aorp.io")},
+		{name: "trailing dot domain rejected", id: id("alice@example.com.", "")},
+		{name: "surrounding whitespace rejected", id: id(" alice@example.com", "")},
+		{name: "config entries normalized", cfg: func(c *Config) { c.AllowedUsers = []string{" Alice@EXAMPLE.com "} }, id: id("alice@example.com", ""), allowed: true},
 		{name: "admin by email allowlist (no verifier needed)", id: id("root@example.com", ""), verr: errBoom, allowed: true, admin: true},
 		{name: "admin by verified group", id: id("bob@example.com", ""), members: map[string]bool{"admins@example.com|bob@example.com": true}, allowed: true, admin: true},
 		{name: "approver by verified group", id: id("bob@example.com", ""), members: map[string]bool{"approvers@example.com|bob@example.com": true}, allowed: true, appr: true},
@@ -72,15 +99,14 @@ func TestEvaluate(t *testing.T) {
 	}
 }
 
-// The groups claim in the token is never consulted: Identity has no groups
-// field, and a verifier that says "no" is final.
-func TestTokenGroupsClaimIgnored(t *testing.T) {
-	cfg := base()
-	p := New(cfg, &FakeGroupVerifier{Members: map[string]bool{}}) // verifier: nobody is in any group
-	// even if the ID token had claimed groups=[admins@example.com], Identity cannot carry it
-	d := p.Evaluate(context.Background(), id("mallory@example.com", "example.com"))
-	if d.Allowed || d.Admin {
-		t.Fatalf("claim must be ignored: %+v", d)
+// Identity must not grow a field that could carry token-asserted groups or
+// roles; the end-to-end check with a real groups claim is in package oidc.
+func TestIdentityCarriesNoGroups(t *testing.T) {
+	ty := reflect.TypeOf(oidc.Identity{})
+	for i := 0; i < ty.NumField(); i++ {
+		if f := ty.Field(i); f.Type.Kind() != reflect.String {
+			t.Fatalf("oidc.Identity.%s is %s; only string fields expected (no groups/roles)", f.Name, f.Type)
+		}
 	}
 }
 
@@ -95,7 +121,6 @@ func TestPrivilegedNeverServedStale(t *testing.T) {
 	if d := p.Evaluate(ctx, b); !d.Admin || !d.Allowed {
 		t.Fatalf("setup: %+v", d)
 	}
-	p.isMember(ctx, "eng@example.com", "bob@example.com", true) // warm requester-group cache (admin short-circuits it)
 	// directory goes down; within TTL cache still answers
 	f.Err = errors.New("down")
 	now = now.Add(30 * time.Second)
