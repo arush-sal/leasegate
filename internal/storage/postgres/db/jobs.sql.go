@@ -123,11 +123,21 @@ func (q *Queries) AtRiskGrants(ctx context.Context, arg AtRiskGrantsParams) ([]A
 	return items, nil
 }
 
+const cancelInvites = `-- name: CancelInvites :exec
+UPDATE invites SET state = 'CANCELLED', cancelled_at = coalesce(cancelled_at, now()) WHERE grant_id = $1 AND state IN ('PENDING', 'EXPIRED')
+`
+
+// Only after readback proved the provider invitation withdrawn.
+func (q *Queries) CancelInvites(ctx context.Context, grantID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, cancelInvites, grantID)
+	return err
+}
+
 const claimOperation = `-- name: ClaimOperation :one
 UPDATE provider_operations SET lease_owner = $1, updated_at = now(),
   lease_until = now() + make_interval(secs => $2::float8)
 WHERE id = $3 AND (lease_until IS NULL OR lease_until < now())
-RETURNING id, grant_id, assignment_id, kind, state, edge_key, expected_pre_hash, expected_post, approved_diff_hash, river_job_id, provider_request_id, attempts, last_error, created_at, updated_at, lease_owner, lease_until
+RETURNING id, grant_id, assignment_id, kind, state, edge_key, expected_pre_hash, expected_post, approved_diff_hash, river_job_id, provider_request_id, attempts, last_error, created_at, updated_at, lease_owner, lease_until, outcome
 `
 
 type ClaimOperationParams struct {
@@ -159,6 +169,7 @@ func (q *Queries) ClaimOperation(ctx context.Context, arg ClaimOperationParams) 
 		&i.UpdatedAt,
 		&i.LeaseOwner,
 		&i.LeaseUntil,
+		&i.Outcome,
 	)
 	return i, err
 }
@@ -360,6 +371,27 @@ func (q *Queries) GrantAssignment(ctx context.Context, grantID uuid.UUID) (Provi
 	return i, err
 }
 
+const grantInvite = `-- name: GrantInvite :one
+SELECT id, grant_id, provider_invitation_id, state, deadline, accepted_at, cancelled_at, evidence, created_at FROM invites WHERE grant_id = $1 ORDER BY created_at DESC, id DESC LIMIT 1
+`
+
+func (q *Queries) GrantInvite(ctx context.Context, grantID uuid.UUID) (Invite, error) {
+	row := q.db.QueryRow(ctx, grantInvite, grantID)
+	var i Invite
+	err := row.Scan(
+		&i.ID,
+		&i.GrantID,
+		&i.ProviderInvitationID,
+		&i.State,
+		&i.Deadline,
+		&i.AcceptedAt,
+		&i.CancelledAt,
+		&i.Evidence,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const inflightApplyForEdge = `-- name: InflightApplyForEdge :one
 SELECT g.id, g.reason_code FROM provider_operations o JOIN grants g ON g.id = o.grant_id
 WHERE o.edge_key = $1 AND o.kind = 'APPLY' AND o.state IN ('INTENT', 'SENT') AND o.grant_id <> $2
@@ -482,7 +514,7 @@ func (q *Queries) InsertInvite(ctx context.Context, arg InsertInviteParams) erro
 }
 
 const latestOperation = `-- name: LatestOperation :one
-SELECT id, grant_id, assignment_id, kind, state, edge_key, expected_pre_hash, expected_post, approved_diff_hash, river_job_id, provider_request_id, attempts, last_error, created_at, updated_at, lease_owner, lease_until FROM provider_operations WHERE grant_id = $1 AND kind = $2 ORDER BY created_at DESC, id DESC LIMIT 1
+SELECT id, grant_id, assignment_id, kind, state, edge_key, expected_pre_hash, expected_post, approved_diff_hash, river_job_id, provider_request_id, attempts, last_error, created_at, updated_at, lease_owner, lease_until, outcome FROM provider_operations WHERE grant_id = $1 AND kind = $2 ORDER BY created_at DESC, id DESC LIMIT 1
 `
 
 type LatestOperationParams struct {
@@ -511,6 +543,7 @@ func (q *Queries) LatestOperation(ctx context.Context, arg LatestOperationParams
 		&i.UpdatedAt,
 		&i.LeaseOwner,
 		&i.LeaseUntil,
+		&i.Outcome,
 	)
 	return i, err
 }
@@ -525,6 +558,18 @@ SELECT pg_advisory_xact_lock(hashtext($1::text))
 // Per-edge advisory lock, held only for the enclosing short transaction.
 func (q *Queries) LockEdge(ctx context.Context, edgeKey string) error {
 	_, err := q.db.Exec(ctx, lockEdge, edgeKey)
+	return err
+}
+
+const markInviteWithdrawn = `-- name: MarkInviteWithdrawn :exec
+UPDATE invites SET cancelled_at = now() WHERE grant_id = $1 AND state IN ('PENDING', 'EXPIRED') AND cancelled_at IS NULL
+`
+
+// The provider reported this grant's invitation withdrawn (still to be proven
+// by readback, so the state is kept): from here on no present edge on the
+// target can have come from it, and none is adopted (SEC-003).
+func (q *Queries) MarkInviteWithdrawn(ctx context.Context, grantID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, markInviteWithdrawn, grantID)
 	return err
 }
 

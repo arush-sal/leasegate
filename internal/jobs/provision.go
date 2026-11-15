@@ -144,6 +144,25 @@ func (w *Worker) preflight(ctx context.Context, g db.Grant) error {
 				ptr(denyRecord("DENY", "DENY", snap, gerr, string(domain.ReasonAlreadyHasAccess))),
 				func(ctx context.Context, q *db.Queries) error { return recordObserved(ctx, q, g, obs) })
 		}
+		// Edge keys do not bind principal or entitlement: share only an edge
+		// that is exactly this grant's own expected post-state, or a grant
+		// that can never verify would keep another grant's edge alive. The
+		// share tx re-checks the hash under the edge lock.
+		v, err := p.VerifyApply(ctx, w.operation(db.ProviderOperation{}, providers.OpApply, t, ent, g))
+		if err != nil {
+			return err
+		}
+		if !v.Present || !v.MatchesExpected || v.Observed.Hash != obs.Hash {
+			return w.block(ctx, g, domain.ReasonScopeConflict,
+				ptr(denyRecord("DENY", "DENY", snap, gerr, string(domain.ReasonScopeConflict))), nil)
+		}
+		// The share path of the guard: every hard check of a grant, on a
+		// verified broker-owned assignment, and no provider write.
+		gop.Share = true
+		if snap, gerr = w.Guard.Check(ctx, gop); gerr != nil {
+			w.countGuardBlock(gerr)
+			return w.block(ctx, g, guardReason(gerr), ptr(denyRecord("DENY", "DENY", snap, gerr, "GUARD_DENIED")), nil)
+		}
 	case gerr != nil:
 		// LeaseGate holds a live assignment the provider does not show.
 		return w.block(ctx, g, domain.ReasonScopeConflict, ptr(denyRecord("DENY", "DENY", snap, gerr, "SCOPE_CONFLICT")), nil)
@@ -152,7 +171,7 @@ func (w *Worker) preflight(ctx context.Context, g db.Grant) error {
 	rec, aerr := w.authorize(ctx, Provision{GrantID: g.ID, RequestID: req.ID, RequesterID: req.RequesterID,
 		BeneficiaryID: req.BeneficiaryID, Provider: t.Provider, EdgeKey: g.EdgeKey, ResourceKeys: t.ResourceKeys,
 		Entitlement: ent, DurationSeconds: g.ApprovedDurationSeconds, Emergency: g.Emergency, Reason: req.Reason,
-		Snapshot: snap})
+		Share: share, Snapshot: snap})
 	if aerr != nil {
 		return w.block(ctx, g, policyReason(aerr), &rec, nil)
 	}
@@ -344,10 +363,12 @@ func notApplied(op db.ProviderOperation, cause error) func(context.Context, *db.
 }
 
 // apply writes the edge. The op row goes INTENT -> SENT (the write marker)
-// in its own committed tx before Apply is called, so ownership is decided by
-// marker + readback, never by inference: a present edge with no write sent is
-// someone else's (SEC-003). A retry or recovery reads back first and only
-// writes again when the edge is absent (T-25).
+// in its own committed tx before Apply is called, and its outcome is recorded
+// with the move to VERIFYING/INVITED once Apply returned success. A marker
+// alone proves nothing (the call may never have happened, or failed): a
+// present edge is ours only with that recorded outcome or provider creation
+// evidence bound to this operation (SEC-003). A retry or recovery reads back
+// first and only writes again when the edge is absent (T-25).
 func (w *Worker) apply(ctx context.Context, g db.Grant) error {
 	q := w.q()
 	p, t, req, ent, err := w.target(ctx, q, g)
@@ -373,13 +394,28 @@ func (w *Worker) apply(ctx context.Context, g db.Grant) error {
 	}
 	res := providers.OperationResult{Outcome: providers.OutcomeNoopAlreadyPresent}
 	switch {
-	case obs.Present && opRow.State == "INTENT":
-		// Appeared out of band after preflight; we never wrote.
+	case (obs.Present || obs.Invitation != "") && opRow.State == "INTENT":
+		// An edge or invitation appeared out of band after preflight; we never wrote.
 		return w.refuseAdoption(ctx, g, opRow, obs, "NOT_APPLIED")
 	case obs.Present:
-		// Our write was sent before a crash or retry: verification decides.
+		// A write may have been sent before a crash or an error, or may never
+		// have happened: only creation evidence bound to this op proves it.
+		if !applied(opRow, obs) {
+			return w.refuseAdoption(ctx, g, opRow, obs, "AMBIGUOUS")
+		}
+		res.Outcome = providers.OutcomeApplied
+	case obs.Invitation != "":
+		// A pending invitation our lost write may have issued. With evidence
+		// bound to this op it is ours and recorded INVITED (tracked, expiring,
+		// cancelled on rollback), never closed NOT_APPLIED; otherwise it may
+		// be someone else's: held for review, and no write over it.
+		if opRow.ID == uuid.Nil || obs.CreatedByOperation != opRow.ID {
+			return w.refuseAdoption(ctx, g, opRow, obs, "AMBIGUOUS")
+		}
+		res = providers.OperationResult{Outcome: providers.OutcomeInvited, InvitationID: obs.Invitation}
 	default:
-		// TF-001: the hard guard runs again immediately before the write.
+		// Readback shows neither edge nor invitation. TF-001: the hard guard
+		// runs again immediately before the write.
 		gop, err := w.guardOp(ctx, g, t, req)
 		if err != nil {
 			return err
@@ -396,6 +432,18 @@ func (w *Worker) apply(ctx context.Context, g db.Grant) error {
 			}
 		}
 		if res, err = p.Apply(ctx, op); err != nil {
+			if errors.Is(err, ErrPermanent) {
+				// A failed call may still have written (an invitation issued
+				// before the error): NOT_APPLIED only on a readback showing
+				// nothing, else the next step decides from that readback.
+				after, ierr := p.Inspect(ctx, t)
+				if ierr != nil {
+					return ierr
+				}
+				if after.Present || after.Invitation != "" {
+					return nil
+				}
+			}
 			return w.providerFailure(ctx, g, err, notApplied(opRow, err))
 		}
 		if res.Outcome == providers.OutcomeNoopAlreadyPresent {
@@ -410,11 +458,13 @@ func (w *Worker) apply(ctx context.Context, g db.Grant) error {
 		if err := q.LockEdge(ctx, g.EdgeKey); err != nil {
 			return err
 		}
+		var reqID *string
 		if res.ProviderRequestID != "" {
-			if _, err := q.UpdateOperationState(ctx, db.UpdateOperationStateParams{ToState: "SENT",
-				ProviderRequestID: &res.ProviderRequestID, ID: opRow.ID, FromState: "SENT"}); err != nil {
-				return err
-			}
+			reqID = &res.ProviderRequestID
+		}
+		if _, err := q.RecordOperationOutcome(ctx, db.RecordOperationOutcomeParams{Outcome: ptr(string(res.Outcome)),
+			ProviderRequestID: reqID, ID: opRow.ID}); err != nil {
+			return err
 		}
 		if res.Outcome == providers.OutcomeInvited {
 			if err := q.InsertInvite(ctx, db.InsertInviteParams{GrantID: g.ID, ProviderInvitationID: res.InvitationID,
@@ -488,6 +538,11 @@ func (w *Worker) invited(ctx context.Context, g db.Grant) error {
 	if !v.Present || !v.MatchesExpected {
 		return river.JobSnooze(w.verifyPoll())
 	}
+	if !applied(opRow, v.Observed) {
+		// Present, but not proven to come from our invitation: an external
+		// direct add of the same access is never adopted (SEC-003).
+		return w.refuseAdoption(ctx, g, opRow, v.Observed, "AMBIGUOUS")
+	}
 	return w.Store.InTx(ctx, func(ctx context.Context, _ pgx.Tx, q *db.Queries) error {
 		if err := q.AcceptInvites(ctx, g.ID); err != nil {
 			return err
@@ -526,8 +581,12 @@ func (w *Worker) verifyApply(ctx context.Context, g db.Grant) error {
 	if err != nil {
 		return err
 	}
-	if v.Present && v.MatchesExpected && !shared && !writeSent(opRow) {
-		return w.refuseAdoption(ctx, g, opRow, v.Observed, "NOT_APPLIED")
+	if v.Present && v.MatchesExpected && !shared && !applied(opRow, v.Observed) {
+		state := "AMBIGUOUS"
+		if opRow.State == "INTENT" {
+			state = "NOT_APPLIED"
+		}
+		return w.refuseAdoption(ctx, g, opRow, v.Observed, state)
 	}
 	if v.Present && v.MatchesExpected {
 		now := w.now()
@@ -556,15 +615,34 @@ func (w *Worker) verifyApply(ctx context.Context, g db.Grant) error {
 	return river.JobSnooze(w.verifyPoll())
 }
 
-// writeSent reports an APPLY whose write marker was persisted before the
-// provider call: the only operation whose edge may be recorded as ours.
-func writeSent(op db.ProviderOperation) bool { return op.State == "SENT" || op.State == "CONFIRMED" }
+// applied reports proof that op's own write created the observed edge, the
+// only case in which it may be recorded as ours (SEC-003): op is CONFIRMED, or
+// SENT with the recorded APPLIED outcome of its successful Apply, or SENT and
+// the provider attributes the edge's creation to op. A SENT marker alone is
+// not proof: it is persisted before the call. A recorded INVITED outcome only
+// proves an invitation was issued, not that this edge came from accepting it,
+// so it needs the provider's attribution to op too. Creation attributed to any
+// other operation is proof against ownership whatever was recorded.
+func applied(op db.ProviderOperation, obs providers.ObservedState) bool {
+	byOp := op.ID != uuid.Nil && obs.CreatedByOperation == op.ID
+	switch {
+	case op.Kind != string(providers.OpApply), obs.CreatedByOperation != uuid.Nil && !byOp:
+		return false
+	case op.State == "CONFIRMED":
+		return true
+	case op.State != "SENT":
+		return false
+	case op.Outcome != nil && *op.Outcome == string(providers.OutcomeInvited):
+		return byOp
+	}
+	return op.Outcome != nil || byOp
+}
 
 // recordOwned stores the verified broker-created edge, this grant's reference
 // and confirms the APPLY operation. Callers pass a verified exact readback; an
-// operation without a sent write is refused here as well (SEC-003).
+// operation without proof of its write is refused here as well (SEC-003).
 func recordOwned(ctx context.Context, q *db.Queries, g db.Grant, opRow db.ProviderOperation, v providers.Verification, now time.Time) error {
-	if !writeSent(opRow) || !v.Present || !v.MatchesExpected {
+	if !applied(opRow, v.Observed) || !v.Present || !v.MatchesExpected {
 		return fmt.Errorf("jobs: refusing to own edge %s: operation %s, verified %t: %w", g.EdgeKey, opRow.State,
 			v.Present && v.MatchesExpected, domain.ErrConcurrentStateChanged)
 	}

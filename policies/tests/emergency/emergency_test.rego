@@ -63,3 +63,12 @@ test_allow_returns_permission_ceiling if {
 	d := emergency.decision with input as data.fixtures.allow.emergency.admin_one_hour
 	d.constraints == {"allowed_github_permissions": ["read", "triage", "write"]}
 }
+
+# An emergency grant is never created onto a shareable edge at request time.
+test_verified_broker_owned_edge_denied if {
+	f := json.patch(
+		data.fixtures.allow.emergency.admin_one_hour,
+		[{"op": "replace", "path": "/ownership/provider_edge", "value": "BROKER_OWNED_VERIFIED"}],
+	)
+	not emergency.decision.allow with input as f
+}

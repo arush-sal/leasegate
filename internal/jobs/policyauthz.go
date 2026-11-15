@@ -44,7 +44,7 @@ func (a PolicyAuthorizer) AuthorizeProvision(ctx context.Context, p Provision) (
 		RequiredApprovers: row.RequiredApprovers, Provider: string(p.Provider), ResourceKeys: p.ResourceKeys, EdgeKey: p.EdgeKey,
 		Entitlement:             policy.Entitlement{Kind: p.Entitlement.Kind, Permission: p.Entitlement.Permission},
 		ApprovedDurationSeconds: p.DurationSeconds, RequestedDurationSeconds: row.DurationSeconds,
-		Emergency: p.Emergency, Reason: p.Reason,
+		Emergency: p.Emergency, Reason: p.Reason, Share: p.Share,
 	})
 	return d.Record(&p.RequesterID, err), err
 }

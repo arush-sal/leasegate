@@ -412,3 +412,100 @@ func TestAuthorizeOwnedRevocation(t *testing.T) {
 		})
 	}
 }
+
+// Codex P1 #2: withdrawing LeaseGate's own pending invitation needs no admin,
+// reason or edge record (no edge exists yet), but never touches a protected
+// target and requires fresh evidence like any provider write.
+func TestAuthorizeInvitationCancel(t *testing.T) {
+	tests := []struct {
+		name   string
+		mutate func(*fakeStore)
+		keys   []string // defaults to [repo]
+		want   error
+	}{
+		{name: "fresh non-TF target, no edge record"},
+		{name: "protected parent", mutate: func(s *fakeStore) { s.evidence[repo] = fresh(guard.ProtectedTerraform) }, want: guard.ErrProtectedTerraform},
+		{name: "protected edge", mutate: func(s *fakeStore) { s.evidence[edge] = fresh(guard.ProtectedTerraform) }, want: guard.ErrProtectedTerraform},
+		{name: "unrelated parent supplied", keys: []string{other}, want: guard.ErrScopeMismatch},
+		{name: "unknown edge", mutate: func(s *fakeStore) { delete(s.parents, edge) }, want: guard.ErrOwnershipUnknown},
+		{name: "edge store error", mutate: func(s *fakeStore) { s.edgeErr = errors.New("db down") }, want: guard.ErrOwnershipUnknown},
+		{name: "stale evidence", mutate: func(s *fakeStore) {
+			s.evidence[repo] = guard.Evidence{Status: guard.ConfirmedNonTerraform, VerifiedAt: now.Add(-25 * time.Hour)}
+		}, want: guard.ErrEvidenceStale},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := store()
+			if tt.mutate != nil {
+				tt.mutate(s)
+			}
+			keys := tt.keys
+			if keys == nil {
+				keys = []string{repo}
+			}
+			err := newGuard(t, s).AuthorizeInvitationCancel(context.Background(), keys, edge)
+			if !errors.Is(err, tt.want) || (tt.want == nil) != (err == nil) {
+				t.Fatalf("err = %v, want %v", err, tt.want)
+			}
+		})
+	}
+}
+
+// Codex P1 #3 (T-05): a share only adds a grant reference to an exact
+// verified broker-owned assignment (no provider write). It is reported as
+// BROKER_OWNED_VERIFIED; any other edge is refused as existing access, and
+// every Terraform, freshness, scope, admin and duration check still applies.
+func TestCheckShare(t *testing.T) {
+	share := func() guard.Operation { op := grant(); op.Share = true; return op }
+	shareable := func(s *fakeStore) {
+		s.edges[edge] = guard.Edge{BrokerCreated: true, Removable: true, Shareable: true}
+	}
+	tests := []struct {
+		name    string
+		mutate  func(*fakeStore)
+		op      func() guard.Operation
+		want    error
+		wantEdg guard.EdgeState
+	}{
+		{name: "verified broker-owned assignment shared", mutate: shareable, op: share, wantEdg: guard.EdgeBrokerOwnedVerified},
+		{name: "plain grant onto it still refused", mutate: shareable, op: grant, want: guard.ErrEdgeExists, wantEdg: guard.EdgeBrokerOwned},
+		{name: "absent edge has nothing to share", op: share, want: guard.ErrEdgeExists, wantEdg: guard.EdgeAbsent},
+		{name: "observed edge never shared", mutate: func(s *fakeStore) { s.edges[edge] = guard.Edge{} }, op: share, want: guard.ErrEdgeExists, wantEdg: guard.EdgeObserved},
+		{name: "broker-owned but not verified (revoking, ambiguous, drift)", mutate: owned, op: share, want: guard.ErrEdgeExists, wantEdg: guard.EdgeBrokerOwned},
+		{name: "protected target", mutate: func(s *fakeStore) { shareable(s); s.evidence[repo] = fresh(guard.ProtectedTerraform) }, op: share, want: guard.ErrProtectedTerraform},
+		{name: "stale evidence", mutate: func(s *fakeStore) {
+			shareable(s)
+			s.evidence[repo] = guard.Evidence{Status: guard.ConfirmedNonTerraform, VerifiedAt: now.Add(-25 * time.Hour)}
+		}, op: share, want: guard.ErrEvidenceStale},
+		{name: "emergency share needs admin", mutate: shareable, op: func() guard.Operation {
+			op := share()
+			op.Emergency, op.Duration, op.Reason = true, time.Hour, "INC-1"
+			return op
+		}, want: guard.ErrAdminRequired},
+		{name: "emergency cap", mutate: shareable, op: func() guard.Operation {
+			op := emergencyOp()
+			op.Share, op.Duration = true, 2*time.Hour
+			return op
+		}, want: guard.ErrEmergencyCap},
+		{name: "destructive share invalid", mutate: shareable, op: func() guard.Operation {
+			op := adminRevoke()
+			op.Share = true
+			return op
+		}, want: guard.ErrInvalidOperation},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := store()
+			if tt.mutate != nil {
+				tt.mutate(s)
+			}
+			snap, err := newGuard(t, s).Check(context.Background(), tt.op())
+			if !errors.Is(err, tt.want) || (tt.want == nil) != (err == nil) {
+				t.Fatalf("err = %v, want %v", err, tt.want)
+			}
+			if tt.wantEdg != "" && snap.Edge != tt.wantEdg {
+				t.Fatalf("edge = %s, want %s", snap.Edge, tt.wantEdg)
+			}
+		})
+	}
+}

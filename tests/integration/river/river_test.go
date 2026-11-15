@@ -289,7 +289,9 @@ func TestInvitation(t *testing.T) {
 		t.Fatal("clock started before acceptance")
 	}
 	accepted := time.Now()
-	e.Mock.Accept(edge)
+	if err := e.Mock.Accept(edge); err != nil {
+		t.Fatal(err)
+	}
 	if err := w.Provision(ctx, g.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -403,8 +405,10 @@ func TestCrashAfterApply(t *testing.T) {
 	if n := e.Mock.Calls("Apply"); n != 1 {
 		t.Fatalf("Apply %d, want 1 (no duplicate mutation)", n)
 	}
-	if s := e.Str(`SELECT state FROM provider_operations`); s != "CONFIRMED" {
-		t.Fatalf("op %s", s)
+	// Adopted on the mock's operation-bound creation evidence, not the SENT marker.
+	if s := e.Str(`SELECT o.state||':'||coalesce(o.outcome, '-')||':'||a.broker_created FROM provider_operations o
+		JOIN provider_assignments a ON a.created_by_operation_id = o.id`); s != "CONFIRMED:APPLIED:true" {
+		t.Fatalf("op/assignment %s", s)
 	}
 }
 

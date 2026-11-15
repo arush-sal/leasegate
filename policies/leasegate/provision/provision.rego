@@ -29,11 +29,18 @@ decision := {
 	requester_eligible
 	lib.beneficiary_allowed
 	lib.terraform_non_tf
-	lib.edge_absent
+	edge_allowed
 	input.duration_seconds > 0
 	input.duration_seconds <= lib.provider_max_seconds
 	lib.permission_allowed
 }
+
+# edge_allowed: a new edge is only written onto an absent one (GH-011, EKS K6b).
+edge_allowed if lib.edge_absent
+
+# edge_allowed: sharing only adds a grant reference to an exact verified
+# broker-owned assignment, with no provider write (T-05); Go proves it.
+edge_allowed if input.ownership.provider_edge == "BROKER_OWNED_VERIFIED"
 
 requester_eligible if lib.has_role("requester")
 

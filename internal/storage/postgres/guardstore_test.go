@@ -216,10 +216,10 @@ func TestGuardStoreEdges(t *testing.T) {
 		ok   bool
 		want guard.Edge
 	}{
-		"owned":       {true, guard.Edge{BrokerCreated: true, Removable: true}},
+		"owned":       {true, guard.Edge{BrokerCreated: true, Removable: true, Shareable: true}},
 		"drift":       {true, guard.Edge{BrokerCreated: true, Removable: false}},
 		"observed":    {true, guard.Edge{BrokerCreated: false, Removable: false}},
-		"revoking":    {true, guard.Edge{BrokerCreated: true, Removable: true}},
+		"revoking":    {true, guard.Edge{BrokerCreated: true, Removable: true}}, // removable, never shareable
 		"ambiguous":   {true, guard.Edge{BrokerCreated: true, Removable: false}},
 		"gone":        {false, guard.Edge{}},
 		"unremovable": {true, guard.Edge{BrokerCreated: true, Removable: false}},

@@ -42,12 +42,27 @@ type Resource struct {
 }
 
 // ObservedState is a provider readback of one target.
+//
+// CreatedByOperation is optional operation-bound creation evidence: the
+// Operation.ID the provider itself attributes the edge's creation to (an
+// idempotency or creation token), or, with the edge absent, the pending
+// Invitation's. An edge from an accepted invitation carries the operation that
+// issued it: mandatory for any adapter that returns OutcomeInvited (ADR-0014,
+// conformance check in contract_test.go). Otherwise zero means the provider
+// cannot tell. It is the only proof of broker creation for an APPLY whose result was
+// never recorded (a crash or error around the call) and for an edge appearing
+// on an invitation; without it such an edge or invitation is never adopted
+// (SEC-003).
 type ObservedState struct {
-	Target     Target
-	Present    bool
-	Attributes map[string]string
-	Hash       string
-	ObservedAt time.Time
+	Target             Target
+	Present            bool
+	Attributes         map[string]string
+	Hash               string
+	ObservedAt         time.Time
+	CreatedByOperation uuid.UUID
+	// Invitation is the provider's pending invitation id for the target ("" none),
+	// whether or not the edge is present. A pending invitation is never access.
+	Invitation string
 }
 
 // ApprovedRequest is the immutable approved grant handed to Plan.
@@ -148,6 +163,11 @@ type Provider interface {
 	VerifyApply(ctx context.Context, op Operation) (Verification, error)
 	Revoke(ctx context.Context, op Operation) (OperationResult, error)
 	VerifyRevoke(ctx context.Context, op Operation) (Verification, error)
+	// CancelInvitation withdraws the pending invitation invitationID that the
+	// APPLY op created, and nothing else: an accepted edge is never touched.
+	// Idempotent (already gone is success). Success is not proof: the caller
+	// reads back (ObservedState.Invitation) before declaring it gone.
+	CancelInvitation(ctx context.Context, op Operation, invitationID string) (OperationResult, error)
 	Reconcile(ctx context.Context, scope Scope) ([]Difference, error)
 }
 

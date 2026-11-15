@@ -52,6 +52,19 @@ UPDATE invites SET state = 'ACCEPTED', accepted_at = now() WHERE grant_id = $1 A
 SELECT DISTINCT g.id, g.version FROM grants g JOIN invites i ON i.grant_id = g.id
 WHERE g.state = 'INVITED' AND i.state = 'PENDING' AND i.deadline < now();
 
+-- name: GrantInvite :one
+SELECT * FROM invites WHERE grant_id = $1 ORDER BY created_at DESC, id DESC LIMIT 1;
+
+-- name: MarkInviteWithdrawn :exec
+-- The provider reported this grant's invitation withdrawn (still to be proven
+-- by readback, so the state is kept): from here on no present edge on the
+-- target can have come from it, and none is adopted (SEC-003).
+UPDATE invites SET cancelled_at = now() WHERE grant_id = $1 AND state IN ('PENDING', 'EXPIRED') AND cancelled_at IS NULL;
+
+-- name: CancelInvites :exec
+-- Only after readback proved the provider invitation withdrawn.
+UPDATE invites SET state = 'CANCELLED', cancelled_at = coalesce(cancelled_at, now()) WHERE grant_id = $1 AND state IN ('PENDING', 'EXPIRED');
+
 -- name: ExpireInvites :exec
 UPDATE invites SET state = 'EXPIRED' WHERE grant_id = $1 AND state = 'PENDING';
 

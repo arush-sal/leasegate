@@ -46,3 +46,33 @@ test_broker_owned_edge_denied if {
 	)
 	not provision.decision.allow with input as f
 }
+
+# Codex P1 #3 (T-05): sharing is allowed only onto an exact verified
+# broker-owned assignment, which Go reports as BROKER_OWNED_VERIFIED.
+test_share_requires_verified_broker_owned_edge if {
+	every edge in ["OBSERVED", "BROKER_OWNED", "UNKNOWN"] {
+		f := json.patch(
+			data.fixtures.allow.provision.share_broker_owned_verified,
+			[{"op": "replace", "path": "/ownership/provider_edge", "value": edge}],
+		)
+		not provision.decision.allow with input as f
+	}
+}
+
+test_share_still_requires_non_tf if {
+	every tf in ["PROTECTED_TF", "UNKNOWN"] {
+		f := json.patch(
+			data.fixtures.allow.provision.share_broker_owned_verified,
+			[{"op": "replace", "path": "/ownership/terraform", "value": tf}],
+		)
+		not provision.decision.allow with input as f
+	}
+}
+
+test_share_still_enforces_duration_limit if {
+	f := json.patch(
+		data.fixtures.allow.provision.share_broker_owned_verified,
+		[{"op": "replace", "path": "/duration_seconds", "value": 86401}],
+	)
+	not provision.decision.allow with input as f
+}

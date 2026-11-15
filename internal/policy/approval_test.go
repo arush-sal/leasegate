@@ -284,3 +284,51 @@ func TestDecisionRecord(t *testing.T) {
 		t.Fatalf("nil authorizer record = %+v", r)
 	}
 }
+
+// Codex P1 #3 (T-05): the production provision decision authorizes sharing
+// an exact verified broker-owned assignment (guard and embedded policy both
+// see BROKER_OWNED_VERIFIED); the hard guard denies a share onto any other
+// edge, a plain grant onto a shareable edge, and a share on a protected target.
+func TestAuthorizeProvisionShare(t *testing.T) {
+	ctx := context.Background()
+	embedded := load(t, policies.Bundle)
+	share := provision()
+	share.Share = true
+	shareable := guard.Edge{BrokerCreated: true, Removable: true, Shareable: true}
+
+	s := safeStore()
+	s.edges[edge] = shareable
+	d, snap, err := authorizer(t, embedded, s).AuthorizeProvision(ctx, requester, share)
+	if err != nil || !d.Allow || snap.Edge != guard.EdgeBrokerOwnedVerified || d.Input.Ownership.ProviderEdge != guard.EdgeBrokerOwnedVerified {
+		t.Fatalf("share: %+v %+v %v", d, snap, err)
+	}
+	for _, tc := range []struct {
+		name   string
+		edge   *guard.Edge
+		share  bool
+		mutate func(memStore)
+		want   error
+	}{
+		{name: "plain grant onto shareable edge", edge: &shareable, want: guard.ErrEdgeExists},
+		{name: "share of observed edge", edge: &guard.Edge{}, share: true, want: guard.ErrEdgeExists},
+		{name: "share of unverified broker edge", edge: &guard.Edge{BrokerCreated: true, Removable: true}, share: true, want: guard.ErrEdgeExists},
+		{name: "share of absent edge", share: true, want: guard.ErrEdgeExists},
+		{name: "share on protected target", edge: &shareable, share: true, want: guard.ErrProtectedTerraform,
+			mutate: func(s memStore) { s.evidence[repo] = ev(guard.ProtectedTerraform, time.Hour) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := safeStore()
+			if tc.edge != nil {
+				s.edges[edge] = *tc.edge
+			}
+			if tc.mutate != nil {
+				tc.mutate(s)
+			}
+			p := provision()
+			p.Share = tc.share
+			if _, _, err := authorizer(t, embedded, s).AuthorizeProvision(ctx, requester, p); !errors.Is(err, tc.want) {
+				t.Fatalf("err=%v, want %v", err, tc.want)
+			}
+		})
+	}
+}
