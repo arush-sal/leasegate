@@ -73,6 +73,18 @@ func (ReconcileArgs) InsertOpts() river.InsertOpts {
 	}}}
 }
 
+// DiscoverArgs is the periodic discovery tick (discover_scope): every approved
+// scope is discovered and its tag observations refreshed (ADR-0012).
+type DiscoverArgs struct{}
+
+// Kind returns the River job kind.
+func (DiscoverArgs) Kind() string { return "discover_scope" }
+
+// InsertOpts sets priority 3 and uniqueness only while a tick is pending.
+func (DiscoverArgs) InsertOpts() river.InsertOpts {
+	return river.InsertOpts{Priority: 3, UniqueOpts: ReconcileArgs{}.InsertOpts().UniqueOpts}
+}
+
 // NewInsertClient returns the API-side River client: insert-only (InsertTx),
 // no queues, no workers, no provider credentials.
 func NewInsertClient(pool *pgxpool.Pool) (*river.Client[pgx.Tx], error) {
