@@ -53,9 +53,11 @@ type RecoverOperationArgs struct {
 // Kind returns the River job kind.
 func (RecoverOperationArgs) Kind() string { return "recover_operation" }
 
-// InsertOpts sets priority 1 and uniqueness by args.
+// InsertOpts sets priority 1 and uniqueness by args in every state, including
+// cancelled and discarded: one operation is recovered at most once while River
+// retains the job row (a failed recovery is an operator matter, not a loop).
 func (RecoverOperationArgs) InsertOpts() river.InsertOpts {
-	return river.InsertOpts{Priority: 1, UniqueOpts: river.UniqueOpts{ByArgs: true}}
+	return river.InsertOpts{Priority: 1, UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: rivertype.JobStates()}}
 }
 
 // ReconcileArgs is the periodic reconciler tick (spec 8.3 order).
@@ -71,6 +73,18 @@ func (ReconcileArgs) InsertOpts() river.InsertOpts {
 		rivertype.JobStateAvailable, rivertype.JobStatePending, rivertype.JobStateRunning,
 		rivertype.JobStateScheduled, rivertype.JobStateRetryable,
 	}}}
+}
+
+// DiscoverArgs is the periodic discovery tick (discover_scope): every approved
+// scope is discovered and its tag observations refreshed (ADR-0012).
+type DiscoverArgs struct{}
+
+// Kind returns the River job kind.
+func (DiscoverArgs) Kind() string { return "discover_scope" }
+
+// InsertOpts sets priority 3 and uniqueness only while a tick is pending.
+func (DiscoverArgs) InsertOpts() river.InsertOpts {
+	return river.InsertOpts{Priority: 3, UniqueOpts: ReconcileArgs{}.InsertOpts().UniqueOpts}
 }
 
 // NewInsertClient returns the API-side River client: insert-only (InsertTx),

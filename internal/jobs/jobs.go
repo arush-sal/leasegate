@@ -1,106 +1,140 @@
-// Package jobs is the Phase 0 spike of LeaseGate durable jobs on River OSS
-// (MPL-2.0) + PostgreSQL. It fills the OSS gaps (durable periodic trigger,
-// overdue detection, dead-letter surfacing) with plain SQL. Spike code only:
-// the spike_* tables are not the production schema.
+// Package jobs is LeaseGate's worker and orchestration layer on River OSS
+// (ADR-0004): provision_grant, revoke_grant, recover_operation, reconcile and
+// discover_scope jobs, the River-independent overdue detector, the outbox
+// dispatcher and the dead-letter archive.
+//
+// Rules every step follows: no transaction is held open across a provider
+// call; each state change is TransitionGrant + audit.Append + audit.Emit in
+// one short transaction that also takes the per-edge advisory lock; every
+// provider mutation is preceded by a guard call in the same function
+// (TF-001); provider readback comes first on every retry, so River's
+// at-least-once delivery never repeats a mutation (T-25).
 package jobs
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/rand/v2"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 	"github.com/riverqueue/river/rivertype"
 
+	"github.com/arush-sal/leasegate/internal/audit"
+	"github.com/arush-sal/leasegate/internal/domain"
 	"github.com/arush-sal/leasegate/internal/guard"
+	"github.com/arush-sal/leasegate/internal/observability"
+	"github.com/arush-sal/leasegate/internal/policy"
 	"github.com/arush-sal/leasegate/internal/providers"
+	"github.com/arush-sal/leasegate/internal/storage/postgres"
+	"github.com/arush-sal/leasegate/internal/storage/postgres/db"
 )
 
-// Grant states used by the spike (subset of spec 8.2).
-const (
-	StateActive  = "ACTIVE"
-	StateExpired = "EXPIRED"
-	StateRevoked = "REVOKED"
-	StateOverdue = "REVOKE_OVERDUE"
-	// StateBlocked is for pre-activation provisioning only; a revoke failure
-	// never uses it (it would hide the grant from the overdue detector).
-	StateBlocked = "BLOCKED"
-)
-
-// ReasonRevokePermanent is the reason code (spec 8.2: reason codes, not states)
-// recorded on a grant whose revoke failed permanently and needs a human.
-const ReasonRevokePermanent = "REVOKE_PERMANENT_FAILURE"
-
-// ReasonRevokeGuardDenied is recorded when guard.AuthorizeOwnedRevocation
-// refuses the revoke (Terraform-protected, unknown/stale evidence, or not a
-// proven broker-owned removable edge). No provider call was made.
-const ReasonRevokeGuardDenied = "REVOKE_GUARD_DENIED"
-
-// SchemaSQL is the spike domain schema, applied after River's own migrations.
-const SchemaSQL = `
-CREATE TABLE IF NOT EXISTS spike_grants (
-  id         text PRIMARY KEY,
-  state      text NOT NULL,
-  expires_at timestamptz NOT NULL,
-  revoked_at timestamptz,
-  overdue_at timestamptz,
-  reason     text,
-  edge_key      text,
-  resource_keys text[]
-);
-CREATE INDEX IF NOT EXISTS spike_grants_expires_state ON spike_grants (expires_at, state);
-CREATE TABLE IF NOT EXISTS spike_outbox (
-  id         bigserial PRIMARY KEY,
-  grant_id   text NOT NULL,
-  event      text NOT NULL,
-  created_at timestamptz NOT NULL DEFAULT now()
-);
-CREATE TABLE IF NOT EXISTS spike_provider_calls (
-  id       bigserial PRIMARY KEY,
-  grant_id text NOT NULL,
-  kind     text NOT NULL,
-  at       timestamptz NOT NULL DEFAULT clock_timestamp()
-);`
-
-// ErrPermanent marks non-retryable failures (auth denied, protected resource,
-// missing prerequisite, policy error): spec 8.3 "retry only transient".
+// ErrPermanent marks non-retryable provider failures (spec 8.3).
 var ErrPermanent = providers.ErrPermanent
 
 // ErrStillPresent is returned (retryable) when the provider reported a
 // successful revoke but readback still shows the edge (T-26).
 var ErrStillPresent = errors.New("jobs: readback still shows the edge after revoke")
 
-// Provider is the (fake in the spike) provider revoke of one edge. Revoke must
-// be idempotent: River is at-least-once, never exactly-once (spec 6.2, T-25).
-// VerifyRevoke is the readback (spec 9.1); absent=true only when the edge is
-// proven gone.
-type Provider interface {
-	Revoke(ctx context.Context, edgeKey string) error
-	VerifyRevoke(ctx context.Context, edgeKey string) (absent bool, err error)
+var errNoProvider = errors.New("jobs: no provider registered")
+
+// errPolicyUnavailable is the deny when no provision authorizer is wired.
+var errPolicyUnavailable = fmt.Errorf("%w: no provision authorizer configured", policy.ErrPolicyError)
+
+// EntrypointProvision is the OPA decision document recorded for provision
+// decisions (W1 adds it to the policy bundle).
+const EntrypointProvision = "data.leasegate.provision.decision"
+
+// ActionProvision is the policy action recorded for provision decisions.
+const ActionProvision = "provision.preflight"
+
+// Provision is what the worker hands the provision-time policy check. All
+// fields are server-derived from stored rows; Snapshot is the guard's view.
+type Provision struct {
+	GrantID, RequestID, RequesterID, BeneficiaryID uuid.UUID
+	Provider                                       domain.ProviderKind
+	EdgeKey                                        string
+	ResourceKeys                                   []string
+	Entitlement                                    domain.Entitlement
+	DurationSeconds                                int64
+	Emergency                                      bool
+	Reason                                         string
+	Snapshot                                       guard.Snapshot
 }
 
-// SpikeRevokeArgs is the revoke_grant job payload: unique by (grant_id, op) so duplicate events dedupe. Priority 1
-// is River's highest. Default unique states include completed, so a duplicate
-// event after success is still skipped (until River's cleaner removes the row).
-type SpikeRevokeArgs struct {
-	GrantID string `json:"grant_id" river:"unique"`
-	Op      string `json:"op" river:"unique"`
+// Authorizer is the consumer-side view of W1's
+// policy.Authorizer.AuthorizeProvision: it returns the decision to record and
+// nil only on allow. A nil Authorizer denies every provision (T-24).
+type Authorizer interface {
+	AuthorizeProvision(ctx context.Context, p Provision) (audit.DecisionRecord, error)
 }
 
-// Kind returns the River job kind.
-func (SpikeRevokeArgs) Kind() string { return "revoke_grant" }
-
-// InsertOpts sets priority 1, five attempts and uniqueness by args.
-func (SpikeRevokeArgs) InsertOpts() river.InsertOpts {
-	return river.InsertOpts{Priority: 1, MaxAttempts: 5, UniqueOpts: river.UniqueOpts{ByArgs: true}}
+// Options are the worker timings (config.Config.Jobs plus test knobs).
+type Options struct {
+	Backoff            func(attempt int) time.Duration // default ExpBackoff(5s, 10m)
+	Grace              time.Duration                   // overdue = expires_at + Grace
+	ReconcileEvery     time.Duration                   // 0 = no periodic reconcile/discover
+	JobTimeout         time.Duration                   // River job timeout; also the stale-operation age
+	RescueAfter        time.Duration                   // River RescueStuckJobsAfter
+	DiscardedRetention time.Duration                   // River DiscardedJobRetentionPeriod
+	VerifyTimeout      time.Duration                   // VERIFYING longer than this => VERIFY_TIMEOUT hold
+	VerifyPoll         time.Duration                   // snooze between readbacks; default 1s
+	InviteTTL          time.Duration                   // invite deadline; default 7 days
+	MaxWorkers         int                             // default 10
+	OnDeadLetter       func(*rivertype.JobRow, error)  // optional, after the archive row is written
 }
 
-// ExpBackoff returns base*2^(attempt-1) capped at maxD (the maximum), with +-20% jitter.
+// Worker holds the orchestration dependencies.
+type Worker struct {
+	Store      *postgres.Store
+	Providers  providers.Registry
+	Guard      *guard.Guard           // nil denies every mutation (fail closed)
+	Authorizer Authorizer             // nil denies every provision (T-24)
+	Metrics    *observability.Metrics // optional
+	Log        *slog.Logger           // optional
+	Now        func() time.Time       // optional; audit and activation clock
+	Options
+}
+
+func (w *Worker) now() time.Time {
+	if w.Now != nil {
+		return w.Now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (w *Worker) log() *slog.Logger {
+	if w.Log != nil {
+		return w.Log
+	}
+	return slog.New(slog.DiscardHandler)
+}
+
+func (w *Worker) backoff(attempt int) time.Duration {
+	if w.Backoff == nil {
+		return ExpBackoff(5*time.Second, 10*time.Minute)(attempt)
+	}
+	return w.Backoff(attempt)
+}
+
+func (w *Worker) verifyPoll() time.Duration {
+	if w.VerifyPoll > 0 {
+		return w.VerifyPoll
+	}
+	return time.Second
+}
+
+func (w *Worker) q() *db.Queries { return db.New(w.Store.Pool) }
+
+// ExpBackoff returns base*2^(attempt-1) capped at maxD, with +-20% jitter.
 func ExpBackoff(base, maxD time.Duration) func(attempt int) time.Duration {
 	return func(attempt int) time.Duration {
 		d := maxD
@@ -113,131 +147,245 @@ func ExpBackoff(base, maxD time.Duration) func(attempt int) time.Duration {
 	}
 }
 
-// RevokeWorker revokes a grant at the provider and records the resulting state.
-type RevokeWorker struct {
-	river.WorkerDefaults[SpikeRevokeArgs]
-	DB       *pgxpool.Pool
-	Provider Provider
-	Guard    *guard.Guard // nil denies every revoke (fail closed)
-	Backoff  func(attempt int) time.Duration
+// job adapts a Worker method to a River worker with our backoff.
+type job[T river.JobArgs] struct {
+	river.WorkerDefaults[T]
+	w  *Worker
+	fn func(context.Context, T) error
 }
 
-// NextRetry schedules the next attempt using the configured backoff.
-func (w *RevokeWorker) NextRetry(j *river.Job[SpikeRevokeArgs]) time.Time {
-	return time.Now().Add(w.Backoff(j.Attempt))
+func (j *job[T]) Work(ctx context.Context, rj *river.Job[T]) error { return j.fn(ctx, rj.Args) }
+
+func (j *job[T]) NextRetry(rj *river.Job[T]) time.Time {
+	return time.Now().Add(j.w.backoff(rj.Attempt))
 }
 
-// Work revokes the grant's edge: guard first (T-24, no provider call on deny),
-// then provider Revoke, then readback; REVOKED only when readback proves the
-// edge absent (CORE-005, T-26). Guard denials and permanent errors record a
-// reason code and cancel the job.
-func (w *RevokeWorker) Work(ctx context.Context, j *river.Job[SpikeRevokeArgs]) error {
-	id := j.Args.GrantID
-	var edge string
-	var res []string
-	if err := w.DB.QueryRow(ctx, `SELECT coalesce(edge_key,''), coalesce(resource_keys,'{}') FROM spike_grants WHERE id=$1`, id).Scan(&edge, &res); err != nil {
+// NewClient builds the worker-side River client with every job registered and,
+// when ReconcileEvery > 0, the periodic reconcile and discover ticks.
+func (w *Worker) NewClient() (*river.Client[pgx.Tx], error) {
+	workers := river.NewWorkers()
+	river.AddWorker(workers, &job[ProvisionArgs]{w: w, fn: func(ctx context.Context, a ProvisionArgs) error {
+		return w.Provision(ctx, a.GrantID)
+	}})
+	river.AddWorker(workers, &job[RevokeArgs]{w: w, fn: func(ctx context.Context, a RevokeArgs) error {
+		return w.Revoke(ctx, a.GrantID, a.Op)
+	}})
+	river.AddWorker(workers, &job[RecoverOperationArgs]{w: w, fn: func(ctx context.Context, a RecoverOperationArgs) error {
+		return w.Recover(ctx, a.OperationID)
+	}})
+	river.AddWorker(workers, &job[ReconcileArgs]{w: w, fn: func(ctx context.Context, _ ReconcileArgs) error {
+		_, err := w.Reconcile(ctx, river.ClientFromContext[pgx.Tx](ctx))
 		return err
+	}})
+	river.AddWorker(workers, &job[DiscoverArgs]{w: w, fn: func(ctx context.Context, _ DiscoverArgs) error {
+		return w.Discover(ctx)
+	}})
+	maxWorkers := w.MaxWorkers
+	if maxWorkers <= 0 {
+		maxWorkers = 10
 	}
-	if err := w.Guard.AuthorizeOwnedRevocation(ctx, res, edge); err != nil {
-		return w.hold(ctx, id, ReasonRevokeGuardDenied, err)
+	cfg := &river.Config{
+		Workers:                     workers,
+		Queues:                      map[string]river.QueueConfig{river.QueueDefault: {MaxWorkers: maxWorkers}},
+		JobTimeout:                  w.JobTimeout,
+		RescueStuckJobsAfter:        w.RescueAfter,
+		DiscardedJobRetentionPeriod: w.DiscardedRetention,
+		FetchPollInterval:           200 * time.Millisecond,
+		ErrorHandler:                DeadLetterHook{Pool: w.Store.Pool, OnDeadLetter: w.OnDeadLetter},
+		Logger:                      w.Log,
 	}
-	if err := w.Provider.Revoke(ctx, edge); err != nil {
-		if errors.Is(err, ErrPermanent) {
-			return w.hold(ctx, id, ReasonRevokePermanent, err)
+	if w.ReconcileEvery > 0 {
+		// In-memory, leader-elected, not durable: RunOnStart plus the SQL
+		// detector cover restarts and stalls (ADR-0004 item 4).
+		every := river.PeriodicInterval(w.ReconcileEvery)
+		opts := &river.PeriodicJobOpts{RunOnStart: true}
+		cfg.PeriodicJobs = []*river.PeriodicJob{
+			river.NewPeriodicJob(every, func() (river.JobArgs, *river.InsertOpts) { return ReconcileArgs{}, nil }, opts),
+			river.NewPeriodicJob(every, func() (river.JobArgs, *river.InsertOpts) { return DiscoverArgs{}, nil }, opts),
 		}
-		return err // transient: River retries via NextRetry, discards after MaxAttempts
 	}
-	absent, err := w.Provider.VerifyRevoke(ctx, edge)
-	switch {
-	case err != nil:
-		return err // readback failed: retry, not REVOKED
-	case !absent:
-		return fmt.Errorf("%w: %q", ErrStillPresent, edge)
-	}
-	_, err = w.DB.Exec(ctx, `UPDATE spike_grants SET state=$2, revoked_at=now() WHERE id=$1`, id, StateRevoked)
-	return err
+	return river.NewClient(riverpgxv5.New(w.Store.Pool), cfg)
 }
 
-// hold records reason and cancels the job: it needs a human, not an endless
-// retry loop. State is left alone (ACTIVE/EXPIRED/REVOKE_OVERDUE) so the
-// overdue detector keeps seeing the grant.
-func (w *RevokeWorker) hold(ctx context.Context, id, reason string, cause error) error {
-	if _, err := w.DB.Exec(ctx, `UPDATE spike_grants SET reason=$2 WHERE id=$1 AND state<>'REVOKED'`, id, reason); err != nil {
-		return err
-	}
-	return river.JobCancel(cause)
-}
-
-// DeadLetterHook is a river.ErrorHandler that fires OnDeadLetter when the
-// failing attempt is the last one (the job moves to `discarded`).
+// DeadLetterHook is a river.ErrorHandler: when the failing attempt is the last
+// one (the job becomes `discarded`) it archives the job to job_dead_letters.
+// The reconciler's SQL sweep also archives rescuer-discarded jobs, which never
+// reach this hook.
 type DeadLetterHook struct {
+	Pool         *pgxpool.Pool
 	OnDeadLetter func(*rivertype.JobRow, error)
 }
 
-// HandleError calls OnDeadLetter when the failed attempt was the last one.
-func (h DeadLetterHook) HandleError(_ context.Context, j *rivertype.JobRow, err error) *river.ErrorHandlerResult {
-	if j.Attempt >= j.MaxAttempts && h.OnDeadLetter != nil {
+// HandleError archives on the final, non-cancelling attempt.
+func (h DeadLetterHook) HandleError(ctx context.Context, j *rivertype.JobRow, err error) *river.ErrorHandlerResult {
+	var cancel *river.JobCancelError
+	if j.Attempt < j.MaxAttempts || errors.As(err, &cancel) {
+		return nil
+	}
+	if h.Pool != nil {
+		errs, _ := json.Marshal(append(j.Errors, rivertype.AttemptError{At: time.Now(), Attempt: j.Attempt, Error: err.Error()}))
+		_ = db.New(h.Pool).ArchiveDeadLetter(ctx, db.ArchiveDeadLetterParams{RiverJobID: j.ID, Kind: j.Kind,
+			Args: j.EncodedArgs, Errors: errs}) // best effort: the reconciler sweep is authoritative
+	}
+	if h.OnDeadLetter != nil {
 		h.OnDeadLetter(j, err)
 	}
 	return nil
 }
 
 // HandlePanic treats a panic as an ordinary error for dead-letter purposes.
-func (h DeadLetterHook) HandlePanic(ctx context.Context, j *rivertype.JobRow, _ any, _ string) *river.ErrorHandlerResult {
-	return h.HandleError(ctx, j, errors.New("panic"))
+func (h DeadLetterHook) HandlePanic(ctx context.Context, j *rivertype.JobRow, v any, _ string) *river.ErrorHandlerResult {
+	return h.HandleError(ctx, j, fmt.Errorf("panic: %v", v))
 }
 
-// DeadLettered counts grants with a discarded (retries exhausted) job: metric
-// jobs_deadlettered. Pure SQL on river_job, so it also sees jobs the rescuer
-// discards (which never reach DeadLetterHook). River OSS has no DLQ.
-func DeadLettered(ctx context.Context, db *pgxpool.Pool) (n int, err error) {
-	err = db.QueryRow(ctx, `SELECT count(DISTINCT args->>'grant_id') FROM river_job WHERE kind='revoke_grant' AND state='discarded'`).Scan(&n)
-	return
+// guardReason maps a guard denial to the most severe reason code. Anything
+// unrecognised fails closed as OWNERSHIP_UNKNOWN.
+func guardReason(err error) domain.ReasonCode {
+	switch {
+	case errors.Is(err, guard.ErrProtectedTerraform):
+		return domain.ReasonProtectedTerraform
+	case errors.Is(err, guard.ErrEvidenceStale):
+		return domain.ReasonEvidenceStale
+	case errors.Is(err, guard.ErrOwnershipUnknown):
+		return domain.ReasonOwnershipUnknown
+	case errors.Is(err, guard.ErrEdgeExists):
+		return domain.ReasonAlreadyHasAccess
+	case errors.Is(err, guard.ErrScopeMismatch):
+		return domain.ReasonScopeConflict
+	}
+	return domain.ReasonOwnershipUnknown
 }
 
-// Options configures NewClient.
-type Options struct {
-	Provider       Provider
-	Guard          *guard.Guard                    // nil denies every revoke (fail closed)
-	Backoff        func(attempt int) time.Duration // default ExpBackoff(5s, 10m)
-	ReconcileEvery time.Duration                   // 0 = no periodic reconciler
-	Grace          time.Duration                   // overdue = expires_at + Grace
-	JobTimeout     time.Duration                   // 0 = river default (1m); -1 = none
-	RescueAfter    time.Duration                   // 0 = river default (1h)
-	OnDeadLetter   func(*rivertype.JobRow, error)
-	InsertOnly     bool // no queues/workers: enqueue only
-	MaxWorkers     int  // default 10
+func policyReason(err error) domain.ReasonCode {
+	if errors.Is(err, policy.ErrPolicyError) {
+		return domain.ReasonPolicyEvaluationError
+	}
+	return domain.ReasonPolicyDenied
 }
 
-// NewClient builds a River client with the revoke and reconcile workers registered.
-func NewClient(db *pgxpool.Pool, o Options) (*river.Client[pgx.Tx], error) {
-	if o.Backoff == nil {
-		o.Backoff = ExpBackoff(5*time.Second, 10*time.Minute)
+// view is what the audit chain digests for a grant before/after a change.
+type view struct {
+	State   string  `json:"state"`
+	Version int32   `json:"version"`
+	Reason  *string `json:"reason_code"`
+}
+
+func viewOf(g db.Grant) view { return view{g.State, g.Version, g.ReasonCode} }
+
+// move is one audited, emitted grant transition inside the caller's tx. It
+// locks the grant row first so audit seq allocation cannot race.
+func (w *Worker) move(ctx context.Context, q *db.Queries, id uuid.UUID, version int32, ev domain.Event, by domain.ActorKind,
+	origin string, p postgres.GrantPatch, decision *uuid.UUID) (db.Grant, error) {
+	cur, err := q.GetGrantForUpdate(ctx, id)
+	if err != nil {
+		return db.Grant{}, err
 	}
-	if o.MaxWorkers == 0 {
-		o.MaxWorkers = 10
+	ng, err := postgres.TransitionGrant(ctx, q, id, version, ev, by, p)
+	if err != nil {
+		return db.Grant{}, err
 	}
-	workers := river.NewWorkers()
-	river.AddWorker(workers, &RevokeWorker{DB: db, Provider: o.Provider, Guard: o.Guard, Backoff: o.Backoff})
-	river.AddWorker(workers, &ReconcileWorker{DB: db, Grace: o.Grace})
-	cfg := &river.Config{
-		Workers:              workers,
-		JobTimeout:           o.JobTimeout,
-		RescueStuckJobsAfter: o.RescueAfter,
-		FetchPollInterval:    100 * time.Millisecond,
-		ErrorHandler:         DeadLetterHook{OnDeadLetter: o.OnDeadLetter},
+	reason := ""
+	if ng.ReasonCode != nil {
+		reason = *ng.ReasonCode
 	}
-	if !o.InsertOnly {
-		cfg.Queues = map[string]river.QueueConfig{river.QueueDefault: {MaxWorkers: o.MaxWorkers}}
+	if _, err := audit.Append(ctx, q, audit.Event{EntityType: "grant", EntityID: id, Action: "grant." + string(ev),
+		ActorKind: by, Origin: origin, Before: viewOf(cur), After: viewOf(ng), DecisionID: decision,
+		CorrelationID: id.String(), Reason: reason, OccurredAt: w.now()}); err != nil {
+		return db.Grant{}, err
 	}
-	if o.ReconcileEvery > 0 {
-		// In-memory, leader-elected, NOT durable: lost ticks are not replayed.
-		// RunOnStart + Startup() cover restarts; the SQL detector covers stalls.
-		cfg.PeriodicJobs = []*river.PeriodicJob{river.NewPeriodicJob(
-			river.PeriodicInterval(o.ReconcileEvery),
-			func() (river.JobArgs, *river.InsertOpts) { return SpikeReconcileArgs{}, nil },
-			&river.PeriodicJobOpts{RunOnStart: true},
-		)}
+	_, err = audit.Emit(ctx, q, audit.Message{Topic: audit.TopicGrantStateChanged, Key: id.String(),
+		Payload: map[string]any{"grant_id": id, "from": cur.State, "to": ng.State, "reason": reason}})
+	return ng, err
+}
+
+func reasonPtr(r domain.ReasonCode) *domain.ReasonCode { return &r }
+
+// hold records reason without a state change, emits an alert on topic and
+// cancels the job: it needs a human, not an endless retry loop. The state
+// stays detector-visible.
+func (w *Worker) hold(ctx context.Context, id uuid.UUID, reason domain.ReasonCode, topic string, cause error) error {
+	err := w.Store.InTx(ctx, func(ctx context.Context, _ pgx.Tx, q *db.Queries) error {
+		return w.setReason(ctx, q, id, reason, topic, cause)
+	})
+	if err != nil {
+		return err
 	}
-	return river.NewClient(riverpgxv5.New(db), cfg)
+	w.log().Warn("grant held", "grant_id", id, "reason", reason, "error", cause)
+	return river.JobCancel(fmt.Errorf("%s: %w", reason, cause))
+}
+
+func (w *Worker) setReason(ctx context.Context, q *db.Queries, id uuid.UUID, reason domain.ReasonCode, topic string, cause error) error {
+	cur, err := q.GetGrantForUpdate(ctx, id)
+	if err != nil {
+		return err
+	}
+	r := string(reason)
+	ng, err := q.SetGrantReason(ctx, db.SetGrantReasonParams{ReasonCode: &r, ID: id, Version: cur.Version})
+	if err != nil {
+		return err
+	}
+	if _, err := audit.Append(ctx, q, audit.Event{EntityType: "grant", EntityID: id, Action: "grant.hold",
+		ActorKind: domain.ActorWorker, Origin: audit.OriginWorker, Before: viewOf(cur), After: viewOf(ng),
+		CorrelationID: id.String(), Reason: r, OccurredAt: w.now()}); err != nil {
+		return err
+	}
+	_, err = audit.Emit(ctx, q, audit.Message{Topic: topic, Key: id.String(),
+		Payload: map[string]any{"grant_id": id, "state": ng.State, "reason": r, "error": cause.Error()}})
+	return err
+}
+
+// target resolves the provider and the canonical target of a grant. Resource
+// keys are the server-side canonical parents, never caller input (T-31).
+func (w *Worker) target(ctx context.Context, q *db.Queries, g db.Grant) (providers.Provider, providers.Target, db.Request, domain.Entitlement, error) {
+	var ent domain.Entitlement
+	req, err := q.GetRequest(ctx, g.RequestID)
+	if err != nil {
+		return nil, providers.Target{}, req, ent, err
+	}
+	if err := json.Unmarshal(g.Entitlement, &ent); err != nil {
+		return nil, providers.Target{}, req, ent, err
+	}
+	parents, err := q.EdgeParents(ctx, g.EdgeKey)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, providers.Target{}, req, ent, err
+	}
+	t := providers.Target{Provider: domain.ProviderKind(g.Provider), EdgeKey: g.EdgeKey, ResourceKeys: parents,
+		PrincipalID: req.BeneficiaryID.String()}
+	p := w.Providers[t.Provider]
+	if p == nil {
+		return nil, t, req, ent, fmt.Errorf("%w: %s", errNoProvider, g.Provider)
+	}
+	return p, t, req, ent, nil
+}
+
+// operation builds the provider Operation for a stored op row (zero row: a
+// readback-only operation with no stored identity).
+func (w *Worker) operation(op db.ProviderOperation, kind providers.OpKind, t providers.Target, ent domain.Entitlement, g db.Grant) providers.Operation {
+	o := providers.Operation{ID: op.ID, Kind: kind, Target: t, Entitlement: ent, ApprovedDiffHash: g.ApprovedDiffHash,
+		PrincipalID: t.PrincipalID, Origin: audit.OriginWorker, Timeout: w.JobTimeout,
+		RetryClass: providers.RetryTransient, CorrelationID: g.ID.String()}
+	if op.ExpectedPreHash != nil {
+		o.Precondition.Hash = *op.ExpectedPreHash
+	}
+	return o
+}
+
+func jsonb(v any) []byte {
+	b, err := json.Marshal(v, json.Deterministic(true))
+	if err != nil {
+		return []byte(`{}`)
+	}
+	return b
+}
+
+func ptr[T any](v T) *T { return &v }
+
+func noRows(err error) bool { return errors.Is(err, pgx.ErrNoRows) }
+
+// missing cancels a job whose grant or operation row no longer exists.
+func missing(err error) error {
+	if noRows(err) {
+		return river.JobCancel(fmt.Errorf("%w: %w", domain.ErrNotFound, err))
+	}
+	return err
 }

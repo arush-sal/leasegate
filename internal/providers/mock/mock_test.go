@@ -1,0 +1,144 @@
+package mock_test
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/arush-sal/leasegate/internal/domain"
+	"github.com/arush-sal/leasegate/internal/providers"
+	"github.com/arush-sal/leasegate/internal/providers/mock"
+)
+
+var _ providers.Provider = (*mock.Provider)(nil)
+
+func op(kind providers.OpKind, edge string) providers.Operation {
+	return providers.Operation{ID: uuid.New(), Kind: kind, PrincipalID: "u1",
+		Target:      providers.Target{Provider: domain.ProviderMock, EdgeKey: edge, PrincipalID: "u1"},
+		Entitlement: domain.Entitlement{Kind: "repo", Permission: "read"}}
+}
+
+func TestApplyVerifyRevokeIdempotent(t *testing.T) {
+	ctx := context.Background()
+	p := mock.New("")
+	o := op(providers.OpApply, "e1")
+	if s, _ := p.Inspect(ctx, o.Target); s.Present {
+		t.Fatal("edge present before apply")
+	}
+	for i, want := range []providers.Outcome{providers.OutcomeApplied, providers.OutcomeNoopAlreadyPresent} {
+		r, err := p.Apply(ctx, o)
+		if err != nil || r.Outcome != want {
+			t.Fatalf("apply %d: %v %v, want %s", i, r, err, want)
+		}
+	}
+	v, err := p.VerifyApply(ctx, o)
+	if err != nil || !v.Present || !v.MatchesExpected || v.Observed.Hash == "" {
+		t.Fatalf("verify apply %+v %v", v, err)
+	}
+	if _, err := p.Revoke(ctx, op(providers.OpRevoke, "e1")); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := p.VerifyRevoke(ctx, o); v.Present {
+		t.Fatal("still present after revoke")
+	}
+	if p.Calls("Apply") != 2 || p.Calls("Revoke") != 1 {
+		t.Fatalf("calls apply=%d revoke=%d", p.Calls("Apply"), p.Calls("Revoke"))
+	}
+}
+
+func TestHooks(t *testing.T) {
+	ctx := context.Background()
+	p := mock.New("")
+	o := op(providers.OpApply, "e2")
+
+	boom := errors.New("503")
+	p.FailNext("Apply", boom)
+	if _, err := p.Apply(ctx, o); !errors.Is(err, boom) {
+		t.Fatalf("FailNext: %v", err)
+	}
+	var after int
+	p.AfterApply = func(providers.Operation) { after++ }
+	if _, err := p.Apply(ctx, o); err != nil || after != 1 {
+		t.Fatalf("AfterApply: %v after=%d", err, after)
+	}
+
+	p.ReadbackLag(2)
+	for range 2 {
+		if v, _ := p.VerifyApply(ctx, o); v.Present {
+			t.Fatal("lagged readback must still show the old (absent) state")
+		}
+	}
+	if v, _ := p.VerifyApply(ctx, o); !v.Present {
+		t.Fatal("lag must end")
+	}
+
+	before, _ := p.Inspect(ctx, o.Target)
+	p.AttrDrift("e2")
+	drifted, _ := p.Inspect(ctx, o.Target)
+	if drifted.Hash == before.Hash {
+		t.Fatal("AttrDrift must change the readback hash")
+	}
+	if v, _ := p.VerifyApply(ctx, o); v.MatchesExpected {
+		t.Fatal("drifted edge must not match expected")
+	}
+
+	p.Outcome(providers.OutcomeInvited)
+	inv := op(providers.OpApply, "e3")
+	if r, err := p.Apply(ctx, inv); err != nil || r.Outcome != providers.OutcomeInvited || r.InvitationID == "" {
+		t.Fatalf("invite: %+v %v", r, err)
+	}
+	if v, _ := p.VerifyApply(ctx, inv); v.Present {
+		t.Fatal("unaccepted invite must not be present")
+	}
+	p.Accept("e3")
+	if v, _ := p.VerifyApply(ctx, inv); !v.Present || !v.MatchesExpected {
+		t.Fatal("accepted invite must be present")
+	}
+
+	p.Seed("e4", map[string]string{"permission": "admin"})
+	if s, _ := p.Inspect(ctx, providers.Target{EdgeKey: "e4"}); !s.Present {
+		t.Fatal("seeded edge must be present")
+	}
+}
+
+// State persists through the JSON file so a killed worker process and the
+// test share it (T-25).
+func TestFileStateSharedAcrossInstances(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "mock.json")
+	a := mock.New(path)
+	a.Delay("Revoke", time.Millisecond) // persisted with the rest of the state
+	a.AddResource("s", providers.Resource{Key: "mock/s/repo/r", Kind: "resource", Tags: map[string]string{"t": "v"}})
+	if _, err := a.Apply(ctx, op(providers.OpApply, "e5")); err != nil {
+		t.Fatal(err)
+	}
+	b := mock.New(path)
+	if s, _ := b.Inspect(ctx, providers.Target{EdgeKey: "e5"}); !s.Present {
+		t.Fatal("second instance does not see the first one's write")
+	}
+	if b.Calls("Apply") != 1 {
+		t.Fatalf("apply count %d, want 1 across instances", b.Calls("Apply"))
+	}
+	rs, err := b.Discover(ctx, providers.Scope{Provider: domain.ProviderMock, ScopeKey: "s"})
+	if err != nil || len(rs) != 1 || rs[0].Tags["t"] != "v" {
+		t.Fatalf("discover %v %v", rs, err)
+	}
+}
+
+func TestPlanCarriesApprovedHash(t *testing.T) {
+	p := mock.New("")
+	req := providers.ApprovedRequest{GrantID: uuid.New(), ApprovedDiffHash: "sha256:x",
+		Target: providers.Target{EdgeKey: "e6", PrincipalID: "u1"}, Entitlement: domain.Entitlement{Kind: "repo", Permission: "read"}}
+	pl, err := p.Plan(context.Background(), req, providers.ObservedState{})
+	if err != nil || len(pl.Operations) != 1 || pl.Operations[0].ApprovedDiffHash != "sha256:x" || len(pl.Rollback) != 1 {
+		t.Fatalf("plan %+v %v", pl, err)
+	}
+	ev, err := p.Preflight(context.Background(), pl)
+	if err != nil || ev.Digest == "" || ev.Observed.Present {
+		t.Fatalf("preflight %+v %v", ev, err)
+	}
+}

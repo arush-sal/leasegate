@@ -28,6 +28,7 @@ func TestArgsContract(t *testing.T) {
 		{jobs.RevokeArgs{GrantID: id, Op: jobs.RevokeExpire}, "revoke_grant", 1, `{"grant_id":"` + id.String() + `","op":"expire"}`},
 		{jobs.RecoverOperationArgs{OperationID: id}, "recover_operation", 1, `{"operation_id":"` + id.String() + `"}`},
 		{jobs.ReconcileArgs{}, "reconcile", 1, `{}`},
+		{jobs.DiscoverArgs{}, "discover_scope", 3, `{}`},
 	} {
 		if c.args.Kind() != c.kind {
 			t.Errorf("%T kind %q, want %q", c.args, c.args.Kind(), c.kind)

@@ -1,232 +1,77 @@
 //go:build integration
 
-// Package riverit proves the River OSS + PostgreSQL durable-job spike
-// (spec S8, CORE-006, OPS-001, T-25). Each test gets its own database.
+// Package riverit proves LeaseGate's durable jobs on River OSS + PostgreSQL
+// 18.7 against the real schema (ADR-0004, spec 8.3, CORE-005..007, T-24/25/26).
+// Each test gets its own database; the provider is the mock.
 package riverit
 
 import (
 	"context"
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
-	"github.com/riverqueue/river/riverdriver/riverpgxv5"
-	"github.com/riverqueue/river/rivermigrate"
 	"github.com/riverqueue/river/rivertype"
 
-	"github.com/arush-sal/leasegate/internal/guard"
+	"github.com/arush-sal/leasegate/internal/domain"
 	"github.com/arush-sal/leasegate/internal/jobs"
+	"github.com/arush-sal/leasegate/internal/jobs/jobstest"
+	"github.com/arush-sal/leasegate/internal/providers"
 )
 
-const envDSN = "LEASEGATE_TEST_DATABASE_URL"
+var ctx = context.Background()
 
-var seq int
-
-// newDB creates an isolated database, installs River + spike schema, returns pool and DSN.
-func newDB(t *testing.T) (*pgxpool.Pool, string) {
+// activate provisions a grant to ACTIVE synchronously.
+func activate(t *testing.T, e *jobstest.Env, w *jobs.Worker, edge string, dur time.Duration) uuid.UUID {
 	t.Helper()
-	dsn := os.Getenv(envDSN)
-	if dsn == "" {
-		t.Skip(envDSN + " not set")
+	g := e.Grant(edge, dur)
+	if err := w.Provision(ctx, g.ID); err != nil {
+		t.Fatal(err)
 	}
-	ctx := context.Background()
-	admin, err := pgx.Connect(ctx, dsn)
+	if s, r := e.State(g.ID); s != string(domain.GrantActive) {
+		t.Fatalf("grant %s %s (%s), want ACTIVE", g.ID, s, r)
+	}
+	return g.ID
+}
+
+func insertClient(t *testing.T, e *jobstest.Env) *river.Client[pgx.Tx] {
+	t.Helper()
+	c, err := jobs.NewInsertClient(e.Pool)
 	if err != nil {
 		t.Fatal(err)
 	}
-	seq++
-	name := fmt.Sprintf("lgt_%d_%d", os.Getpid(), seq)
-	if _, err := admin.Exec(ctx, "CREATE DATABASE "+name); err != nil {
-		t.Fatal(err)
-	}
-	cfg, _ := pgxpool.ParseConfig(dsn)
-	cfg.ConnConfig.Database = name
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		pool.Close()
-		admin.Exec(ctx, "DROP DATABASE IF EXISTS "+name+" WITH (FORCE)") //nolint:errcheck
-		admin.Close(ctx)
-	})
-	m, err := rivermigrate.New(riverpgxv5.New(pool), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := m.Migrate(ctx, rivermigrate.DirectionUp, nil); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, jobs.SchemaSQL); err != nil {
-		t.Fatal(err)
-	}
-	u, _ := url.Parse(dsn)
-	u.Path = "/" + name
-	return pool, u.String()
+	return c
 }
 
-// fakeProvider records calls in the DB (survives process death). Idempotent via readback.
-type fakeProvider struct {
-	db      *pgxpool.Pool
-	mu      sync.Mutex
-	failFor map[string]int   // transient failures before success
-	perm    map[string]error // permanent error per grant
-	always  map[string]bool  // always transient-fail
-	persist map[string]bool  // Revoke returns nil but the edge stays (T-26)
-	order   []string
-	hang    bool // write then block forever (crash simulation)
+func jobState(e *jobstest.Env, kind string) string {
+	return e.Str(`SELECT state::text FROM river_job WHERE kind = $1 ORDER BY id DESC LIMIT 1`, kind)
 }
 
-// Edge key == grant ID in these tests (addGrant), so per-grant maps still apply.
-func (p *fakeProvider) Revoke(ctx context.Context, id string) error {
-	p.mu.Lock()
-	p.order = append(p.order, id)
-	if err := p.perm[id]; err != nil {
-		p.mu.Unlock()
-		return err
-	}
-	if p.always[id] {
-		p.mu.Unlock()
-		return errors.New("503 provider unavailable")
-	}
-	if p.failFor[id] > 0 {
-		p.failFor[id]--
-		p.mu.Unlock()
-		return errors.New("429 throttled")
-	}
-	p.mu.Unlock()
-	var n int
-	p.db.QueryRow(ctx, `SELECT count(*) FROM spike_provider_calls WHERE grant_id=$1 AND kind='write'`, id).Scan(&n)
-	if n > 0 { // readback says already removed: no second mutation
-		_, err := p.db.Exec(ctx, `INSERT INTO spike_provider_calls(grant_id,kind) VALUES($1,'readback')`, id)
-		return err
-	}
-	if _, err := p.db.Exec(ctx, `INSERT INTO spike_provider_calls(grant_id,kind) VALUES($1,'write')`, id); err != nil {
-		return err
-	}
-	if p.hang {
-		select {} // remote write done, process dies before DB success
-	}
-	return nil
-}
-
-func (p *fakeProvider) VerifyRevoke(ctx context.Context, id string) (bool, error) {
-	p.mu.Lock()
-	persist := p.persist[id]
-	p.mu.Unlock()
-	var n int
-	err := p.db.QueryRow(ctx, `SELECT count(*) FROM spike_provider_calls WHERE grant_id=$1 AND kind='write'`, id).Scan(&n)
-	return !persist && n > 0, err
-}
-
-func (p *fakeProvider) calls(t *testing.T, id, kind string) (n int) {
-	t.Helper()
-	if err := p.db.QueryRow(context.Background(), `SELECT count(*) FROM spike_provider_calls WHERE grant_id=$1 AND kind=$2`, id, kind).Scan(&n); err != nil {
-		t.Fatal(err)
-	}
-	return
-}
-
-// fakeStore is the guard's ownership registry: every key fresh CONFIRMED_NON_TF
-// and every edge broker-owned and removable, unless listed.
-type fakeStore struct{ protected, notOwned map[string]bool }
-
-func (s fakeStore) TerraformEvidence(_ context.Context, k string) (guard.Evidence, bool, error) {
-	st := guard.ConfirmedNonTerraform
-	if s.protected[k] {
-		st = guard.ProtectedTerraform
-	}
-	return guard.Evidence{Status: st, VerifiedAt: time.Now().Add(-time.Minute)}, true, nil
-}
-
-func (s fakeStore) Edge(_ context.Context, k string) (guard.Edge, bool, error) {
-	return guard.Edge{BrokerCreated: !s.notOwned[k], Removable: true}, true, nil
-}
-
-// EdgeParents is the store-owned canonical parent set; test grants are seeded with
-// resource_keys = ['res:'||edge_key], so the canonical parent of edge k is "res:"+k.
-func (s fakeStore) EdgeParents(_ context.Context, k string) ([]string, bool, error) {
-	return []string{"res:" + k}, true, nil
-}
-
-func newGuard(t testing.TB, s fakeStore) *guard.Guard {
-	t.Helper()
-	g, err := guard.New(s, time.Hour, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return g
-}
-
-func start(t *testing.T, c *river.Client[pgx.Tx]) {
-	t.Helper()
-	if err := c.Start(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		c.Stop(ctx) //nolint:errcheck
-	})
-}
-
-func eventually(t *testing.T, d time.Duration, what string, f func() bool) time.Duration {
-	t.Helper()
-	t0 := time.Now()
-	for time.Since(t0) < d {
-		if f() {
-			return time.Since(t0)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	t.Fatalf("timeout %v waiting for %s", d, what)
-	return 0
-}
-
-func str(t *testing.T, db *pgxpool.Pool, q string, args ...any) string {
-	t.Helper()
-	var s string
-	if err := db.QueryRow(context.Background(), q, args...).Scan(&s); err != nil {
-		return ""
-	}
-	return s
-}
-
-func addGrant(t *testing.T, db *pgxpool.Pool, id, state string, expires time.Duration) {
-	t.Helper()
-	if _, err := db.Exec(context.Background(), `INSERT INTO spike_grants(id,state,expires_at,edge_key,resource_keys) VALUES($1,$2,now()+$3::interval,$1,ARRAY['res:'||$1])`, id, state, expires.String()); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func jobCount(t *testing.T, db *pgxpool.Pool) (n int) {
-	t.Helper()
-	db.QueryRow(context.Background(), `SELECT count(*) FROM river_job WHERE kind='revoke_grant'`).Scan(&n)
-	return
-}
-
-// 1. Transactional enqueue: job and domain row commit or roll back together.
+// Transactional enqueue: grant row and job commit or roll back together, and
+// the committed job runs to a verified ACTIVE grant.
 func TestTransactionalEnqueue(t *testing.T) {
-	db, _ := newDB(t)
-	ctx := context.Background()
-	c, err := jobs.NewClient(db, jobs.Options{InsertOnly: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	enqueue := func(id string, commit bool) {
-		tx, _ := db.Begin(ctx)
-		tx.Exec(ctx, `INSERT INTO spike_grants(id,state,expires_at,edge_key,resource_keys) VALUES($1,'ACTIVE',now(),$1,ARRAY['res:'||$1])`, id)
-		tx.Exec(ctx, `INSERT INTO spike_outbox(grant_id,event) VALUES($1,'revoke')`, id)
-		if _, err := c.InsertTx(ctx, tx, jobs.SpikeRevokeArgs{GrantID: id, Op: "revoke"}, nil); err != nil {
+	e := jobstest.New(t, "")
+	edge := e.ManageableEdge("tx")
+	c := insertClient(t, e)
+	for _, commit := range []bool{false, true} {
+		tx, err := e.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		g, err := jobstest.InsertApproved(ctx, e.Q.WithTx(tx), e.User, edge, time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.InsertTx(ctx, tx, jobs.ProvisionArgs{GrantID: g.ID}, nil); err != nil {
 			t.Fatal(err)
 		}
 		if commit {
@@ -238,456 +83,636 @@ func TestTransactionalEnqueue(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	enqueue("g-rollback", false)
-	if n := jobCount(t, db); n != 0 {
-		t.Fatalf("rollback left %d jobs", n)
+	if n := e.Count(`SELECT count(*) FROM grants`); n != 1 {
+		t.Fatalf("%d grants, want 1 (rollback left a row)", n)
 	}
-	if s := str(t, db, `SELECT id FROM spike_grants WHERE id='g-rollback'`); s != "" {
-		t.Fatal("rollback left domain row")
+	if n := e.Count(`SELECT count(*) FROM river_job WHERE kind = 'provision_grant'`); n != 1 {
+		t.Fatalf("%d jobs, want 1", n)
 	}
-	enqueue("g-commit", true)
-	if n := jobCount(t, db); n != 1 {
-		t.Fatalf("commit: %d jobs", n)
-	}
-	// The committed job is durable and runs once a worker exists.
-	p := &fakeProvider{db: db}
-	w, _ := jobs.NewClient(db, jobs.Options{Guard: newGuard(t, fakeStore{}), Provider: p})
-	start(t, w)
-	eventually(t, 10*time.Second, "grant revoked", func() bool {
-		return str(t, db, `SELECT state FROM spike_grants WHERE id='g-commit'`) == jobs.StateRevoked
-	})
-}
-
-// 2. Crash/restart: worker process is SIGKILLed mid-work (after the remote write,
-// before DB success, T-25); a new client rescues the job and completes it without
-// a second remote mutation.
-func TestCrashRestartRescue(t *testing.T) {
-	db, dsn := newDB(t)
-	ctx := context.Background()
-	addGrant(t, db, "g-crash", jobs.StateActive, -time.Minute)
-	ins, _ := jobs.NewClient(db, jobs.Options{InsertOnly: true})
-	if _, err := ins.Insert(ctx, jobs.SpikeRevokeArgs{GrantID: "g-crash", Op: "revoke"}, nil); err != nil {
-		t.Fatal(err)
-	}
-
-	cmd := exec.Command(os.Args[0], "-test.run=^TestHelperCrashWorker$", "-test.v")
-	cmd.Env = append(os.Environ(), "LG_HELPER=1", envDSN+"="+dsn)
-	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() }) //nolint:errcheck
-	p := &fakeProvider{db: db}
-	eventually(t, 20*time.Second, "A picked job and wrote remotely", func() bool {
-		return p.calls(t, "g-crash", "write") == 1 &&
-			str(t, db, `SELECT state FROM river_job WHERE kind='revoke_grant'`) == "running"
-	})
-	tKill := time.Now()
-	if err := cmd.Process.Kill(); err != nil {
-		t.Fatal(err)
-	}
-	cmd.Wait() //nolint:errcheck
-
-	b, err := jobs.NewClient(db, jobs.Options{Guard: newGuard(t, fakeStore{}), Provider: p, JobTimeout: 2 * time.Second, RescueAfter: 3 * time.Second, Backoff: jobs.ExpBackoff(100*time.Millisecond, time.Second)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	start(t, b)
-	d := eventually(t, 90*time.Second, "B completes rescued job", func() bool {
-		return str(t, db, `SELECT state FROM spike_grants WHERE id='g-crash'`) == jobs.StateRevoked
-	})
-	t.Logf("TIMING kill->completed by client B: %v (RescueStuckJobsAfter=3s, rescuer interval fixed 30s, leader TTL ~15s)", time.Since(tKill).Round(time.Millisecond))
-	_ = d
-	if w, r := p.calls(t, "g-crash", "write"), p.calls(t, "g-crash", "readback"); w != 1 || r != 1 {
-		t.Fatalf("writes=%d readbacks=%d, want 1/1 (no duplicate mutation)", w, r)
-	}
-	if a := str(t, db, `SELECT attempt::text FROM river_job WHERE kind='revoke_grant'`); a != "2" {
-		t.Fatalf("attempt=%s want 2", a)
+	id := uuid.MustParse(e.Str(`SELECT id::text FROM grants`))
+	jobstest.Start(t, e.Worker(jobstest.Fast))
+	e.WaitState(id, domain.GrantActive, 20*time.Second)
+	if n := e.Mock.Calls("Apply"); n != 1 {
+		t.Fatalf("Apply calls %d, want 1", n)
 	}
 }
 
-// Helper process for TestCrashRestartRescue: client A that blocks after the remote write.
-func TestHelperCrashWorker(t *testing.T) {
-	if os.Getenv("LG_HELPER") != "1" {
-		t.Skip("helper process")
-	}
-	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, os.Getenv(envDSN))
-	if err != nil {
-		t.Fatal(err)
-	}
-	a, err := jobs.NewClient(pool, jobs.Options{Guard: newGuard(t, fakeStore{}), Provider: &fakeProvider{db: pool, hang: true}, JobTimeout: -1, RescueAfter: 3 * time.Second})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := a.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
-	select {}
-}
-
-// 3a. Transient failures retry with custom backoff, then succeed.
-func TestRetryTransientThenSuccess(t *testing.T) {
-	db, _ := newDB(t)
-	addGrant(t, db, "g-retry", jobs.StateActive, -time.Minute)
-	p := &fakeProvider{db: db, failFor: map[string]int{"g-retry": 2}}
-	c, _ := jobs.NewClient(db, jobs.Options{Guard: newGuard(t, fakeStore{}), Provider: p, Backoff: jobs.ExpBackoff(2*time.Second, 10*time.Second)})
-	if _, err := c.Insert(context.Background(), jobs.SpikeRevokeArgs{GrantID: "g-retry", Op: "revoke"}, nil); err != nil {
-		t.Fatal(err)
-	}
-	start(t, c)
-	d := eventually(t, 60*time.Second, "revoked after retries", func() bool {
-		return str(t, db, `SELECT state FROM river_job`) == "completed"
-	})
-	// backoff 2s then 4s (+-20%) => at least ~4.8s total
-	// River's default policy would wait 1s then 16s (~17s): the upper bound makes
-	// this fail if our NextRetry is not used.
-	if d < 4*time.Second || d > 12*time.Second {
-		t.Fatalf("finished in %v, want 4s..12s (custom backoff not honoured)", d)
-	}
-	t.Logf("TIMING 2 transient failures (backoff ~2s,~4s) -> success: %v", d.Round(time.Millisecond))
-	if a := str(t, db, `SELECT attempt::text||'/'||state FROM river_job`); a != "3/completed" {
-		t.Fatalf("job %s want 3/completed", a)
-	}
-}
-
-// 3b. Permanent errors are cancelled immediately: one attempt, reason code, never BLOCKED.
-func TestPermanentErrorCancels(t *testing.T) {
-	db, _ := newDB(t)
-	addGrant(t, db, "g-denied", jobs.StateActive, -time.Minute)
-	p := &fakeProvider{db: db, perm: map[string]error{"g-denied": fmt.Errorf("AccessDenied: %w", jobs.ErrPermanent)}}
-	c, _ := jobs.NewClient(db, jobs.Options{Guard: newGuard(t, fakeStore{}), Provider: p})
-	c.Insert(context.Background(), jobs.SpikeRevokeArgs{GrantID: "g-denied", Op: "revoke"}, nil) //nolint:errcheck
-	start(t, c)
-	eventually(t, 10*time.Second, "job cancelled", func() bool {
-		return str(t, db, `SELECT state FROM river_job`) == "cancelled"
-	})
-	if a := str(t, db, `SELECT attempt::text FROM river_job`); a != "1" {
-		t.Fatalf("attempt=%s want 1 (no retries)", a)
-	}
-	// Revoke permanent failure must never be BLOCKED (that is pre-activation only).
-	if s := str(t, db, `SELECT state FROM spike_grants WHERE id='g-denied'`); s == jobs.StateBlocked || s == jobs.StateRevoked {
-		t.Fatalf("grant state %s", s)
-	}
-	if r := str(t, db, `SELECT reason FROM spike_grants WHERE id='g-denied'`); r != jobs.ReasonRevokePermanent {
-		t.Fatalf("reason %q", r)
-	}
-	// Still visible to the overdue detector once the grace elapses.
-	if ids, err := jobs.MarkOverdue(context.Background(), db, time.Second); err != nil || len(ids) != 1 {
-		t.Fatalf("detector ids=%v err=%v", ids, err)
-	}
-	// And reconcile does not re-enqueue a grant that needs human action.
-	ins, _ := jobs.NewClient(db, jobs.Options{InsertOnly: true})
-	if n, err := jobs.EnqueueExpired(context.Background(), db, ins); err != nil || n != 0 {
-		t.Fatalf("enqueue n=%d err=%v", n, err)
-	}
-}
-
-// Overdue grant + permanent error stays REVOKE_OVERDUE (spec 8.2 invariant 4).
-func TestPermanentErrorKeepsOverdue(t *testing.T) {
-	db, _ := newDB(t)
-	addGrant(t, db, "g-od", jobs.StateOverdue, -time.Hour)
-	p := &fakeProvider{db: db, perm: map[string]error{"g-od": fmt.Errorf("AccessDenied: %w", jobs.ErrPermanent)}}
-	c, _ := jobs.NewClient(db, jobs.Options{Guard: newGuard(t, fakeStore{}), Provider: p})
-	c.Insert(context.Background(), jobs.SpikeRevokeArgs{GrantID: "g-od", Op: "revoke"}, nil) //nolint:errcheck
-	start(t, c)
-	eventually(t, 10*time.Second, "job cancelled", func() bool { return str(t, db, `SELECT state FROM river_job`) == "cancelled" })
-	if s := str(t, db, `SELECT state FROM spike_grants WHERE id='g-od'`); s != jobs.StateOverdue {
-		t.Fatalf("grant state %s want REVOKE_OVERDUE", s)
-	}
-}
-
-// Detector errors are surfaced, not swallowed.
-func TestDetectorReportsErrors(t *testing.T) {
-	db, _ := newDB(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	errs := make(chan error, 8)
-	db.Close() // every MarkOverdue now fails
-	go func() { time.Sleep(300 * time.Millisecond); cancel() }()
-	jobs.RunOverdueDetector(ctx, db, time.Second, 50*time.Millisecond, nil, func(e error) { errs <- e }) //nolint:errcheck
-	if len(errs) == 0 {
-		t.Fatal("detector swallowed errors")
-	}
-}
-
-// Sub-microsecond grace must not break the interval cast.
-func TestMarkOverdueSubMicrosecondGrace(t *testing.T) {
-	db, _ := newDB(t)
-	addGrant(t, db, "g-sub", jobs.StateActive, -time.Minute)
-	if ids, err := jobs.MarkOverdue(context.Background(), db, 500*time.Microsecond); err != nil || len(ids) != 1 {
-		t.Fatalf("ids=%v err=%v", ids, err)
-	}
-}
-
-// A discarded revoke job is not re-enqueued every tick and counts once per grant.
-func TestDiscardedNotReenqueued(t *testing.T) {
-	db, _ := newDB(t)
-	ctx := context.Background()
-	addGrant(t, db, "g-d", jobs.StateOverdue, -time.Hour)
-	ins, _ := jobs.NewClient(db, jobs.Options{InsertOnly: true})
-	if _, err := db.Exec(ctx, `INSERT INTO river_job(state,args,kind,max_attempts,attempt,finalized_at,queue,priority)
-		VALUES('discarded','{"grant_id":"g-d","op":"revoke"}','revoke_grant',5,5,now(),'default',1)`); err != nil {
-		t.Fatal(err)
-	}
-	for range 3 {
-		if n, err := jobs.EnqueueExpired(ctx, db, ins); err != nil || n != 0 {
-			t.Fatalf("n=%d err=%v", n, err)
-		}
-	}
-	if n, _ := jobs.DeadLettered(ctx, db); n != 1 {
-		t.Fatalf("DeadLettered=%d want 1", n)
-	}
-	// A second discarded row for the same grant still counts as one grant.
-	if _, err := db.Exec(ctx, `INSERT INTO river_job(state,args,kind,max_attempts,attempt,finalized_at,queue,priority)
-		VALUES('discarded','{"grant_id":"g-d","op":"verify"}','revoke_grant',5,5,now(),'default',1)`); err != nil {
-		t.Fatal(err)
-	}
-	if n, _ := jobs.DeadLettered(ctx, db); n != 1 {
-		t.Fatalf("DeadLettered=%d want 1 distinct grant", n)
-	}
-}
-
-// 4. Duplicate events dedupe by (grant_id, op); different op or grant does not.
+// Duplicate events dedupe by args; different args do not.
 func TestUniqueDedupe(t *testing.T) {
-	db, _ := newDB(t)
-	ctx := context.Background()
-	c, _ := jobs.NewClient(db, jobs.Options{InsertOnly: true})
-	ins := func(id, op string) bool {
-		r, err := c.Insert(ctx, jobs.SpikeRevokeArgs{GrantID: id, Op: op}, nil)
+	e := jobstest.New(t, "")
+	c := insertClient(t, e)
+	a, b := uuid.New(), uuid.New()
+	ins := func(args river.JobArgs) bool {
+		r, err := c.Insert(ctx, args, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return r.UniqueSkippedAsDuplicate
 	}
-	if ins("g1", "revoke") || !ins("g1", "revoke") || !ins("g1", "revoke") {
-		t.Fatal("duplicate not skipped")
+	if ins(jobs.RevokeArgs{GrantID: a, Op: jobs.RevokeExpire}) || !ins(jobs.RevokeArgs{GrantID: a, Op: jobs.RevokeExpire}) {
+		t.Fatal("duplicate revoke not skipped")
 	}
-	if ins("g1", "verify") || ins("g2", "revoke") {
+	if ins(jobs.RevokeArgs{GrantID: a, Op: jobs.RevokeSurrender}) || ins(jobs.RevokeArgs{GrantID: b, Op: jobs.RevokeExpire}) {
 		t.Fatal("distinct args wrongly deduped")
 	}
-	if n := jobCount(t, db); n != 3 {
-		t.Fatalf("%d jobs want 3", n)
-	}
-	// Completed jobs still dedupe (default unique states include completed).
-	p := &fakeProvider{db: db}
-	addGrant(t, db, "g1", jobs.StateActive, -time.Minute)
-	w, _ := jobs.NewClient(db, jobs.Options{Guard: newGuard(t, fakeStore{}), Provider: p})
-	start(t, w)
-	eventually(t, 10*time.Second, "g1 revoked", func() bool { return str(t, db, `SELECT state FROM spike_grants WHERE id='g1'`) == jobs.StateRevoked })
-	eventually(t, 10*time.Second, "job row completed", func() bool {
-		return str(t, db, `SELECT state FROM river_job WHERE args->>'grant_id'='g1' AND args->>'op'='revoke'`) == "completed"
-	})
-	if !ins("g1", "revoke") {
-		t.Fatal("duplicate after completion created a job")
-	}
-	if n := jobCount(t, db); n != 3 {
-		t.Fatalf("%d jobs want 3", n)
+	if ins(jobs.ProvisionArgs{GrantID: a}) || !ins(jobs.ProvisionArgs{GrantID: a}) {
+		t.Fatal("duplicate provision not skipped")
 	}
 }
 
-// 5a. Overdue detection is pure SQL: works with no River client alive at all.
-func TestOverdueDetectorWithoutRiver(t *testing.T) {
-	db, _ := newDB(t)
-	ctx := context.Background()
-	addGrant(t, db, "g-future", jobs.StateActive, time.Hour)
-	addGrant(t, db, "g-in-grace", jobs.StateActive, -time.Second)
-	addGrant(t, db, "g-overdue", jobs.StateActive, -time.Minute)
-	ids, err := jobs.MarkOverdue(ctx, db, 30*time.Second)
-	if err != nil || len(ids) != 1 || ids[0] != "g-overdue" {
-		t.Fatalf("ids=%v err=%v", ids, err)
+// Happy path through River: provision -> ACTIVE (clock from verification),
+// periodic reconciler expires it -> REVOKED with readback proof; one write
+// each way; every row and the audit chain are consistent.
+func TestProvisionExpireRevoke(t *testing.T) {
+	e := jobstest.New(t, "")
+	edge := e.ManageableEdge("happy")
+	o := jobstest.Fast
+	o.ReconcileEvery = 500 * time.Millisecond
+	w := e.Worker(o)
+	g := e.Grant(edge, 2*time.Second)
+	e.Insert(jobs.ProvisionArgs{GrantID: g.ID}, nil)
+	jobstest.Start(t, w)
+	e.WaitState(g.ID, domain.GrantActive, 20*time.Second)
+	e.WaitState(g.ID, domain.GrantRevoked, 30*time.Second)
+	if a, r := e.Mock.Calls("Apply"), e.Mock.Calls("Revoke"); a != 1 || r != 1 {
+		t.Fatalf("Apply=%d Revoke=%d, want 1/1", a, r)
 	}
-	for id, want := range map[string]string{"g-future": jobs.StateActive, "g-in-grace": jobs.StateActive, "g-overdue": jobs.StateOverdue} {
-		if got := str(t, db, `SELECT state FROM spike_grants WHERE id=$1`, id); got != want {
-			t.Fatalf("%s=%s want %s", id, got, want)
-		}
+	if s := e.Str(`SELECT string_agg(kind||':'||state, ',' ORDER BY created_at) FROM provider_operations`); s != "APPLY:CONFIRMED,REVOKE:CONFIRMED" {
+		t.Fatalf("operations %s", s)
 	}
-	if jobCount(t, db) != 0 {
-		t.Fatal("detector must not need the queue")
+	if s := e.Str(`SELECT state FROM provider_assignments`); s != "REMOVED_VERIFIED" {
+		t.Fatalf("assignment %s", s)
+	}
+	if n := e.Count(`SELECT count(*) FROM grants WHERE revoke_verified_at IS NOT NULL AND expires_at = activated_at + interval '2 seconds'`); n != 1 {
+		t.Fatal("expires_at must be activated_at + approved duration and revoke_verified_at set")
+	}
+	if n := e.Count(`SELECT count(*) FROM policy_decisions WHERE allow AND guard_result = 'PASS' AND action = $1`, jobs.ActionProvision); n != 1 {
+		t.Fatalf("%d allow decisions", n)
+	}
+	e.VerifyChain("grant", g.ID)
+	want := "grant.preflight,grant.pass,grant.applied,grant.verified,grant.expire,grant.revoke,grant.revoke_sent,grant.revoke_verified"
+	if s := e.Str(`SELECT string_agg(action, ',' ORDER BY seq) FROM audit_events WHERE entity_id = $1`, g.ID); s != want {
+		t.Fatalf("audit %s\nwant  %s", s, want)
+	}
+	if n := e.Count(`SELECT count(*) FROM outbox WHERE key = $1`, g.ID.String()); n < 8 {
+		t.Fatalf("%d outbox rows, want one per transition", n)
 	}
 }
 
-// 5b. Full restart: no client alive while the deadline (+grace) passes. On startup
-// overdue is flagged and the revoke job outranks an older low-priority job.
-func TestRestartPrioritizesOverdue(t *testing.T) {
-	db, _ := newDB(t)
-	ctx := context.Background()
-	addGrant(t, db, "g-low", jobs.StateActive, time.Hour)
-	addGrant(t, db, "g-due", jobs.StateActive, 1*time.Second)
-	ins, _ := jobs.NewClient(db, jobs.Options{InsertOnly: true})
-	// Older, low-priority (4) job sitting in the queue.
-	if _, err := ins.Insert(ctx, jobs.SpikeRevokeArgs{GrantID: "g-low", Op: "revoke"}, &river.InsertOpts{Priority: 4}); err != nil {
+// T-01 (worker path): an allow-all policy cannot provision onto a
+// tag-protected target; T-02: stale or unselected evidence also blocks. No
+// provider write in any case; request mirrors BLOCKED; decision is recorded.
+func TestGuardBlocksProvision(t *testing.T) {
+	e := jobstest.New(t, "")
+	w := e.Worker(jobstest.Fast)
+	user := "mock/" + jobstest.Scope + "/user/alice"
+	e.Resource(user, false, "MANAGEABLE", time.Now())
+	for name, c := range map[string]struct {
+		tagged bool
+		sel    string
+		age    time.Duration
+		want   domain.ReasonCode
+	}{
+		"tagged+MANAGEABLE": {true, "MANAGEABLE", 0, domain.ReasonProtectedTerraform},
+		"untagged+stale":    {false, "MANAGEABLE", 25 * time.Hour, domain.ReasonEvidenceStale},
+		"untagged+unselect": {false, "", 0, domain.ReasonOwnershipUnknown},
+		"untagged+EXCLUDED": {false, "EXCLUDED", 0, domain.ReasonOwnershipUnknown},
+	} {
+		t.Run(name, func(t *testing.T) {
+			repo := "mock/" + jobstest.Scope + "/repo/" + strings.ReplaceAll(name, "+", "-")
+			e.Resource(repo, c.tagged, c.sel, time.Now().Add(-c.age))
+			edge := repo + "/collaborator/alice"
+			e.Edge(edge, repo, user)
+			g := e.Grant(edge, time.Hour)
+			if err := w.Provision(ctx, g.ID); err != nil {
+				t.Fatal(err)
+			}
+			if s, r := e.State(g.ID); s != string(domain.GrantBlocked) || r != string(c.want) {
+				t.Fatalf("grant %s/%s, want BLOCKED/%s", s, r, c.want)
+			}
+			if s := e.Str(`SELECT status FROM requests WHERE id = $1`, g.RequestID); s != string(domain.RequestBlocked) {
+				t.Fatalf("request %s, want BLOCKED", s)
+			}
+			if n := e.Count(`SELECT count(*) FROM policy_decisions WHERE NOT allow AND guard_result = 'DENY'`); n == 0 {
+				t.Fatal("guard deny not recorded")
+			}
+			e.VerifyChain("grant", g.ID)
+			e.VerifyChain("request", g.RequestID)
+		})
+	}
+	if n := e.Mock.Calls("Apply"); n != 0 {
+		t.Fatalf("Apply called %d times", n)
+	}
+}
+
+// T-04: a preexisting edge is recorded OBSERVED (never owned, never
+// removable) and the grant is BLOCKED ALREADY_HAS_ACCESS; nothing is written.
+func TestPreexistingEdgeNeverOwned(t *testing.T) {
+	e := jobstest.New(t, "")
+	edge := e.ManageableEdge("pre")
+	e.Mock.Seed(edge, map[string]string{"permission": "write"})
+	w := e.Worker(jobstest.Fast)
+	g := e.Grant(edge, time.Hour)
+	if err := w.Provision(ctx, g.ID); err != nil {
 		t.Fatal(err)
 	}
-	// "All clients down": nothing runs while the deadline and grace pass.
-	time.Sleep(3 * time.Second)
-
-	overdue, n, err := jobs.Reconcile(ctx, db, ins, time.Second)
-	if err != nil || len(overdue) != 1 || n != 1 {
-		t.Fatalf("overdue=%v enq=%d err=%v", overdue, n, err)
+	if s, r := e.State(g.ID); s != string(domain.GrantBlocked) || r != string(domain.ReasonAlreadyHasAccess) {
+		t.Fatalf("grant %s/%s", s, r)
 	}
-	if s := str(t, db, `SELECT state FROM spike_grants WHERE id='g-due'`); s != jobs.StateOverdue {
-		t.Fatalf("g-due %s", s)
+	if s := e.Str(`SELECT state||':'||broker_created||':'||removable FROM provider_assignments WHERE edge_key = $1`, edge); s != "OBSERVED:false:false" {
+		t.Fatalf("assignment %s", s)
 	}
-	if pr := str(t, db, `SELECT priority::text FROM river_job WHERE args->>'grant_id'='g-due'`); pr != "1" {
-		t.Fatalf("priority %s", pr)
-	}
-	p := &fakeProvider{db: db}
-	w, _ := jobs.NewClient(db, jobs.Options{Guard: newGuard(t, fakeStore{}), Provider: p, MaxWorkers: 1})
-	start(t, w)
-	eventually(t, 10*time.Second, "both done", func() bool {
-		p.mu.Lock()
-		defer p.mu.Unlock()
-		return len(p.order) >= 2
-	})
-	if p.order[0] != "g-due" {
-		t.Fatalf("order %v: overdue revoke not first", p.order)
-	}
-}
-
-// 5c. Periodic reconciler (River OSS PeriodicJobs, RunOnStart) revokes an expired
-// grant after a restart with no manual trigger.
-func TestPeriodicReconcilerRevokes(t *testing.T) {
-	db, _ := newDB(t)
-	addGrant(t, db, "g-exp", jobs.StateActive, -time.Minute)
-	p := &fakeProvider{db: db}
-	c, _ := jobs.NewClient(db, jobs.Options{Guard: newGuard(t, fakeStore{}), Provider: p, ReconcileEvery: time.Second, Grace: time.Hour})
-	start(t, c)
-	d := eventually(t, 30*time.Second, "expired grant revoked by periodic job", func() bool {
-		return str(t, db, `SELECT state FROM spike_grants WHERE id='g-exp'`) == jobs.StateRevoked
-	})
-	t.Logf("TIMING client start -> expired grant revoked via periodic reconciler: %v", d.Round(time.Millisecond))
-}
-
-// 6. Dead letter: retries exhausted => `discarded`; hook + SQL metric surface it.
-func TestDeadLetter(t *testing.T) {
-	db, _ := newDB(t)
-	addGrant(t, db, "g-dead", jobs.StateActive, -time.Minute)
-	p := &fakeProvider{db: db, always: map[string]bool{"g-dead": true}}
-	var mu sync.Mutex
-	var hooked []rivertype.JobRow
-	c, _ := jobs.NewClient(db, jobs.Options{Guard: newGuard(t, fakeStore{}), Provider: p, Backoff: jobs.ExpBackoff(10*time.Millisecond, 20*time.Millisecond),
-		OnDeadLetter: func(j *rivertype.JobRow, _ error) { mu.Lock(); hooked = append(hooked, *j); mu.Unlock() }})
-	if _, err := c.Insert(context.Background(), jobs.SpikeRevokeArgs{GrantID: "g-dead", Op: "revoke"}, &river.InsertOpts{MaxAttempts: 3}); err != nil {
+	// Even a direct revoke job on the observed edge removes nothing.
+	if err := w.Revoke(ctx, g.ID, jobs.RevokeExpire); err != nil {
 		t.Fatal(err)
 	}
-	start(t, c)
-	d := eventually(t, 60*time.Second, "job discarded", func() bool {
-		n, _ := jobs.DeadLettered(context.Background(), db)
-		return n == 1
-	})
-	t.Logf("TIMING 3 failing attempts -> discarded: %v", d.Round(time.Millisecond))
-	mu.Lock()
-	defer mu.Unlock()
-	if len(hooked) != 1 || hooked[0].Attempt != 3 {
-		t.Fatalf("hook calls %+v", hooked)
+	if a, r := e.Mock.Calls("Apply"), e.Mock.Calls("Revoke"); a != 0 || r != 0 {
+		t.Fatalf("Apply=%d Revoke=%d", a, r)
 	}
-	if s := str(t, db, `SELECT state FROM river_job`); s != "discarded" {
-		t.Fatal(s)
-	}
-	// Grant is NOT silently marked revoked; the pure-SQL detector still escalates it.
-	if s := str(t, db, `SELECT state FROM spike_grants WHERE id='g-dead'`); !strings.EqualFold(s, jobs.StateActive) {
-		t.Fatalf("grant state %s", s)
-	}
-	if ids, err := jobs.MarkOverdue(context.Background(), db, time.Second); err != nil || len(ids) != 1 {
-		t.Fatalf("detector ids=%v err=%v", ids, err)
-	}
-	if s := str(t, db, `SELECT state FROM spike_grants WHERE id='g-dead'`); s != jobs.StateOverdue {
-		t.Fatalf("grant state %s want REVOKE_OVERDUE", s)
-	}
-	ins, _ := jobs.NewClient(db, jobs.Options{InsertOnly: true})
-	if n, err := jobs.EnqueueExpired(context.Background(), db, ins); err != nil || n != 0 {
-		t.Fatalf("discarded grant re-enqueued: n=%d err=%v", n, err)
+	if s, _ := e.Mock.Inspect(ctx, providers.Target{EdgeKey: edge}); !s.Present {
+		t.Fatal("preexisting edge was removed")
 	}
 }
 
-// T-26: provider Revoke returns nil but readback still shows the edge. The grant
-// is never REVOKED; the job retries until discarded and the detector flags it.
-func TestReadbackStillPresentNeverRevoked(t *testing.T) {
-	db, _ := newDB(t)
-	addGrant(t, db, "g-persist", jobs.StateActive, -time.Minute)
-	p := &fakeProvider{db: db, persist: map[string]bool{"g-persist": true}}
-	c, _ := jobs.NewClient(db, jobs.Options{Guard: newGuard(t, fakeStore{}), Provider: p, Backoff: jobs.ExpBackoff(10*time.Millisecond, 20*time.Millisecond)})
-	if _, err := c.Insert(context.Background(), jobs.SpikeRevokeArgs{GrantID: "g-persist", Op: "revoke"}, &river.InsertOpts{MaxAttempts: 3}); err != nil {
+// T-05: two grants share one broker-owned edge: one Apply; the first expiry
+// is RELEASED (edge kept), the last is REVOKED; one Revoke.
+func TestSharedEdge(t *testing.T) {
+	e := jobstest.New(t, "")
+	edge := e.ManageableEdge("shared")
+	w := e.Worker(jobstest.Fast)
+	first := activate(t, e, w, edge, time.Hour)
+	second := activate(t, e, w, edge, time.Hour)
+	if n := e.Mock.Calls("Apply"); n != 1 {
+		t.Fatalf("Apply %d, want 1", n)
+	}
+	if n := e.Count(`SELECT count(*) FROM grant_assignment_refs WHERE state = 'ACTIVE'`); n != 2 {
+		t.Fatalf("%d active refs", n)
+	}
+	if err := w.Revoke(ctx, first, jobs.RevokeExpire); err != nil {
 		t.Fatal(err)
 	}
-	start(t, c)
-	eventually(t, 30*time.Second, "job discarded", func() bool { return str(t, db, `SELECT state FROM river_job`) == "discarded" })
-	if a := str(t, db, `SELECT attempt::text FROM river_job`); a != "3" {
-		t.Fatalf("attempt=%s want 3 (still-present must retry)", a)
+	if s, r := e.State(first); s != string(domain.GrantReleased) || r != string(domain.ReasonReleasedShared) {
+		t.Fatalf("first %s/%s", s, r)
 	}
-	if e := str(t, db, `SELECT errors[array_length(errors,1)]->>'error' FROM river_job`); !strings.Contains(e, jobs.ErrStillPresent.Error()) {
-		t.Fatalf("last error %q", e)
+	if v, _ := e.Mock.Inspect(ctx, providers.Target{EdgeKey: edge}); !v.Present || e.Mock.Calls("Revoke") != 0 {
+		t.Fatal("first expiry removed the shared edge")
 	}
-	if s := str(t, db, `SELECT state FROM spike_grants WHERE id='g-persist'`); s != jobs.StateActive {
-		t.Fatalf("grant state %s want ACTIVE (never REVOKED)", s)
+	if err := w.Revoke(ctx, second, jobs.RevokeExpire); err != nil {
+		t.Fatal(err)
 	}
-	if ids, err := jobs.MarkOverdue(context.Background(), db, time.Second); err != nil || len(ids) != 1 {
-		t.Fatalf("detector ids=%v err=%v", ids, err)
+	if s, _ := e.State(second); s != string(domain.GrantRevoked) {
+		t.Fatalf("second %s", s)
+	}
+	if n := e.Mock.Calls("Revoke"); n != 1 {
+		t.Fatalf("Revoke %d, want 1", n)
+	}
+	e.VerifyChain("grant", first)
+	e.VerifyChain("grant", second)
+}
+
+// T-13: an invitation is never access; the clock starts at verification after
+// acceptance. An unaccepted invite past its deadline rolls back, never ACTIVE.
+func TestInvitation(t *testing.T) {
+	e := jobstest.New(t, "")
+	e.Mock.Outcome(providers.OutcomeInvited)
+	w := e.Worker(jobstest.Fast)
+	edge := e.ManageableEdge("inv")
+	g := e.Grant(edge, time.Hour)
+	var snooze *river.JobSnoozeError
+	if err := w.Provision(ctx, g.ID); !errors.As(err, &snooze) {
+		t.Fatalf("want snooze while invited, got %v", err)
+	}
+	if s, r := e.State(g.ID); s != string(domain.GrantInvited) || r != string(domain.ReasonInvitationPending) {
+		t.Fatalf("grant %s/%s", s, r)
+	}
+	if n := e.Count(`SELECT count(*) FROM grants WHERE activated_at IS NULL AND id = $1`, g.ID); n != 1 {
+		t.Fatal("clock started before acceptance")
+	}
+	accepted := time.Now()
+	e.Mock.Accept(edge)
+	if err := w.Provision(ctx, g.ID); err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := e.State(g.ID); s != string(domain.GrantActive) {
+		t.Fatalf("grant %s after accept", s)
+	}
+	if n := e.Count(`SELECT count(*) FROM grants WHERE activated_at >= $2 AND id = $1`, g.ID, accepted); n != 1 {
+		t.Fatal("activated_at precedes acceptance")
+	}
+	if s := e.Str(`SELECT state FROM invites WHERE grant_id = $1`, g.ID); s != "ACCEPTED" {
+		t.Fatalf("invite %s", s)
+	}
+
+	// Deadline passes unaccepted: rollback, proven absent, never ACTIVE.
+	o := jobstest.Fast
+	o.InviteTTL = time.Millisecond
+	w2 := e.Worker(o)
+	edge2 := e.ManageableEdge("inv2")
+	g2 := e.Grant(edge2, time.Hour)
+	if err := w2.Provision(ctx, g2.ID); !errors.As(err, &snooze) {
+		t.Fatalf("want snooze, got %v", err)
+	}
+	time.Sleep(10 * time.Millisecond)
+	res, err := w2.Reconcile(ctx, insertClient(t, e))
+	if err != nil || res.InvitesExpired != 1 {
+		t.Fatalf("reconcile %+v %v", res, err)
+	}
+	if err := w2.Revoke(ctx, g2.ID, jobs.RevokeRollback); err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := e.State(g2.ID); s != string(domain.GrantRevoked) {
+		t.Fatalf("rolled back invite %s", s)
+	}
+	if n := e.Count(`SELECT count(*) FROM audit_events WHERE entity_id = $1 AND action = 'grant.verified'`, g2.ID); n != 0 {
+		t.Fatal("unaccepted invite was activated")
 	}
 }
 
-// T-24/TF-001: the revoke worker goes through guard.AuthorizeOwnedRevocation. A
-// deny (Terraform-protected, not broker-owned, no edge keys) never reaches the
-// provider; the grant keeps a detector-visible state with a reason code.
-func TestGuardDenyNoProviderCall(t *testing.T) {
-	db, _ := newDB(t)
-	ctx := context.Background()
-	addGrant(t, db, "g-tf", jobs.StateActive, -time.Minute)
-	addGrant(t, db, "g-observed", jobs.StateOverdue, -time.Minute)
-	if _, err := db.Exec(ctx, `INSERT INTO spike_grants(id,state,expires_at) VALUES('g-nokeys','ACTIVE',now()-interval '1 minute')`); err != nil {
-		t.Fatal(err)
-	}
-	p := &fakeProvider{db: db}
-	g := newGuard(t, fakeStore{protected: map[string]bool{"res:g-tf": true}, notOwned: map[string]bool{"g-observed": true}})
-	c, _ := jobs.NewClient(db, jobs.Options{Guard: g, Provider: p})
-	ids := []string{"g-tf", "g-observed", "g-nokeys"}
-	for _, id := range ids {
-		if _, err := c.Insert(ctx, jobs.SpikeRevokeArgs{GrantID: id, Op: "revoke"}, nil); err != nil {
+// T-24: with OPA unavailable (nil authorizer, or a corrupt bundle) new grants
+// are BLOCKED POLICY_EVALUATION_ERROR with no write, while the owned expiry
+// revoke still runs through the Go guard alone.
+func TestPolicyUnavailable(t *testing.T) {
+	e := jobstest.New(t, "")
+	ok := e.Worker(jobstest.Fast)
+	owned := activate(t, e, ok, e.ManageableEdge("owned"), time.Hour)
+
+	for name, a := range map[string]jobs.Authorizer{"nil": nil, "corrupt": jobstest.Broken{}} {
+		w := e.Worker(jobstest.Fast)
+		w.Authorizer = a
+		g := e.Grant(e.ManageableEdge("new-"+name), time.Hour)
+		if err := w.Provision(ctx, g.ID); err != nil {
 			t.Fatal(err)
 		}
-	}
-	start(t, c)
-	eventually(t, 10*time.Second, "all jobs cancelled", func() bool {
-		return str(t, db, `SELECT count(*)::text FROM river_job WHERE state='cancelled'`) == "3"
-	})
-	p.mu.Lock()
-	if len(p.order) != 0 {
-		t.Fatalf("provider Revoke called for %v", p.order)
-	}
-	p.mu.Unlock()
-	for _, id := range ids {
-		if s := str(t, db, `SELECT state FROM spike_grants WHERE id=$1`, id); s == jobs.StateRevoked || s == jobs.StateBlocked {
-			t.Fatalf("%s state %s", id, s)
-		}
-		if r := str(t, db, `SELECT reason FROM spike_grants WHERE id=$1`, id); r != jobs.ReasonRevokeGuardDenied {
-			t.Fatalf("%s reason %q", id, r)
+		if s, r := e.State(g.ID); s != string(domain.GrantBlocked) || r != string(domain.ReasonPolicyEvaluationError) {
+			t.Fatalf("%s: grant %s/%s", name, s, r)
 		}
 	}
-	if s := str(t, db, `SELECT state FROM spike_grants WHERE id='g-observed'`); s != jobs.StateOverdue {
-		t.Fatalf("g-observed state %s want REVOKE_OVERDUE", s)
+	if n := e.Mock.Calls("Apply"); n != 1 {
+		t.Fatalf("Apply %d, want only the pre-outage one", n)
 	}
-	if od, err := jobs.MarkOverdue(ctx, db, time.Second); err != nil || len(od) != 2 {
-		t.Fatalf("detector ids=%v err=%v", od, err)
+	if n := e.Count(`SELECT count(*) FROM policy_decisions WHERE code = 'DENY_POLICY_ERROR'`); n != 2 {
+		t.Fatalf("%d policy-error decisions", n)
 	}
-	ins, _ := jobs.NewClient(db, jobs.Options{InsertOnly: true})
-	if n, err := jobs.EnqueueExpired(ctx, db, ins); err != nil || n != 0 {
-		t.Fatalf("guard-denied grants re-enqueued: n=%d err=%v", n, err)
+	w := e.Worker(jobstest.Fast)
+	w.Authorizer = nil
+	if err := w.Revoke(ctx, owned, jobs.RevokeExpire); err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := e.State(owned); s != string(domain.GrantRevoked) {
+		t.Fatalf("owned revoke under OPA outage: %s", s)
 	}
 }
 
-// A worker built without a guard fails closed: no provider call, not REVOKED.
-func TestNilGuardFailsClosed(t *testing.T) {
-	db, _ := newDB(t)
-	addGrant(t, db, "g-noguard", jobs.StateActive, -time.Minute)
-	p := &fakeProvider{db: db}
-	c, _ := jobs.NewClient(db, jobs.Options{Provider: p})
-	c.Insert(context.Background(), jobs.SpikeRevokeArgs{GrantID: "g-noguard", Op: "revoke"}, nil) //nolint:errcheck
-	start(t, c)
-	eventually(t, 10*time.Second, "job cancelled", func() bool { return str(t, db, `SELECT state FROM river_job`) == "cancelled" })
-	if w := p.calls(t, "g-noguard", "write"); w != 0 {
-		t.Fatalf("provider writes=%d want 0", w)
+// T-25: the worker process dies right after the provider write (os.Exit in
+// AfterApply). A new worker reads back first, confirms, and never re-applies.
+func TestCrashAfterApply(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mock.json")
+	e := jobstest.New(t, path)
+	g := e.Grant(e.ManageableEdge("crash"), time.Hour)
+	e.Insert(jobs.ProvisionArgs{GrantID: g.ID}, nil)
+
+	cmd := exec.Command(os.Args[0], "-test.run=^TestHelperCrashApply$", "-test.v") //nolint:gosec // G204: re-runs this test binary
+	cmd.Env = append(os.Environ(), "LG_HELPER=1", "LG_DSN="+e.DSN, "LG_MOCK="+path)
+	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
 	}
-	if s := str(t, db, `SELECT state FROM spike_grants WHERE id='g-noguard'`); s == jobs.StateRevoked {
-		t.Fatal("revoked without a guard")
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		var ee *exec.ExitError
+		if !errors.As(err, &ee) || ee.ExitCode() != 3 {
+			t.Fatalf("helper exit %v, want 3 (died in AfterApply)", err)
+		}
+	case <-time.After(60 * time.Second):
+		_ = cmd.Process.Kill()
+		t.Fatal("helper never applied")
+	}
+	if s, _ := e.State(g.ID); s != string(domain.GrantProvisioning) {
+		t.Fatalf("after crash %s, want PROVISIONING", s)
+	}
+	if s := e.Str(`SELECT state FROM provider_operations`); s != "INTENT" {
+		t.Fatalf("op %s, want INTENT (DB write lost)", s)
+	}
+	o := jobstest.Fast
+	o.ReconcileEvery, o.JobTimeout, o.RescueAfter = 500*time.Millisecond, 2*time.Second, 3*time.Second
+	jobstest.Start(t, e.Worker(o))
+	e.WaitState(g.ID, domain.GrantActive, 60*time.Second)
+	if n := e.Mock.Calls("Apply"); n != 1 {
+		t.Fatalf("Apply %d, want 1 (no duplicate mutation)", n)
+	}
+	if s := e.Str(`SELECT state FROM provider_operations`); s != "CONFIRMED" {
+		t.Fatalf("op %s", s)
+	}
+}
+
+// TestHelperCrashApply is the worker process TestCrashAfterApply kills.
+func TestHelperCrashApply(t *testing.T) {
+	if os.Getenv("LG_HELPER") != "1" {
+		t.Skip("helper process")
+	}
+	e := jobstest.Attach(t, os.Getenv("LG_DSN"), os.Getenv("LG_MOCK"))
+	e.Mock.AfterApply = func(providers.Operation) { os.Exit(3) }
+	jobstest.Start(t, e.Worker(jobstest.Fast))
+	select {}
+}
+
+// T-26: Revoke reports success but readback still shows the edge: never
+// REVOKED until readback proves it gone; retries go back through REVOKING.
+func TestReadbackStillPresent(t *testing.T) {
+	e := jobstest.New(t, "")
+	w := e.Worker(jobstest.Fast)
+	id := activate(t, e, w, e.ManageableEdge("lag"), time.Hour)
+	e.Mock.ReadbackLag(2)
+	jobstest.Start(t, w)
+	e.Insert(jobs.RevokeArgs{GrantID: id, Op: jobs.RevokeExpire}, &river.InsertOpts{MaxAttempts: 5})
+	e.WaitState(id, domain.GrantRevoked, 30*time.Second)
+	if n := e.Count(`SELECT count(*) FROM audit_events WHERE entity_id = $1 AND action = 'grant.retry'`, id); n != 2 {
+		t.Fatalf("%d retries, want 2", n)
+	}
+	if n := e.Mock.Calls("Revoke"); n != 1 {
+		t.Fatalf("Revoke %d, want 1 (retry reads back first)", n)
+	}
+	if !strings.Contains(e.Str(`SELECT errors[1]->>'error' FROM river_job WHERE kind = 'revoke_grant'`), jobs.ErrStillPresent.Error()) {
+		t.Fatal("still-present attempt not recorded as a retryable error")
+	}
+}
+
+// T-26 exhausted + dead letter: the readback never clears; the job is
+// discarded and archived, the grant is never REVOKED and the detector flags it.
+func TestReadbackNeverClearsDeadLetter(t *testing.T) {
+	e := jobstest.New(t, "")
+	o := jobstest.Fast
+	var hooked atomic.Int32
+	o.OnDeadLetter = func(*rivertype.JobRow, error) { hooked.Add(1) }
+	w := e.Worker(o)
+	id := activate(t, e, w, e.ManageableEdge("stuck"), time.Second)
+	e.Mock.ReadbackLag(1000)
+	jobstest.Start(t, w)
+	e.Insert(jobs.RevokeArgs{GrantID: id, Op: jobs.RevokeExpire}, &river.InsertOpts{MaxAttempts: 3})
+	jobstest.Eventually(t, 30*time.Second, "job discarded", func() bool { return jobState(e, "revoke_grant") == "discarded" })
+	if s, _ := e.State(id); s == string(domain.GrantRevoked) {
+		t.Fatal("grant REVOKED while readback shows the edge")
+	}
+	if n := e.Count(`SELECT count(*) FROM job_dead_letters WHERE kind = 'revoke_grant'`); n != 1 || hooked.Load() != 1 {
+		t.Fatalf("dead letters %d, hook %d, want 1/1", n, hooked.Load())
+	}
+	if n, err := w.ArchiveDiscarded(ctx); err != nil || n != 0 {
+		t.Fatalf("sweep re-archived %d (%v)", n, err)
+	}
+	time.Sleep(1100 * time.Millisecond) // past expires_at
+	w.Grace = 0
+	if ids, err := w.MarkOverdue(ctx); err != nil || len(ids) != 1 {
+		t.Fatalf("detector %v %v", ids, err)
+	}
+	if res, err := w.Reconcile(ctx, insertClient(t, e)); err != nil || res.Revokes != 0 {
+		t.Fatalf("discarded grant re-enqueued: %+v %v", res, err)
+	}
+}
+
+// T-32: readback attributes differ from the recorded post-state: hold
+// REVOKE_OVERDUE AMBIGUOUS_OWNERSHIP, open drift, assignment AMBIGUOUS, no
+// delete (Round 38 PROPOSED default).
+func TestAmbiguousOwnership(t *testing.T) {
+	e := jobstest.New(t, "")
+	w := e.Worker(jobstest.Fast)
+	edge := e.ManageableEdge("amb")
+	id := activate(t, e, w, edge, time.Hour)
+	e.Mock.AttrDrift(edge)
+	err := w.Revoke(ctx, id, jobs.RevokeExpire)
+	var cancel *river.JobCancelError
+	if !errors.As(err, &cancel) {
+		t.Fatalf("want job cancel, got %v", err)
+	}
+	if s, r := e.State(id); s != string(domain.GrantRevokeOverdue) || r != string(domain.ReasonAmbiguousOwnership) {
+		t.Fatalf("grant %s/%s", s, r)
+	}
+	if n := e.Mock.Calls("Revoke"); n != 0 {
+		t.Fatalf("Revoke %d on ambiguous edge", n)
+	}
+	if s := e.Str(`SELECT state||':'||removable FROM provider_assignments`); s != "AMBIGUOUS:false" {
+		t.Fatalf("assignment %s", s)
+	}
+	if n := e.Count(`SELECT count(*) FROM drift_events WHERE review_status = 'OPEN' AND edge_key = $1`, edge); n != 1 {
+		t.Fatal("no open drift event")
+	}
+	if n := e.Count(`SELECT count(*) FROM outbox WHERE topic = 'revoke.overdue' AND key = $1`, id.String()); n == 0 {
+		t.Fatal("no overdue alert")
+	}
+	if res, err := w.Reconcile(ctx, insertClient(t, e)); err != nil || res.Revokes != 0 {
+		t.Fatalf("ambiguous grant re-enqueued: %+v %v", res, err)
+	}
+}
+
+// Revoke guard denials never reach the provider: tag-protected after
+// activation, stale evidence, and no guard at all. The grant keeps a
+// detector-visible state with a reason and alert; reconcile leaves it alone.
+func TestRevokeGuardDeny(t *testing.T) {
+	e := jobstest.New(t, "")
+	w := e.Worker(jobstest.Fast)
+	cases := []struct {
+		name  string
+		setup func(edge string, w *jobs.Worker)
+		want  domain.ReasonCode
+	}{
+		{"tagged", func(edge string, _ *jobs.Worker) {
+			e.Resource(strings.TrimSuffix(edge, "/collaborator/alice"), true, "MANAGEABLE", time.Now())
+		}, domain.ReasonRevokeGuardDenied},
+		{"stale", func(edge string, _ *jobs.Worker) {
+			e.Resource(strings.TrimSuffix(edge, "/collaborator/alice"), false, "MANAGEABLE", time.Now().Add(-25*time.Hour))
+		}, domain.ReasonEvidenceStale},
+		{"noguard", func(_ string, w *jobs.Worker) { w.Guard = nil }, domain.ReasonRevokeGuardDenied},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			edge := e.ManageableEdge("deny-" + c.name)
+			id := activate(t, e, w, edge, time.Hour)
+			rw := e.Worker(jobstest.Fast)
+			c.setup(edge, rw)
+			var cancel *river.JobCancelError
+			if err := rw.Revoke(ctx, id, jobs.RevokeExpire); !errors.As(err, &cancel) {
+				t.Fatalf("want job cancel, got %v", err)
+			}
+			if s, r := e.State(id); s != string(domain.GrantRevoking) || r != string(c.want) {
+				t.Fatalf("grant %s/%s, want REVOKING/%s", s, r, c.want)
+			}
+			if n := e.Count(`SELECT count(*) FROM outbox WHERE topic = 'revoke.overdue' AND key = $1`, id.String()); n != 1 {
+				t.Fatal("no alert")
+			}
+		})
+	}
+	// Their in-flight REVOKE operations are not re-driven by stale-op recovery either.
+	o := jobstest.Fast
+	o.JobTimeout = time.Millisecond
+	time.Sleep(10 * time.Millisecond)
+	if res, err := e.Worker(o).Reconcile(ctx, insertClient(t, e)); err != nil || res.Recovered != 0 || res.Revokes != 0 {
+		t.Fatalf("held grants re-driven: %+v %v", res, err)
+	}
+	if n := e.Mock.Calls("Revoke"); n != 0 {
+		t.Fatalf("Revoke called %d times", n)
+	}
+}
+
+// A permanent provider error cancels after one attempt with a reason; the
+// grant stays detector-visible and is not re-enqueued.
+func TestPermanentRevokeError(t *testing.T) {
+	e := jobstest.New(t, "")
+	w := e.Worker(jobstest.Fast)
+	id := activate(t, e, w, e.ManageableEdge("perm"), time.Second)
+	e.Mock.FailNext("Revoke", fmt.Errorf("AccessDenied: %w", jobs.ErrPermanent))
+	jobstest.Start(t, w)
+	e.Insert(jobs.RevokeArgs{GrantID: id, Op: jobs.RevokeExpire}, nil)
+	jobstest.Eventually(t, 20*time.Second, "job cancelled", func() bool { return jobState(e, "revoke_grant") == "cancelled" })
+	if a := e.Str(`SELECT attempt::text FROM river_job WHERE kind = 'revoke_grant'`); a != "1" {
+		t.Fatalf("attempt %s, want 1", a)
+	}
+	if s, r := e.State(id); s != string(domain.GrantRevoking) || r != string(domain.ReasonRevokePermanentFailure) {
+		t.Fatalf("grant %s/%s", s, r)
+	}
+	time.Sleep(1100 * time.Millisecond)
+	w.Grace = 0
+	if ids, err := w.MarkOverdue(ctx); err != nil || len(ids) != 1 {
+		t.Fatalf("detector %v %v", ids, err)
+	}
+	if res, err := w.Reconcile(ctx, insertClient(t, e)); err != nil || res.Revokes != 0 {
+		t.Fatalf("held grant re-enqueued: %+v %v", res, err)
+	}
+}
+
+// The overdue detector is pure SQL + audit: no River client, every watched
+// state (ACTIVE, EXPIRED, REVOKING, VERIFY_REVOKE), grace respected.
+func TestOverdueDetector(t *testing.T) {
+	e := jobstest.New(t, "")
+	w := e.Worker(jobstest.Fast)
+	future := activate(t, e, w, e.ManageableEdge("future"), time.Hour)
+	ids := map[domain.GrantState]uuid.UUID{}
+	for _, s := range []domain.GrantState{domain.GrantActive, domain.GrantExpired, domain.GrantRevoking, domain.GrantVerifyRevoke} {
+		ids[s] = activate(t, e, w, e.ManageableEdge("od-"+string(s)), time.Second)
+	}
+	time.Sleep(1100 * time.Millisecond)
+	if _, err := e.Pool.Exec(ctx, `UPDATE grants SET state = 'EXPIRED' WHERE id = $1`, ids[domain.GrantExpired]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Pool.Exec(ctx, `UPDATE grants SET state = 'REVOKING' WHERE id = $1`, ids[domain.GrantRevoking]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Pool.Exec(ctx, `UPDATE grants SET state = 'VERIFY_REVOKE' WHERE id = $1`, ids[domain.GrantVerifyRevoke]); err != nil {
+		t.Fatal(err)
+	}
+	w.Grace = time.Hour
+	if got, err := w.MarkOverdue(ctx); err != nil || len(got) != 0 {
+		t.Fatalf("within grace flagged %v %v", got, err)
+	}
+	w.Grace = 0
+	got, err := w.MarkOverdue(ctx)
+	if err != nil || len(got) != 4 {
+		t.Fatalf("flagged %v %v, want 4", got, err)
+	}
+	for s, id := range ids {
+		if st, _ := e.State(id); st != string(domain.GrantRevokeOverdue) {
+			t.Errorf("%s grant now %s", s, st)
+		}
+	}
+	if st, _ := e.State(future); st != string(domain.GrantActive) {
+		t.Fatalf("future grant %s", st)
+	}
+	if n := e.Count(`SELECT count(*) FROM river_job`); n != 0 {
+		t.Fatal("detector used the queue")
+	}
+	if n := e.Count(`SELECT count(*) FROM outbox WHERE topic = 'revoke.overdue'`); n != 4 {
+		t.Fatalf("%d overdue alerts", n)
+	}
+}
+
+// Detector errors are surfaced, not swallowed.
+func TestDetectorReportsErrors(t *testing.T) {
+	e := jobstest.New(t, "")
+	w := e.Worker(jobstest.Fast)
+	e.Pool.Close()
+	c, cancel := context.WithCancel(ctx)
+	errs := make(chan error, 16)
+	go func() { time.Sleep(300 * time.Millisecond); cancel() }()
+	_ = w.RunOverdueDetector(c, 50*time.Millisecond, nil, func(err error) { errs <- err })
+	if len(errs) == 0 {
+		t.Fatal("detector swallowed errors")
+	}
+}
+
+// Full restart: with no worker alive the deadline passes; on startup the
+// priority-1 revoke runs before an older priority-2 provision job.
+func TestRestartPrioritizesExpired(t *testing.T) {
+	e := jobstest.New(t, "")
+	w := e.Worker(jobstest.Fast)
+	expiring := activate(t, e, w, e.ManageableEdge("prio-due"), time.Second)
+	later := e.Grant(e.ManageableEdge("prio-new"), time.Hour)
+	e.Insert(jobs.ProvisionArgs{GrantID: later.ID}, nil) // older job
+	time.Sleep(1100 * time.Millisecond)
+	if res, err := w.Reconcile(ctx, insertClient(t, e)); err != nil || res.Expired != 1 || res.Revokes != 1 {
+		t.Fatalf("reconcile %+v %v", res, err)
+	}
+	if p := e.Str(`SELECT priority::text FROM river_job WHERE kind = 'revoke_grant'`); p != "1" {
+		t.Fatalf("revoke priority %s", p)
+	}
+	o := jobstest.Fast
+	o.MaxWorkers = 1
+	jobstest.Start(t, e.Worker(o))
+	e.WaitState(expiring, domain.GrantRevoked, 20*time.Second)
+	e.WaitState(later.ID, domain.GrantActive, 20*time.Second)
+	revoked := e.Str(`SELECT min(occurred_at)::text FROM audit_events WHERE entity_id = $1 AND action = 'grant.revoke'`, expiring)
+	started := e.Str(`SELECT min(occurred_at)::text FROM audit_events WHERE entity_id = $1 AND action = 'grant.preflight'`, later.ID)
+	if revoked >= started {
+		t.Fatalf("revoke at %s did not run before provision at %s", revoked, started)
+	}
+}
+
+// Discovery upserts resources, edges and tag observations; it never writes
+// admin_selection, and the tag decides protection.
+func TestDiscovery(t *testing.T) {
+	e := jobstest.New(t, "")
+	repo, user := "mock/"+jobstest.Scope+"/repo/d", "mock/"+jobstest.Scope+"/user/alice"
+	e.Mock.AddResource(jobstest.Scope, providers.Resource{Key: repo, Kind: "resource", Tags: map[string]string{jobstest.ProtectKey: jobstest.ProtectValue}})
+	e.Mock.AddResource(jobstest.Scope, providers.Resource{Key: user, Kind: "resource", Tags: map[string]string{jobstest.ProtectKey: "manual"}})
+	e.Mock.AddResource(jobstest.Scope, providers.Resource{Key: repo + "/collaborator/alice", Kind: "edge", ParentKeys: []string{repo, user}})
+	w := e.Worker(jobstest.Fast)
+	if err := w.Discover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	e.Select(user, "MANAGEABLE")
+	if err := w.Discover(ctx); err != nil { // second pass must keep the selection
+		t.Fatal(err)
+	}
+	if s := e.Str(`SELECT string_agg(key||':'||tag_protected||':'||coalesce(admin_selection,'-'), ',' ORDER BY key) FROM protected_resources`); s != repo+":true:-,"+user+":false:MANAGEABLE" {
+		t.Fatalf("observations %s", s)
+	}
+	if n := e.Count(`SELECT count(*) FROM resources WHERE kind = 'edge' AND parent_keys = $1`, []string{repo, user}); n != 1 {
+		t.Fatal("edge not recorded with parents")
+	}
+	g := e.Grant(repo+"/collaborator/alice", time.Hour)
+	if err := w.Provision(ctx, g.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, r := e.State(g.ID); r != string(domain.ReasonProtectedTerraform) {
+		t.Fatalf("tag-protected parent gave %s", r)
+	}
+}
+
+// A write whose readback never verifies is held VERIFY_TIMEOUT with an alert
+// and is never ACTIVE (CORE-005: no claim without verified access).
+func TestVerifyTimeoutNeverActive(t *testing.T) {
+	e := jobstest.New(t, "")
+	o := jobstest.Fast
+	o.VerifyTimeout = 300 * time.Millisecond
+	w := e.Worker(o)
+	g := e.Grant(e.ManageableEdge("vt"), time.Hour)
+	e.Mock.ReadbackLag(1000)
+	jobstest.Start(t, w)
+	e.Insert(jobs.ProvisionArgs{GrantID: g.ID}, nil)
+	jobstest.Eventually(t, 20*time.Second, "provision cancelled", func() bool { return jobState(e, "provision_grant") == "cancelled" })
+	if s, r := e.State(g.ID); s != string(domain.GrantVerifying) || r != string(domain.ReasonVerifyTimeout) {
+		t.Fatalf("grant %s/%s, want VERIFYING/VERIFY_TIMEOUT", s, r)
+	}
+	if n := e.Count(`SELECT count(*) FROM grants WHERE activated_at IS NOT NULL`); n != 0 {
+		t.Fatal("unverified grant has an activation time")
 	}
 }

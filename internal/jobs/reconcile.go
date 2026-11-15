@@ -5,65 +5,106 @@ import (
 	"errors"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
-	"github.com/riverqueue/river/rivertype"
+
+	"github.com/arush-sal/leasegate/internal/audit"
+	"github.com/arush-sal/leasegate/internal/domain"
+	"github.com/arush-sal/leasegate/internal/storage/postgres"
+	"github.com/arush-sal/leasegate/internal/storage/postgres/db"
 )
 
-// SpikeReconcileArgs is the periodic tick. Unique only while a previous tick is
-// still queued/running (default states would include completed and block
-// every later tick).
-type SpikeReconcileArgs struct{}
-
-// Kind returns the River job kind.
-func (SpikeReconcileArgs) Kind() string { return "reconcile_expired" }
-
-// InsertOpts sets priority 1, three attempts and uniqueness while a tick is pending.
-func (SpikeReconcileArgs) InsertOpts() river.InsertOpts {
-	return river.InsertOpts{Priority: 1, MaxAttempts: 3, UniqueOpts: river.UniqueOpts{
-		ByArgs: true,
-		ByState: []rivertype.JobState{rivertype.JobStateAvailable, rivertype.JobStatePending,
-			rivertype.JobStateRunning, rivertype.JobStateScheduled, rivertype.JobStateRetryable},
-	}}
+// ReconcileResult counts what one reconcile pass did.
+type ReconcileResult struct {
+	Overdue                          []uuid.UUID
+	Expired, Revokes, Recovered      int
+	InvitesExpired, DeadLettersSaved int64
 }
 
-// ReconcileWorker runs Reconcile on each periodic tick.
-type ReconcileWorker struct {
-	river.WorkerDefaults[SpikeReconcileArgs]
-	DB    *pgxpool.Pool
-	Grace time.Duration
+// holdReasons mark grants that need a human: reconcile never re-enqueues
+// their revocation (ADR-0004 item 2); an operator retry does.
+var holdReasons = []string{string(domain.ReasonRevokePermanentFailure), string(domain.ReasonRevokeGuardDenied),
+	string(domain.ReasonAmbiguousOwnership), string(domain.ReasonEvidenceStale)}
+
+// revokeCandidatesSQL: unrevoked expired/overdue grants not on hold and with
+// no discarded revoke job. river_job is outside the sqlc schema.
+const revokeCandidatesSQL = `SELECT g.id FROM grants g
+WHERE g.state IN ('EXPIRED', 'REVOKE_OVERDUE') AND coalesce(g.reason_code, '') <> ALL($1::text[])
+  AND NOT EXISTS (SELECT 1 FROM river_job j WHERE j.kind = 'revoke_grant' AND j.state = 'discarded'
+                  AND j.args->>'grant_id' = g.id::text)
+ORDER BY g.expires_at`
+
+// archiveDiscardedSQL copies discarded River jobs into job_dead_letters
+// before River's cleaner deletes them (ADR-0004 item 6).
+const archiveDiscardedSQL = `INSERT INTO job_dead_letters (river_job_id, kind, args, errors, finalized_at)
+SELECT id, kind, args, coalesce(to_jsonb(errors), '[]'::jsonb), finalized_at FROM river_job WHERE state = 'discarded'
+ON CONFLICT (river_job_id) DO NOTHING`
+
+// Reconcile runs one pass in spec 8.3 order: overdue detector, expired owned
+// grants, in-flight operations, pending invites, then the dead-letter sweep.
+// Every step runs even if an earlier one failed; errors are joined.
+func (w *Worker) Reconcile(ctx context.Context, c *river.Client[pgx.Tx]) (ReconcileResult, error) {
+	var r ReconcileResult
+	var errs []error
+	var err error
+	r.Overdue, err = w.MarkOverdue(ctx)
+	errs = append(errs, err)
+	r.Expired, r.Revokes, err = w.enqueueExpired(ctx, c)
+	errs = append(errs, err)
+	r.Recovered, err = w.recoverStale(ctx, c)
+	errs = append(errs, err)
+	r.InvitesExpired, err = w.expireInvites(ctx, c)
+	errs = append(errs, err)
+	r.DeadLettersSaved, err = w.ArchiveDiscarded(ctx)
+	errs = append(errs, err)
+	return r, errors.Join(errs...)
 }
 
-// Work reconciles expired grants.
-func (w *ReconcileWorker) Work(ctx context.Context, _ *river.Job[SpikeReconcileArgs]) error {
-	_, _, err := Reconcile(ctx, w.DB, river.ClientFromContext[pgx.Tx](ctx), w.Grace)
-	return err
-}
-
-// MarkOverdue flags grants past expires_at+grace as REVOKE_OVERDUE. Pure SQL,
-// independent of River: works with the queue stalled or every worker down.
-func MarkOverdue(ctx context.Context, db *pgxpool.Pool, grace time.Duration) ([]string, error) {
-	rows, err := db.Query(ctx, `UPDATE spike_grants SET state=$2, overdue_at=now()
-		WHERE state IN ('ACTIVE','EXPIRED') AND expires_at + make_interval(secs => $1) < now() RETURNING id`,
-		grace.Seconds(), StateOverdue)
+// MarkOverdue flags watched grants past expires_at + Grace as REVOKE_OVERDUE
+// with an alert. Pure SQL plus audit: it needs no River client or leader, so
+// it keeps working with the queue stalled (spec 6.2).
+func (w *Worker) MarkOverdue(ctx context.Context) ([]uuid.UUID, error) {
+	var ids []uuid.UUID
+	err := w.Store.InTx(ctx, func(ctx context.Context, _ pgx.Tx, q *db.Queries) error {
+		rows, err := q.OverdueGrants(ctx, w.Grace.Seconds())
+		if err != nil {
+			return err
+		}
+		now := w.now()
+		for _, row := range rows {
+			if _, err := w.move(ctx, q, row.ID, row.Version, domain.EventOverdue, domain.ActorSystem, audit.OriginDetector,
+				postgres.GrantPatch{OverdueAt: &now}, nil); err != nil {
+				return err
+			}
+			if _, err := audit.Emit(ctx, q, audit.Message{Topic: audit.TopicRevokeOverdue, Key: row.ID.String(),
+				Payload: map[string]any{"grant_id": row.ID, "grace_seconds": w.Grace.Seconds()}}); err != nil {
+				return err
+			}
+			ids = append(ids, row.ID)
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, pgx.RowTo[string])
+	for _, id := range ids {
+		w.log().Error("revocation overdue", "grant_id", id)
+	}
+	return ids, nil
 }
 
-// RunOverdueDetector is the River-independent loop that keeps flagging overdue
-// grants. Failures are reported via onError (never swallowed) and the loop keeps
-// ticking; it returns an error only for an invalid interval.
-func RunOverdueDetector(ctx context.Context, db *pgxpool.Pool, grace, every time.Duration, onOverdue func([]string), onError func(error)) error {
+// RunOverdueDetector is the River-independent loop around MarkOverdue.
+// Failures go to onError (never swallowed) and the loop keeps ticking; it
+// returns an error only for an invalid interval.
+func (w *Worker) RunOverdueDetector(ctx context.Context, every time.Duration, onOverdue func([]uuid.UUID), onError func(error)) error {
 	if every <= 0 {
 		return errors.New("jobs: overdue detector interval must be > 0")
 	}
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
-		ids, err := MarkOverdue(ctx, db, grace)
+		ids, err := w.MarkOverdue(ctx)
 		switch {
 		case err != nil && ctx.Err() == nil && onError != nil:
 			onError(err)
@@ -78,49 +119,101 @@ func RunOverdueDetector(ctx context.Context, db *pgxpool.Pool, grace, every time
 	}
 }
 
-// EnqueueExpired moves ACTIVE-and-expired grants to EXPIRED and enqueues one
-// priority-1 revoke job per unrevoked expired/overdue grant, in one tx. Unique
-// args make it safe to run repeatedly and from several nodes. Grants whose revoke
-// failed permanently, was guard-denied or was discarded are not re-enqueued every tick: they stay
-// REVOKE_OVERDUE (detector/alert) until an operator acts. Returns new jobs only.
-func EnqueueExpired(ctx context.Context, db *pgxpool.Pool, c *river.Client[pgx.Tx]) (int, error) {
-	tx, err := db.Begin(ctx)
-	if err != nil {
-		return 0, err
-	}
-	defer tx.Rollback(ctx) //nolint:errcheck
-	rows, err := tx.Query(ctx, `SELECT id FROM spike_grants
-		WHERE state IN ('ACTIVE','EXPIRED','REVOKE_OVERDUE') AND expires_at <= now()
-		  AND (reason IS NULL OR reason NOT IN ('REVOKE_PERMANENT_FAILURE','REVOKE_GUARD_DENIED'))
-		  AND NOT EXISTS (SELECT 1 FROM river_job j WHERE j.kind='revoke_grant'
-		      AND j.state='discarded' AND j.args->>'grant_id'=spike_grants.id)
-		ORDER BY expires_at FOR UPDATE SKIP LOCKED`)
-	if err != nil {
-		return 0, err
-	}
-	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return 0, err
-	}
-	enq := 0
-	for _, id := range ids {
-		if _, err := tx.Exec(ctx, `UPDATE spike_grants SET state='EXPIRED' WHERE id=$1 AND state='ACTIVE'`, id); err != nil {
-			return 0, err
-		}
-		r, err := c.InsertTx(ctx, tx, SpikeRevokeArgs{GrantID: id, Op: "revoke"}, nil)
+// enqueueExpired moves ACTIVE grants past expires_at to EXPIRED and enqueues
+// priority-1 revoke jobs for every unrevoked expired/overdue grant not on
+// hold, in one tx. Unique args make repeats and multiple nodes safe.
+func (w *Worker) enqueueExpired(ctx context.Context, c *river.Client[pgx.Tx]) (expired, enqueued int, err error) {
+	err = w.Store.InTx(ctx, func(ctx context.Context, tx pgx.Tx, q *db.Queries) error {
+		expired, enqueued = 0, 0
+		rows, err := q.ExpiredActiveGrants(ctx)
 		if err != nil {
-			return 0, err
+			return err
 		}
-		if !r.UniqueSkippedAsDuplicate {
-			enq++
+		for _, row := range rows {
+			if _, err := w.move(ctx, q, row.ID, row.Version, domain.EventExpire, domain.ActorSystem, audit.OriginReconciler,
+				postgres.GrantPatch{Reason: reasonPtr(domain.ReasonExpired)}, nil); err != nil {
+				return err
+			}
+			expired++
 		}
-	}
-	return enq, tx.Commit(ctx)
+		cand, err := tx.Query(ctx, revokeCandidatesSQL, holdReasons)
+		if err != nil {
+			return err
+		}
+		ids, err := pgx.CollectRows(cand, pgx.RowTo[uuid.UUID])
+		if err != nil {
+			return err
+		}
+		for _, id := range ids {
+			res, err := c.InsertTx(ctx, tx, RevokeArgs{GrantID: id, Op: RevokeExpire}, nil)
+			if err != nil {
+				return err
+			}
+			if !res.UniqueSkippedAsDuplicate {
+				enqueued++
+			}
+		}
+		return nil
+	})
+	return expired, enqueued, err
 }
 
-// Reconcile = detector first (never blocked by queue health), then enqueue.
-func Reconcile(ctx context.Context, db *pgxpool.Pool, c *river.Client[pgx.Tx], grace time.Duration) (overdue []string, enqueued int, err error) {
-	overdue, derr := MarkOverdue(ctx, db, grace)
-	enqueued, eerr := EnqueueExpired(ctx, db, c) // still enqueue if the detector failed
-	return overdue, enqueued, errors.Join(derr, eerr)
+// recoverStale enqueues a readback-first recovery for every INTENT/SENT
+// operation untouched for longer than JobTimeout (crash between provider call
+// and DB write, spec 8.2 invariant 7). Held grants are left to an operator.
+func (w *Worker) recoverStale(ctx context.Context, c *river.Client[pgx.Tx]) (int, error) {
+	age := w.JobTimeout
+	if age <= 0 {
+		age = time.Minute
+	}
+	held := append([]string{string(domain.ReasonVerifyTimeout)}, holdReasons...)
+	ids, err := w.q().StaleOperations(ctx, db.StaleOperationsParams{OlderSeconds: age.Seconds(), HeldReasons: held})
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, id := range ids {
+		res, err := c.Insert(ctx, RecoverOperationArgs{OperationID: id}, nil)
+		if err != nil {
+			return n, err
+		}
+		if !res.UniqueSkippedAsDuplicate {
+			n++
+		}
+	}
+	return n, nil
+}
+
+// expireInvites rolls back grants whose invitation deadline passed unaccepted
+// (T-13/T-14 shape): the grant was never ACTIVE.
+func (w *Worker) expireInvites(ctx context.Context, c *river.Client[pgx.Tx]) (int64, error) {
+	var n int64
+	err := w.Store.InTx(ctx, func(ctx context.Context, tx pgx.Tx, q *db.Queries) error {
+		rows, err := q.ExpiredInviteGrants(ctx)
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			if err := q.ExpireInvites(ctx, row.ID); err != nil {
+				return err
+			}
+			if _, err := w.move(ctx, q, row.ID, row.Version, domain.EventRollback, domain.ActorWorker, audit.OriginReconciler,
+				postgres.GrantPatch{Reason: reasonPtr(domain.ReasonExpired)}, nil); err != nil {
+				return err
+			}
+			if _, err := c.InsertTx(ctx, tx, RevokeArgs{GrantID: row.ID, Op: RevokeRollback}, nil); err != nil {
+				return err
+			}
+			n++
+		}
+		return nil
+	})
+	return n, err
+}
+
+// ArchiveDiscarded copies every discarded River job into job_dead_letters
+// (idempotent); returns the rows newly archived.
+func (w *Worker) ArchiveDiscarded(ctx context.Context) (int64, error) {
+	tag, err := w.Store.Pool.Exec(ctx, archiveDiscardedSQL)
+	return tag.RowsAffected(), err
 }
