@@ -50,7 +50,8 @@ capabilities:
 
 {{/* Environment shared by api, worker and migrate (config contract: internal/config). Values only reference Secrets. */}}
 {{- define "leasegate.env" -}}
-{{- $reserved := list "LEASEGATE_ENV" "LEASEGATE_PROVIDERS_MODE" "LEASEGATE_DATABASE_URL" "LEASEGATE_PUBLIC_URL" "LEASEGATE_OIDC_ISSUER" "LEASEGATE_OIDC_CLIENT_ID" "LEASEGATE_OIDC_CLIENT_SECRET" "LEASEGATE_OIDC_REDIRECT_URL" "LEASEGATE_METRICS_ADDR" "LEASEGATE_LOG_LEVEL" "LEASEGATE_SESSION_INSECURE_DEV_COOKIES" "LEASEGATE_DIRECTORY_MODE" "LEASEGATE_DIRECTORY_STATIC_FILE" "LEASEGATE_DIRECTORY_SERVICE_ACCOUNT_FILE" "LEASEGATE_DIRECTORY_ADMIN_SUBJECT" "LEASEGATE_DIRECTORY_BASE_URL" -}}
+{{- $reserved := list "LEASEGATE_ENV" "LEASEGATE_PROVIDERS_MODE" "LEASEGATE_DATABASE_URL" "LEASEGATE_PUBLIC_URL" "LEASEGATE_OIDC_ISSUER" "LEASEGATE_OIDC_CLIENT_ID" "LEASEGATE_OIDC_CLIENT_SECRET" "LEASEGATE_OIDC_REDIRECT_URL" "LEASEGATE_METRICS_ADDR" "LEASEGATE_LOG_LEVEL" "LEASEGATE_SESSION_INSECURE_DEV_COOKIES" "LEASEGATE_DIRECTORY_MODE" "LEASEGATE_DIRECTORY_STATIC_FILE" "LEASEGATE_DIRECTORY_SERVICE_ACCOUNT_FILE" "LEASEGATE_DIRECTORY_ADMIN_SUBJECT" "LEASEGATE_DIRECTORY_BASE_URL" "LEASEGATE_HTTP_ADDR" "LEASEGATE_PROVIDERS_MOCK_STATE_PATH" "LEASEGATE_AUTH_ALLOWED_DOMAINS" "LEASEGATE_AUTH_ALLOWED_CONNECTORS" "LEASEGATE_AUTH_ALLOWED_USERS" "LEASEGATE_AUTH_ALLOWED_GROUPS" "LEASEGATE_AUTH_ADMIN_USERS" "LEASEGATE_AUTH_ADMIN_GROUPS" "LEASEGATE_AUTH_APPROVER_USERS" "LEASEGATE_AUTH_APPROVER_GROUPS" "LEASEGATE_AUTH_AUDITOR_USERS" "LEASEGATE_AUTH_AUDITOR_GROUPS" "LEASEGATE_AUTH_SELF_APPROVE_USERS" "LEASEGATE_AUTH_ALLOW_ANY_DOMAIN_USER" -}}
+{{- /* NAME_FILE would also override a reserved NAME (config reads both), so reserve the _FILE form too. */ -}}
 - name: LEASEGATE_ENV
   value: production
 - name: LEASEGATE_DATABASE_URL
@@ -100,7 +101,7 @@ capabilities:
   value: {{ printf "/var/run/leasegate/directory/%s" .Values.directory.serviceAccount.key | quote }}
 {{- end }}
 {{- range $name := keys .Values.tuning | sortAlpha }}
-{{- if has $name $reserved }}{{ fail (printf "tuning.%s is set by the chart and cannot be overridden" $name) }}{{ end }}
+{{- if or (has $name $reserved) (has (trimSuffix "_FILE" $name) $reserved) }}{{ fail (printf "tuning.%s is set by the chart and cannot be overridden" $name) }}{{ end }}
 - name: {{ $name }}
   value: {{ index $.Values.tuning $name | toString | quote }}
 {{- end }}
