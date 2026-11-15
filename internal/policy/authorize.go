@@ -99,6 +99,10 @@ type Provision struct {
 	RequestedDurationSeconds int64
 	Emergency                bool
 	Reason                   string
+	// Share asks to add this grant's reference to the edge's existing exact
+	// verified broker-owned assignment, with no provider write (T-05). The
+	// guard and the policy see it as provider_edge BROKER_OWNED_VERIFIED.
+	Share bool
 }
 
 // Authorizer composes OPA and the hard guards. OPA allow is necessary, never
@@ -274,7 +278,7 @@ func (a *Authorizer) AuthorizeProvision(ctx context.Context, requester Actor, p 
 		return d, guard.Snapshot{Terraform: guard.Unknown, Edge: guard.EdgeAbsent}, err
 	}
 	op := guard.Operation{
-		ResourceKeys: p.ResourceKeys, EdgeKey: p.EdgeKey, Emergency: p.Emergency, Reason: p.Reason,
+		ResourceKeys: p.ResourceKeys, EdgeKey: p.EdgeKey, Emergency: p.Emergency, Reason: p.Reason, Share: p.Share,
 		Admin:    slices.Contains(requester.Roles, "admin"),
 		Duration: time.Duration(p.ApprovedDurationSeconds) * time.Second,
 	}

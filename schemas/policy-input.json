@@ -66,7 +66,7 @@
       "required": ["terraform", "provider_edge", "evidence_digest"],
       "properties": {
         "terraform": {"enum": ["PROTECTED_TF", "CONFIRMED_NON_TF", "UNKNOWN"]},
-        "provider_edge": {"enum": ["ABSENT", "BROKER_OWNED", "OBSERVED"]},
+        "provider_edge": {"enum": ["ABSENT", "BROKER_OWNED", "BROKER_OWNED_VERIFIED", "OBSERVED"]},
         "evidence_digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
       }
     },

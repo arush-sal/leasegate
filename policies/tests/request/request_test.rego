@@ -64,7 +64,7 @@ test_unknown_top_level_key_denied if {
 }
 
 test_existing_edge_denied if {
-	every edge in ["OBSERVED", "BROKER_OWNED"] {
+	every edge in ["OBSERVED", "BROKER_OWNED", "BROKER_OWNED_VERIFIED"] {
 		f := object.union(data.fixtures.allow.request.github_read, {"ownership": {
 			"terraform": "CONFIRMED_NON_TF",
 			"provider_edge": edge,

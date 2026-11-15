@@ -110,7 +110,7 @@ func worse(a, b guard.TerraformStatus) guard.TerraformStatus {
 
 // Edge implements guard.Store from the live provider_assignments row:
 // Removable only for a broker-owned PRESENT_VERIFIED/REVOKING edge with no
-// OPEN drift event.
+// OPEN drift event; Shareable only when it is also PRESENT_VERIFIED.
 func (s GuardStore) Edge(ctx context.Context, edgeKey string) (guard.Edge, bool, error) {
 	r, err := s.Q.GuardEdge(ctx, edgeKey)
 	switch {
@@ -120,7 +120,7 @@ func (s GuardStore) Edge(ctx context.Context, edgeKey string) (guard.Edge, bool,
 		return guard.Edge{}, false, err
 	}
 	removable := r.BrokerCreated && r.Removable && !r.OpenDrift && (r.State == "PRESENT_VERIFIED" || r.State == "REVOKING")
-	return guard.Edge{BrokerCreated: r.BrokerCreated, Removable: removable}, true, nil
+	return guard.Edge{BrokerCreated: r.BrokerCreated, Removable: removable, Shareable: removable && r.State == "PRESENT_VERIFIED"}, true, nil
 }
 
 // EdgeParents implements guard.Store from resources(kind=edge).parent_keys.

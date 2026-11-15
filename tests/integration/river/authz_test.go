@@ -190,3 +190,76 @@ func TestWorkerGuardAdminFromRecordedDecision(t *testing.T) {
 		})
 	}
 }
+
+// Codex P1 #3 / T-05 through the production authorizer (OPA bundle + Go
+// guard, not AllowAll): two grants on one edge make one Apply; the second
+// shares the exact verified broker-owned assignment with no provider write;
+// the first expiry is RELEASED, the last REVOKED with one Revoke. An
+// externally owned (OBSERVED) edge is still denied ALREADY_HAS_ACCESS.
+func TestSharedEdgePolicyAuthorizer(t *testing.T) {
+	e := jobstest.New(t, "")
+	engine, err := policy.Load(ctx, policies.Bundle, 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := e.Worker(jobstest.Fast)
+	w.Authorizer = jobs.PolicyAuthorizer{Store: e.Store, Authz: &policy.Authorizer{Engine: engine, Guard: e.Guard()}}
+	edge := e.ManageableEdge("shared-real")
+	first, second := snapshotGrant(t, e, edge, []string{"requester"}, false), snapshotGrant(t, e, edge, []string{"requester"}, false)
+	for _, g := range []db.Grant{first, second} {
+		if err := w.Provision(ctx, g.ID); err != nil {
+			t.Fatal(err)
+		}
+		if s, r := e.State(g.ID); s != string(domain.GrantActive) {
+			t.Fatalf("grant %s %s/%s, want ACTIVE", g.ID, s, r)
+		}
+	}
+	if n := e.Mock.Calls("Apply"); n != 1 {
+		t.Fatalf("Apply %d, want 1", n)
+	}
+	if n := e.Count(`SELECT count(*) FROM grant_assignment_refs WHERE state = 'ACTIVE'`); n != 2 {
+		t.Fatalf("%d active refs, want 2", n)
+	}
+	if n := e.Count(`SELECT count(*) FROM policy_decisions WHERE allow AND guard_result = 'PASS' AND bundle_sha256 = $1
+		AND input_evidence->'ownership'->>'provider_edge' = 'BROKER_OWNED_VERIFIED'
+		AND id IN (SELECT decision_id FROM audit_events WHERE entity_type = 'grant' AND entity_id = $2)`, engine.Digest(), second.ID); n != 1 {
+		t.Fatal("share decision not recorded with provider_edge BROKER_OWNED_VERIFIED")
+	}
+	if err := w.Revoke(ctx, first.ID, jobs.RevokeExpire); err != nil {
+		t.Fatal(err)
+	}
+	if s, r := e.State(first.ID); s != string(domain.GrantReleased) || r != string(domain.ReasonReleasedShared) {
+		t.Fatalf("first %s/%s, want RELEASED/RELEASED_SHARED", s, r)
+	}
+	if n := e.Mock.Calls("Revoke"); n != 0 {
+		t.Fatal("first expiry removed the shared edge")
+	}
+	if err := w.Revoke(ctx, second.ID, jobs.RevokeExpire); err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := e.State(second.ID); s != string(domain.GrantRevoked) {
+		t.Fatalf("second %s, want REVOKED", s)
+	}
+	if n := e.Mock.Calls("Revoke"); n != 1 {
+		t.Fatalf("Revoke %d, want 1", n)
+	}
+
+	// Externally owned: preexisting edge, then a second grant on it once OBSERVED.
+	ext := e.ManageableEdge("external-real")
+	e.Mock.Seed(ext, expectedAttrs(e))
+	for range 2 {
+		g := snapshotGrant(t, e, ext, []string{"requester"}, false)
+		if err := w.Provision(ctx, g.ID); err != nil {
+			t.Fatal(err)
+		}
+		if s, r := e.State(g.ID); s != string(domain.GrantBlocked) || r != string(domain.ReasonAlreadyHasAccess) {
+			t.Fatalf("external edge grant %s/%s, want BLOCKED/ALREADY_HAS_ACCESS", s, r)
+		}
+	}
+	if s := e.Str(`SELECT state||':'||broker_created FROM provider_assignments WHERE edge_key = $1`, ext); s != "OBSERVED:false" {
+		t.Fatalf("external assignment %s", s)
+	}
+	if n := e.Mock.Calls("Apply"); n != 1 {
+		t.Fatalf("Apply %d after external grants, want 1", n)
+	}
+}

@@ -67,6 +67,7 @@ type Provision struct {
 	DurationSeconds                                int64
 	Emergency                                      bool
 	Reason                                         string
+	Share                                          bool // reference an exact verified broker-owned assignment; no write (T-05)
 	Snapshot                                       guard.Snapshot
 }
 

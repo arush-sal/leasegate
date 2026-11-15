@@ -144,6 +144,13 @@ func (w *Worker) preflight(ctx context.Context, g db.Grant) error {
 				ptr(denyRecord("DENY", "DENY", snap, gerr, string(domain.ReasonAlreadyHasAccess))),
 				func(ctx context.Context, q *db.Queries) error { return recordObserved(ctx, q, g, obs) })
 		}
+		// The share path of the guard: every hard check of a grant, on a
+		// verified broker-owned assignment, and no provider write.
+		gop.Share = true
+		if snap, gerr = w.Guard.Check(ctx, gop); gerr != nil {
+			w.countGuardBlock(gerr)
+			return w.block(ctx, g, guardReason(gerr), ptr(denyRecord("DENY", "DENY", snap, gerr, "GUARD_DENIED")), nil)
+		}
 	case gerr != nil:
 		// LeaseGate holds a live assignment the provider does not show.
 		return w.block(ctx, g, domain.ReasonScopeConflict, ptr(denyRecord("DENY", "DENY", snap, gerr, "SCOPE_CONFLICT")), nil)
@@ -152,7 +159,7 @@ func (w *Worker) preflight(ctx context.Context, g db.Grant) error {
 	rec, aerr := w.authorize(ctx, Provision{GrantID: g.ID, RequestID: req.ID, RequesterID: req.RequesterID,
 		BeneficiaryID: req.BeneficiaryID, Provider: t.Provider, EdgeKey: g.EdgeKey, ResourceKeys: t.ResourceKeys,
 		Entitlement: ent, DurationSeconds: g.ApprovedDurationSeconds, Emergency: g.Emergency, Reason: req.Reason,
-		Snapshot: snap})
+		Share: share, Snapshot: snap})
 	if aerr != nil {
 		return w.block(ctx, g, policyReason(aerr), &rec, nil)
 	}
