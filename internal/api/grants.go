@@ -37,11 +37,26 @@ func (s *server) listGrants(w http.ResponseWriter, r *http.Request, p session.Pr
 	if !privileged(p) {
 		arg.IdentityID = &p.IdentityID
 	}
-	rows, err := db.New(s.d.Store.Pool).ListGrants(r.Context(), arg)
+	q := db.New(s.d.Store.Pool)
+	rows, err := q.ListGrants(r.Context(), arg)
 	if err != nil {
 		return err
 	}
-	writeJSON(w, http.StatusOK, newPage(rows, limit, viewGrant, func(g db.Grant) uuid.UUID { return g.ID }))
+	// The grants screen reads this list, so AWS rows carry the residual
+	// disclosure too (Codex P2 M3). ponytail: one request read (and, before
+	// activation, a review rebuild) per AWS row, bounded by the page limit.
+	view := func(g db.Grant) grantView {
+		v := viewGrant(g)
+		if isAWS(g.Provider) {
+			if req, err := q.GetRequest(r.Context(), g.RequestID); err == nil {
+				v.ResidualExposure = s.residual(r.Context(), req, g)
+			} else {
+				v.ResidualExposure = &residualView{Residual: worstResidual}
+			}
+		}
+		return v
+	}
+	writeJSON(w, http.StatusOK, newPage(rows, limit, view, func(g db.Grant) uuid.UUID { return g.ID }))
 	return nil
 }
 
@@ -65,10 +80,15 @@ func (s *server) getGrant(w http.ResponseWriter, r *http.Request, p session.Prin
 
 // residual discloses the STS/propagation exposure left after a verified
 // revoke (IAM-005, T-08): from the rebuilt review, else the 12 h worst case.
+// Once the grant was active the live review no longer bounds what was
+// issued (a role's MaxSessionDuration or a policy's sts:AssumeRole may have
+// been reduced since), so the 12 h STS maximum is disclosed (Codex P2 M1).
 // until is revoke_verified_at + max_seconds once the revoke is verified.
 func (s *server) residual(ctx context.Context, req db.Request, g db.Grant) *residualView {
 	res := worstResidual
-	if rv, err := s.requestReview(ctx, db.New(s.d.Store.Pool), req); err == nil {
+	if g.ActivatedAt != nil {
+		res = activeResidual
+	} else if rv, err := s.requestReview(ctx, db.New(s.d.Store.Pool), req); err == nil {
 		res = rv.Residual
 	}
 	v := &residualView{Residual: res}

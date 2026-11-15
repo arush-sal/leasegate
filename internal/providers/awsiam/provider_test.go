@@ -229,8 +229,10 @@ func TestCustomPolicyLifecycle(t *testing.T) {
 		t.Fatalf("retry %+v %v (CreatePolicy %d)", res, err, x.f.Calls("CreatePolicy"))
 	}
 	v, err := x.p.VerifyApply(ctx, op)
-	if err != nil || !v.Present || !v.MatchesExpected || v.Observed.CreatedByOperation != op.ID {
-		t.Fatalf("verify %+v %v, want creation evidence of the op", v, err)
+	// The policy's operation tag proves the policy, never the attachment:
+	// IAM attachments carry no creation evidence of their own.
+	if err != nil || !v.Present || !v.MatchesExpected || v.Observed.CreatedByOperation != uuid.Nil {
+		t.Fatalf("verify %+v %v, want no attachment creation evidence", v, err)
 	}
 
 	// Out-of-band drift of the broker policy content is visible in the hash.

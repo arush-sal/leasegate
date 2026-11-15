@@ -142,7 +142,13 @@ func (w *Worker) revokeStep(ctx context.Context, g db.Grant) error {
 
 	// T-24 / TF-001: narrow Go guard only; fresh eligible evidence and a proven
 	// broker-owned removable edge are required. Stale evidence holds too.
-	if gerr := w.Guard.AuthorizeOwnedRevocation(ctx, t.ResourceKeys, g.EdgeKey); gerr != nil {
+	gerr := w.Guard.AuthorizeOwnedRevocation(ctx, t.ResourceKeys, g.EdgeKey)
+	if gerr == nil && t.Provider == domain.ProviderAWS {
+		if gerr, err = awsBrokerPolicyProtected(ctx, w.q(), t); err != nil {
+			return err
+		}
+	}
+	if gerr != nil {
 		return w.holdGuard(ctx, g, gerr)
 	}
 	op := w.operation(revOp, providers.OpRevoke, t, ent, g)

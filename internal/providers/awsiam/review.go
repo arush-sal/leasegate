@@ -183,11 +183,16 @@ func residual(r iampolicy.Review, maxSession int64) iampolicy.Residual {
 			"assignment removal is verified; role sessions issued before it may stay valid up to %d s (role MaxSessionDuration; "+
 				"role chaining 1 h); LeaseGate never invalidates sessions", maxSession)}
 	}
+	sts := iampolicy.Residual{Kind: iampolicy.ResidualSTSSession, MaxSeconds: iampolicy.MaxSTSSessionSeconds,
+		Note: "the policy may allow sts:AssumeRole: role sessions issued before revocation may stay valid up to 12 h"}
 	for _, a := range r.Analyses {
+		// NotAction (Allow) can permit sts:AssumeRole without naming it: uncertain is worst case.
+		if slices.ContainsFunc(a.Analysis.Warnings, func(w iampolicy.Warning) bool { return w.Code == iampolicy.WarnNotAction }) {
+			return sts
+		}
 		for _, s := range a.Analysis.Services {
 			if slices.ContainsFunc(s.Actions, func(p string) bool { return glob(p, "sts:assumerole") }) {
-				return iampolicy.Residual{Kind: iampolicy.ResidualSTSSession, MaxSeconds: iampolicy.MaxSTSSessionSeconds,
-					Note: "the policy allows sts:AssumeRole: role sessions issued before revocation may stay valid up to 12 h"}
+				return sts
 			}
 		}
 	}

@@ -230,6 +230,18 @@ func TestIAMApprovalBindsReviewDigest(t *testing.T) {
 	if re, _ := g["residual_exposure"].(map[string]any); re["kind"] != "PROPAGATION" || re["until"] != nil {
 		t.Fatalf("grant residual = %v", g["residual_exposure"])
 	}
+	// Codex P2 M1/M3: once the grant was active, sessions may have been
+	// issued under permissions since narrowed: the conservative STS bound,
+	// in the list response too (the grants screen reads the list).
+	e.exec(`UPDATE grants SET activated_at = now(), expires_at = now() + make_interval(secs => approved_duration_seconds) WHERE id = $1`, got["grant_id"])
+	g = e.as("requester").get("/api/v1/grants/" + got["grant_id"].(string)).json(t)
+	if re, _ := g["residual_exposure"].(map[string]any); re["kind"] != "STS_SESSION" || re["max_seconds"] != float64(iampolicy.MaxSTSSessionSeconds) {
+		t.Fatalf("active grant residual = %v", g["residual_exposure"])
+	}
+	list := e.as("requester").get("/api/v1/grants").json(t)
+	if it := list["items"].([]any)[0].(map[string]any); it["residual_exposure"] == nil {
+		t.Fatalf("list item without residual exposure: %v", it)
+	}
 
 	// A clean review is approved without acknowledgment; the digest is still bound.
 	narrow := e.createIAM("requester", iamBody(userPolicy("alice", narrowARN), "iam_user_policy", "attach", ""))

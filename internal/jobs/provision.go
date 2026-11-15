@@ -446,6 +446,17 @@ func (w *Worker) apply(ctx context.Context, g db.Grant) error {
 			return w.block(ctx, g, guardReason(gerr), ptr(denyRecord("DENY", "DENY", guard.Snapshot{}, gerr, "GUARD_DENIED")),
 				notApplied(opRow, gerr))
 		}
+		if t.Provider == domain.ProviderAWS {
+			reason, err := w.awsBeforeApply(ctx, q, p, t, ent, req, opRow)
+			if err != nil {
+				return err
+			}
+			if reason != "" {
+				cause := fmt.Errorf("jobs: APPLY recheck: %s", reason)
+				return w.block(ctx, g, reason, ptr(denyRecord("DENY", "PASS", guard.Snapshot{}, nil, string(reason), "IAM_APPLY_RECHECK")),
+					notApplied(opRow, cause))
+			}
+		}
 		if opRow.State == "INTENT" {
 			if opRow, err = q.UpdateOperationState(ctx, db.UpdateOperationStateParams{ToState: "SENT", ID: opRow.ID,
 				FromState: "INTENT"}); err != nil {

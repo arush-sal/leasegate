@@ -14,7 +14,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/iam"
 	"github.com/aws/aws-sdk-go-v2/service/iam/types"
-	"github.com/google/uuid"
 
 	"github.com/arush-sal/leasegate/internal/domain"
 	"github.com/arush-sal/leasegate/internal/iampolicy"
@@ -169,7 +168,6 @@ type state struct {
 	attached  bool   // the attachment or membership exists
 	brokerARN string // user-custom-policy, user-assume
 	owned     bool   // broker policy carries the owner tag
-	opTag     uuid.UUID
 	docHash   string // broker policy default-version hash
 	roleARN   string // user-assume, "" if the role is gone
 	trust     iampolicy.Trust
@@ -218,9 +216,6 @@ func (p *Provider) read(ctx context.Context, t providers.Target) (state, error) 
 		return st, err
 	}
 	st.owned = brokerOwned(pol)
-	if id, err := uuid.Parse(tagMap(pol.Tags)[TagOperation]); err == nil && st.owned {
-		st.opTag = id
-	}
 	if d, err := iampolicy.Parse(doc); err == nil {
 		st.docHash = d.Hash
 	}
@@ -279,9 +274,10 @@ func (st state) observed(t providers.Target) providers.ObservedState {
 		if names {
 			a["trust"] = string(iampolicy.TrustNamesPrincipal)
 		}
-		if st.attached {
-			o.CreatedByOperation = st.opTag
-		}
+		// No CreatedByOperation: the policy's operation tag proves who
+		// created the policy, never who attached it, and IAM attachments
+		// carry no creation evidence. Ownership needs the APPLY's recorded
+		// outcome (SEC-003); a crash after attach is held AMBIGUOUS.
 	}
 	o.Attributes, o.Hash = a, hashJSON(a)
 	return o

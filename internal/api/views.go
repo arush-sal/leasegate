@@ -77,7 +77,7 @@ type grantView struct {
 	OverdueAt               *time.Time     `json:"overdue_at,omitempty"`
 	CreatedAt               time.Time      `json:"created_at"`
 	UpdatedAt               time.Time      `json:"updated_at"`
-	ResidualExposure        *residualView  `json:"residual_exposure,omitempty"` // provider aws (single-grant read)
+	ResidualExposure        *residualView  `json:"residual_exposure,omitempty"` // provider aws
 }
 
 func viewGrant(g db.Grant) grantView {

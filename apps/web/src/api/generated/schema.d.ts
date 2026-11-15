@@ -681,7 +681,7 @@ export interface components {
             created_at: string;
             /** Format: date-time */
             updated_at: string;
-            /** @description Provider aws, GET /grants/{id} only. Falls back to the 12 h STS worst case when the review cannot be rebuilt. */
+            /** @description Provider aws (list and GET /grants/{id}). The 12 h STS maximum once the grant was ever active (historical exposure is not tracked) or when the review cannot be rebuilt. */
             residual_exposure?: components["schemas"]["ResidualExposure"];
         };
         AuditEvent: {

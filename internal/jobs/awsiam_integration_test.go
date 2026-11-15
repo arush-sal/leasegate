@@ -446,3 +446,116 @@ func TestAWSProviderDrift(t *testing.T) {
 		t.Fatal("drift scan wrote")
 	}
 }
+
+// afterApply runs after the adapter's Apply returns (a crash window).
+type afterApply struct {
+	*awsiam.Provider
+	after func()
+}
+
+func (o afterApply) Apply(ctx context.Context, op providers.Operation) (providers.OperationResult, error) {
+	res, err := o.Provider.Apply(ctx, op)
+	o.after()
+	return res, err
+}
+
+func (a *awsEnv) customGrant() (db.Grant, string, string) {
+	d, _ := iampolicy.Parse(customDoc)
+	edge := edgeOf(awsiam.EdgeCustomPolicy, "alice/"+strings.TrimPrefix(d.Hash, "sha256:"))
+	e, _ := awsiam.ParseEdgeKey(edge)
+	return a.grant(edge, entCustom, false), edge, awsiam.BrokerPolicyARN(e, a.alice.ID)
+}
+
+// Codex P2 H2: a broker policy's operation tag proves the policy, not the
+// attachment. LeaseGate created the policy, the attach never happened, and
+// someone else attached it: recovery holds the edge, never claims it.
+func TestAWSPolicyTagNeverProvesAttachment(t *testing.T) {
+	a := newAWS(t, true)
+	g, _, arn := a.customGrant()
+	a.f.Fail("AttachUserPolicy", errors.New("connection reset")) // transient: crash after CreatePolicy
+	a.w.Providers[domain.ProviderAWS] = afterApply{a.p, func() {
+		a.f.Mutate(func(s *iamfake.State) { s.Users["alice"].Attached = []string{arn} })
+	}}
+	if err := provision(t, a.w, g.ID); err == nil {
+		t.Fatal("want the transient attach failure")
+	}
+	var cancel *river.JobCancelError
+	if err := provision(t, a.w, g.ID); !errors.As(err, &cancel) {
+		t.Fatalf("want hold, got %v", err)
+	}
+	a.want(g.ID, domain.GrantProvisioning, string(domain.ReasonAmbiguousOwnership))
+	if n := a.Count(`SELECT count(*) FROM provider_assignments WHERE broker_created`); n != 0 || !a.attached(arn) {
+		t.Fatalf("%d owned assignments; attached %t", n, a.attached(arn))
+	}
+}
+
+// Codex P2 H3: the review is rebuilt and bound to the approval before every
+// APPLY, not only at preflight.
+func TestAWSReviewRecheckedAtApply(t *testing.T) {
+	a := newAWS(t, true)
+	g := a.grant(edgeOf(awsiam.EdgeUserPolicy, "alice/"+a.reports.ARN), entPolicy, false)
+	a.w.Providers[domain.ProviderAWS] = outOfBand{a.p, func() { a.f.AddPolicyVersion(a.reports.ARN, wideDoc) }}
+	if err := provision(t, a.w, g.ID); err != nil {
+		t.Fatal(err)
+	}
+	a.want(g.ID, domain.GrantBlocked, string(domain.ReasonScopeConflict))
+	if a.f.Writes() != 0 || a.Str(`SELECT state FROM provider_operations WHERE grant_id = $1`, g.ID) != "NOT_APPLIED" {
+		t.Fatal("broadened policy attached without acknowledgment")
+	}
+}
+
+// Codex P2 H4: APPLY needs the beneficiary's mapping active now and naming
+// the principal recorded at preflight.
+func TestAWSApplyRequiresActiveMapping(t *testing.T) {
+	ctx := context.Background()
+	a := newAWS(t, true)
+	g := a.grant(edgeOf(awsiam.EdgeUserPolicy, "alice/"+a.reports.ARN), entPolicy, false)
+	a.w.Providers[domain.ProviderAWS] = outOfBand{a.p, func() {
+		if _, err := a.Pool.Exec(ctx, `UPDATE identity_mappings SET status = 'revoked' WHERE identity_id = $1`, a.User); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := a.Pool.Exec(ctx, `INSERT INTO identity_mappings (identity_id, provider, provider_principal_id,
+			provider_principal_name, verification_method, reviewer_id, proof_at, status)
+			VALUES ($1, 'aws', $2, $3, 'admin_review', $1, now(), 'active')`, a.Admin, a.alice.ID, awsiam.UserKey(acct, "alice")); err != nil {
+			t.Fatal(err)
+		}
+	}}
+	if err := provision(t, a.w, g.ID); err != nil {
+		t.Fatal(err)
+	}
+	a.want(g.ID, domain.GrantBlocked, string(domain.ReasonExternalPrerequisite))
+	if a.f.Writes() != 0 {
+		t.Fatal("revoked mapping granted")
+	}
+}
+
+// Codex P2 H1: a discovered broker policy that is tag-protected or
+// admin-excluded is never detached or deleted.
+func TestAWSProtectedBrokerPolicyNeverRemoved(t *testing.T) {
+	ctx := context.Background()
+	for _, mode := range []string{"tag", "EXCLUDED"} {
+		t.Run(mode, func(t *testing.T) {
+			a := newAWS(t, true)
+			g, _, arn := a.customGrant()
+			if err := provision(t, a.w, g.ID); err != nil {
+				t.Fatal(err)
+			}
+			a.want(g.ID, domain.GrantActive, "")
+			if mode == "tag" {
+				a.f.Mutate(func(s *iamfake.State) { s.Policies[arn].Tags[jobstest.ProtectKey] = jobstest.ProtectValue })
+			}
+			a.Rediscover(a.w)
+			if mode == "EXCLUDED" {
+				a.Select(awsiam.PolicyKey(acct, arn), "EXCLUDED")
+			}
+			writes := a.f.Writes()
+			_ = a.w.Revoke(ctx, g.ID, jobs.RevokeSurrender)
+			if _, r := a.State(g.ID); r != string(domain.ReasonRevokeGuardDenied) {
+				t.Fatalf("reason %q, want %s", r, domain.ReasonRevokeGuardDenied)
+			}
+			if a.f.Writes() != writes || a.f.Policy(arn) == nil || !a.attached(arn) {
+				t.Fatal("protected broker policy touched")
+			}
+		})
+	}
+}

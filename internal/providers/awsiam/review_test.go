@@ -134,6 +134,14 @@ func TestBuildReview(t *testing.T) {
 	if sr, err := awsiam.BuildReview(s); err != nil || sr.Residual.Kind != iampolicy.ResidualSTSSession || sr.Residual.MaxSeconds != iampolicy.MaxSTSSessionSeconds {
 		t.Fatalf("sts residual %+v %v", sr.Residual, err)
 	}
+	// NotAction may allow sts:AssumeRole without naming it: worst-case STS window.
+	notAct := `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","NotAction":"s3:*","Resource":"*"}]}`
+	ne, _ := awsiam.ParseEdgeKey(customEdge(t, notAct))
+	n := base
+	n.Edge, n.Entitlement.IAM = ne, &domain.IAMEntitlement{PolicyDocument: notAct}
+	if nr, err := awsiam.BuildReview(n); err != nil || nr.Residual.Kind != iampolicy.ResidualSTSSession || nr.Residual.MaxSeconds != iampolicy.MaxSTSSessionSeconds {
+		t.Fatalf("NotAction residual %+v %v", nr.Residual, err)
+	}
 
 	// Role assume: trust verdict and the role's max session as residual.
 	ae, _ := awsiam.ParseEdgeKey(assumeEdge("Admin"))
