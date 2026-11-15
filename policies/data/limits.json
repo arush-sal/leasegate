@@ -1,9 +1,25 @@
 {
   "limits": {
     "schema_version": "1",
-    "max_duration_seconds": {"github": 86400, "mock": 86400},
+    "max_duration_seconds": {
+      "github": 86400,
+      "mock": 86400,
+      "aws": 43200
+    },
     "emergency_max_seconds": 3600,
-    "allowed_github_permissions": ["read", "triage", "write"],
-    "approver_group": "group:platform-approvers@example.com"
+    "allowed_github_permissions": [
+      "read",
+      "triage",
+      "write"
+    ],
+    "approver_group": "group:platform-approvers@example.com",
+    "aws": {
+      "entitlements": {
+        "iam_user_policy": "attach",
+        "iam_group_member": "member",
+        "iam_custom_policy": "attach",
+        "iam_role_assume": "assume"
+      }
+    }
   }
 }

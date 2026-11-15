@@ -40,13 +40,17 @@ const (
 	EntrypointAdmin     Entrypoint = "data.leasegate.admin.decision"
 	EntrypointApproval  Entrypoint = "data.leasegate.approval.decision"
 	EntrypointProvision Entrypoint = "data.leasegate.provision.decision"
+	// EntrypointConfiguration decides admin configuration changes (scopes,
+	// resource selection, identity mappings); never a provider write.
+	EntrypointConfiguration Entrypoint = "data.leasegate.configuration.decision"
 )
 
-var entrypoints = []Entrypoint{EntrypointRequest, EntrypointEmergency, EntrypointAdmin, EntrypointApproval, EntrypointProvision}
+var entrypoints = []Entrypoint{EntrypointRequest, EntrypointEmergency, EntrypointAdmin, EntrypointApproval, EntrypointProvision,
+	EntrypointConfiguration}
 
 // SchemaVersion is the Input contract version (schemas/policy-input.json).
 // Load rejects a bundle whose data.leasegate.lib.input_schema_version differs.
-const SchemaVersion = "2"
+const SchemaVersion = "3"
 
 const schemaVersionRef = "data.leasegate.lib.input_schema_version"
 
@@ -77,6 +81,7 @@ type Input struct {
 	Reason          string      `json:"reason"`
 	Ownership       Ownership   `json:"ownership"`
 	Context         EvalContext `json:"context"`
+	IAM             *IAMContext `json:"iam"` // provider aws only; null otherwise (schema 3)
 }
 
 // Actor is the authenticated session principal.
@@ -117,7 +122,7 @@ type Entitlement struct {
 }
 
 // IAMContext is the server-derived IAM review handed to policy for provider
-// aws (Phase 2 contract; workstream B plumbs it into Input as "iam").
+// aws as Input.IAM.
 // Acknowledged means the approver acknowledged exactly Review.Digest
 // (approval), or the stored approval did (provision).
 type IAMContext struct {

@@ -16,11 +16,11 @@ edge_absent if input.ownership.provider_edge == "ABSENT"
 
 # input_schema_version must equal internal/policy.SchemaVersion: policy.Load
 # rejects a bundle that declares any other value (spec 7.4 schema compatibility).
-input_schema_version := "2"
+input_schema_version := "3"
 
 input_keys := {
 	"schema_version", "action", "actor", "beneficiary", "request", "resource", "entitlement",
-	"duration_seconds", "reason", "ownership", "context",
+	"duration_seconds", "reason", "ownership", "context", "iam",
 }
 
 # valid_input holds only for a well-typed input of input_schema_version without unknown top-level keys.
@@ -59,4 +59,57 @@ beneficiary_allowed if has_role("admin")
 # provider_max_seconds is undefined (deny) for a provider without a configured limit.
 provider_max_seconds := limits.max_duration_seconds[input.resource.provider]
 
-permission_allowed if input.entitlement.permission in limits.allowed_github_permissions
+# permission_allowed: the provider's entitlement allow-list. For aws the
+# entitlement kind must map to exactly its permission and the server-built IAM
+# review (input.iam) must pass iam_review_allowed.
+permission_allowed if {
+	input.resource.provider != "aws"
+	input.entitlement.permission in limits.allowed_github_permissions
+}
+
+permission_allowed if {
+	input.resource.provider == "aws"
+	limits.aws.entitlements[input.entitlement.kind] == input.entitlement.permission
+	iam_review_allowed
+}
+
+# iam_review_allowed: a review exists, confers no full "*" service wildcard,
+# and flags no privilege escalation unless the actor (the requester at
+# request and provision time) is an admin.
+iam_review_allowed if {
+	is_object(input.iam)
+	not iam_full_wildcard
+	not iam_escalation_denied
+}
+
+iam_warning_codes contains w.code if {
+	some s in input.iam.review.analyses
+	some w in s.analysis.warnings
+}
+
+iam_full_wildcard if {
+	some s in input.iam.review.analyses
+	some svc in s.analysis.services
+	svc.service == "*"
+}
+
+iam_escalation_denied if {
+	"PRIVILEGE_ESCALATION" in iam_warning_codes
+	not has_role("admin")
+}
+
+# iam_acknowledged: not aws, or the review needs no acknowledgment, or the
+# approver acknowledged exactly this review (Go checks the digest).
+iam_acknowledged if input.resource.provider != "aws"
+
+iam_acknowledged if {
+	input.resource.provider == "aws"
+	is_object(input.iam)
+	input.iam.review.requires_ack == false
+}
+
+iam_acknowledged if {
+	input.resource.provider == "aws"
+	is_object(input.iam)
+	input.iam.acknowledged == true
+}

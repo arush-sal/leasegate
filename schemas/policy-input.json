@@ -5,79 +5,298 @@
   "description": "Input to every data.leasegate.<entrypoint>.decision query (spec 7.3). Built by the server; actor, ownership and context are trusted server values, never caller supplied (T-31). Go type: internal/policy.Input.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema_version", "action", "actor", "beneficiary", "request", "resource", "entitlement", "duration_seconds", "reason", "ownership", "context"],
+  "required": [
+    "schema_version",
+    "action",
+    "actor",
+    "beneficiary",
+    "request",
+    "resource",
+    "entitlement",
+    "duration_seconds",
+    "reason",
+    "ownership",
+    "context",
+    "iam"
+  ],
   "properties": {
-    "schema_version": {"const": "2"},
-    "action": {"enum": ["request.create", "emergency.create", "admin.revoke", "approval.approve", "approval.reject", "provision.preflight"]},
+    "schema_version": {
+      "const": "3"
+    },
+    "action": {
+      "enum": [
+        "request.create",
+        "emergency.create",
+        "admin.revoke",
+        "approval.approve",
+        "approval.reject",
+        "provision.preflight",
+        "config.scope_register",
+        "config.resource_select",
+        "config.identity_map",
+        "config.identity_unmap"
+      ]
+    },
     "actor": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["google_sub", "roles", "groups", "groups_verified_at"],
+      "required": [
+        "google_sub",
+        "roles",
+        "groups",
+        "groups_verified_at"
+      ],
       "properties": {
-        "google_sub": {"type": "string", "minLength": 1},
-        "roles": {"type": "array", "items": {"type": "string"}},
-        "groups": {"type": "array", "items": {"type": "string", "pattern": "^group:.+"}},
-        "groups_verified_at": {"type": "string", "format": "date-time"}
+        "google_sub": {
+          "type": "string",
+          "minLength": 1
+        },
+        "roles": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "groups": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^group:.+"
+          }
+        },
+        "groups_verified_at": {
+          "type": "string",
+          "format": "date-time"
+        }
       }
     },
     "beneficiary": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["google_sub"],
-      "properties": {"google_sub": {"type": "string", "minLength": 1}}
+      "required": [
+        "google_sub"
+      ],
+      "properties": {
+        "google_sub": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
     },
     "request": {
       "description": "The request under decision; id is empty before the request exists (request.create, emergency.create).",
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "requester_sub", "beneficiary_sub", "required_approvers", "requested_duration_seconds"],
+      "required": [
+        "id",
+        "requester_sub",
+        "beneficiary_sub",
+        "required_approvers",
+        "requested_duration_seconds"
+      ],
       "properties": {
-        "id": {"type": "string"},
-        "requester_sub": {"type": "string", "minLength": 1},
-        "beneficiary_sub": {"type": "string", "minLength": 1},
-        "required_approvers": {"type": "array", "items": {"type": "string", "pattern": "^(group|user):.+"}},
-        "requested_duration_seconds": {"type": "integer", "minimum": 0}
+        "id": {
+          "type": "string"
+        },
+        "requester_sub": {
+          "type": "string",
+          "minLength": 1
+        },
+        "beneficiary_sub": {
+          "type": "string",
+          "minLength": 1
+        },
+        "required_approvers": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^(group|user):.+"
+          }
+        },
+        "requested_duration_seconds": {
+          "type": "integer",
+          "minimum": 0
+        }
       }
     },
     "resource": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["provider", "resource_keys", "edge_key"],
+      "required": [
+        "provider",
+        "resource_keys",
+        "edge_key"
+      ],
       "properties": {
-        "provider": {"enum": ["aws", "eks", "github", "mock"]},
-        "resource_keys": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
-        "edge_key": {"type": "string", "minLength": 1}
+        "provider": {
+          "enum": [
+            "aws",
+            "eks",
+            "github",
+            "mock"
+          ]
+        },
+        "resource_keys": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "edge_key": {
+          "type": "string",
+          "minLength": 1
+        }
       }
     },
     "entitlement": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["kind", "permission"],
+      "required": [
+        "kind",
+        "permission"
+      ],
       "properties": {
-        "kind": {"type": "string"},
-        "permission": {"type": "string"}
+        "kind": {
+          "type": "string"
+        },
+        "permission": {
+          "type": "string"
+        },
+        "iam": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "policy_document": {
+              "type": "string"
+            },
+            "requested_actions": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "requested_resources": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        }
       }
     },
-    "duration_seconds": {"type": "integer", "minimum": 0},
-    "reason": {"type": "string"},
+    "duration_seconds": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "reason": {
+      "type": "string"
+    },
     "ownership": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["terraform", "provider_edge", "evidence_digest"],
+      "required": [
+        "terraform",
+        "provider_edge",
+        "evidence_digest"
+      ],
       "properties": {
-        "terraform": {"enum": ["PROTECTED_TF", "CONFIRMED_NON_TF", "UNKNOWN"]},
-        "provider_edge": {"enum": ["ABSENT", "BROKER_OWNED", "BROKER_OWNED_VERIFIED", "OBSERVED"]},
-        "evidence_digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+        "terraform": {
+          "enum": [
+            "PROTECTED_TF",
+            "CONFIRMED_NON_TF",
+            "UNKNOWN"
+          ]
+        },
+        "provider_edge": {
+          "enum": [
+            "ABSENT",
+            "BROKER_OWNED",
+            "BROKER_OWNED_VERIFIED",
+            "OBSERVED"
+          ]
+        },
+        "evidence_digest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        }
       }
     },
     "context": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["decision_id", "evaluated_at"],
+      "required": [
+        "decision_id",
+        "evaluated_at"
+      ],
       "properties": {
-        "decision_id": {"type": "string"},
-        "evaluated_at": {"type": "string", "format": "date-time"}
+        "decision_id": {
+          "type": "string"
+        },
+        "evaluated_at": {
+          "type": "string",
+          "format": "date-time"
+        }
       }
+    },
+    "iam": {
+      "description": "Provider aws only (null otherwise): the server-built IAM review (awsiam.BuildReview) and whether the approver acknowledged exactly its digest.",
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "review",
+            "acknowledged"
+          ],
+          "properties": {
+            "acknowledged": {
+              "type": "boolean"
+            },
+            "review": {
+              "type": "object",
+              "required": [
+                "changes",
+                "analyses",
+                "residual",
+                "requires_ack",
+                "digest"
+              ],
+              "properties": {
+                "changes": {
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                },
+                "analyses": {
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                },
+                "requires_ack": {
+                  "type": "boolean"
+                },
+                "digest": {
+                  "type": "string"
+                },
+                "residual": {
+                  "type": "object"
+                },
+                "trust": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        }
+      ]
     }
   }
 }
