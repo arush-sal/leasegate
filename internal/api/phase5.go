@@ -37,14 +37,6 @@ type ChannelsState struct {
 	JiraStatusTracking bool `json:"jira_status_tracking"`
 }
 
-// Phase 5 endpoints (api/openapi.yaml). Deny-by-default stubs until
-// workstreams A (extend, config, protected resources, notifications, Core)
-// and B (Slack link) implement them: writes are refused, lists are empty.
-
-func notYet(what string) error {
-	return errf(http.StatusServiceUnavailable, domain.ErrCodeProviderUnavailable, "%s is not implemented yet", what)
-}
-
 type extendBody struct {
 	Version         int32  `json:"version"`
 	DurationSeconds int64  `json:"duration_seconds"`
