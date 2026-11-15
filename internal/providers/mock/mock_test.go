@@ -101,8 +101,8 @@ func TestHooks(t *testing.T) {
 	if err := p.Accept("e3"); !errors.Is(err, mock.ErrNoInvitation) {
 		t.Fatalf("second accept: %v, want ErrNoInvitation", err)
 	}
-	if v, _ := p.VerifyApply(ctx, inv); !v.Present || !v.MatchesExpected {
-		t.Fatal("accepted invite must be present")
+	if v, _ := p.VerifyApply(ctx, inv); !v.Present || !v.MatchesExpected || v.Observed.CreatedByOperation != inv.ID {
+		t.Fatal("accepted invite must be present, attributed to the op that issued it")
 	}
 
 	p.Seed("e4", map[string]string{"permission": "admin"})
@@ -216,8 +216,8 @@ func TestCreationEvidenceAndCancelInvitation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if o, _ := p.Inspect(ctx, inv.Target); o.Present || o.Invitation != r.InvitationID {
-		t.Fatalf("pending invite readback %+v", o)
+	if o, _ := p.Inspect(ctx, inv.Target); o.Present || o.Invitation != r.InvitationID || o.CreatedByOperation != inv.ID {
+		t.Fatalf("pending invite readback %+v, want the invitation attributed to %v", o, inv.ID)
 	}
 	if c, err := p.CancelInvitation(ctx, inv, "inv-other"); err != nil || c.Outcome != providers.OutcomeNoopAlreadyPresent {
 		t.Fatalf("cancel of another invitation: %+v %v", c, err)
@@ -225,7 +225,7 @@ func TestCreationEvidenceAndCancelInvitation(t *testing.T) {
 	if c, err := p.CancelInvitation(ctx, inv, r.InvitationID); err != nil || c.Outcome != providers.OutcomeApplied {
 		t.Fatalf("cancel: %+v %v", c, err)
 	}
-	if o, _ := p.Inspect(ctx, inv.Target); o.Present || o.Invitation != "" {
+	if o, _ := p.Inspect(ctx, inv.Target); o.Present || o.Invitation != "" || o.CreatedByOperation != uuid.Nil {
 		t.Fatalf("cancelled invite readback %+v", o)
 	}
 	if err := p.Accept("e3"); !errors.Is(err, mock.ErrNoInvitation) {

@@ -156,6 +156,8 @@ func observe(t providers.Target, present bool, e *Edge) providers.ObservedState 
 	if present {
 		o.Attributes = maps.Clone(e.Attributes)
 		o.Hash = hash(e.Attributes)
+	}
+	if present || e.Invitation != "" {
 		o.CreatedByOperation = e.CreatedBy
 	}
 	return o

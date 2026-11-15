@@ -382,8 +382,8 @@ func (w *Worker) apply(ctx context.Context, g db.Grant) error {
 	}
 	res := providers.OperationResult{Outcome: providers.OutcomeNoopAlreadyPresent}
 	switch {
-	case obs.Present && opRow.State == "INTENT":
-		// Appeared out of band after preflight; we never wrote.
+	case (obs.Present || obs.Invitation != "") && opRow.State == "INTENT":
+		// An edge or invitation appeared out of band after preflight; we never wrote.
 		return w.refuseAdoption(ctx, g, opRow, obs, "NOT_APPLIED")
 	case obs.Present:
 		// A write may have been sent before a crash or an error, or may never
@@ -392,8 +392,18 @@ func (w *Worker) apply(ctx context.Context, g db.Grant) error {
 			return w.refuseAdoption(ctx, g, opRow, obs, "AMBIGUOUS")
 		}
 		res.Outcome = providers.OutcomeApplied
+	case obs.Invitation != "":
+		// A pending invitation our lost write may have issued. With evidence
+		// bound to this op it is ours and recorded INVITED (tracked, expiring,
+		// cancelled on rollback), never closed NOT_APPLIED; otherwise it may
+		// be someone else's: held for review, and no write over it.
+		if opRow.ID == uuid.Nil || obs.CreatedByOperation != opRow.ID {
+			return w.refuseAdoption(ctx, g, opRow, obs, "AMBIGUOUS")
+		}
+		res = providers.OperationResult{Outcome: providers.OutcomeInvited, InvitationID: obs.Invitation}
 	default:
-		// TF-001: the hard guard runs again immediately before the write.
+		// Readback shows neither edge nor invitation. TF-001: the hard guard
+		// runs again immediately before the write.
 		gop, err := w.guardOp(ctx, g, t, req)
 		if err != nil {
 			return err
@@ -410,6 +420,18 @@ func (w *Worker) apply(ctx context.Context, g db.Grant) error {
 			}
 		}
 		if res, err = p.Apply(ctx, op); err != nil {
+			if errors.Is(err, ErrPermanent) {
+				// A failed call may still have written (an invitation issued
+				// before the error): NOT_APPLIED only on a readback showing
+				// nothing, else the next step decides from that readback.
+				after, ierr := p.Inspect(ctx, t)
+				if ierr != nil {
+					return ierr
+				}
+				if after.Present || after.Invitation != "" {
+					return nil
+				}
+			}
 			return w.providerFailure(ctx, g, err, notApplied(opRow, err))
 		}
 		if res.Outcome == providers.OutcomeNoopAlreadyPresent {
@@ -504,6 +526,11 @@ func (w *Worker) invited(ctx context.Context, g db.Grant) error {
 	if !v.Present || !v.MatchesExpected {
 		return river.JobSnooze(w.verifyPoll())
 	}
+	if !applied(opRow, v.Observed) {
+		// Present, but not proven to come from our invitation: an external
+		// direct add of the same access is never adopted (SEC-003).
+		return w.refuseAdoption(ctx, g, opRow, v.Observed, "AMBIGUOUS")
+	}
 	return w.Store.InTx(ctx, func(ctx context.Context, _ pgx.Tx, q *db.Queries) error {
 		if err := q.AcceptInvites(ctx, g.ID); err != nil {
 			return err
@@ -578,19 +605,25 @@ func (w *Worker) verifyApply(ctx context.Context, g db.Grant) error {
 
 // applied reports proof that op's own write created the observed edge, the
 // only case in which it may be recorded as ours (SEC-003): op is CONFIRMED, or
-// SENT with the recorded outcome of its successful Apply, or SENT and the
-// provider attributes the edge's creation to op. A SENT marker alone is not
-// proof: it is persisted before the call.
+// SENT with the recorded APPLIED outcome of its successful Apply, or SENT and
+// the provider attributes the edge's creation to op. A SENT marker alone is
+// not proof: it is persisted before the call. A recorded INVITED outcome only
+// proves an invitation was issued, not that this edge came from accepting it,
+// so it needs the provider's attribution to op too. Creation attributed to any
+// other operation is proof against ownership whatever was recorded.
 func applied(op db.ProviderOperation, obs providers.ObservedState) bool {
+	byOp := op.ID != uuid.Nil && obs.CreatedByOperation == op.ID
 	switch {
-	case op.Kind != string(providers.OpApply):
+	case op.Kind != string(providers.OpApply), obs.CreatedByOperation != uuid.Nil && !byOp:
 		return false
 	case op.State == "CONFIRMED":
 		return true
 	case op.State != "SENT":
 		return false
+	case op.Outcome != nil && *op.Outcome == string(providers.OutcomeInvited):
+		return byOp
 	}
-	return op.Outcome != nil || (op.ID != uuid.Nil && obs.CreatedByOperation == op.ID)
+	return op.Outcome != nil || byOp
 }
 
 // recordOwned stores the verified broker-created edge, this grant's reference

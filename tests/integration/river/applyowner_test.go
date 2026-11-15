@@ -5,6 +5,7 @@ package riverit
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -151,11 +152,15 @@ func TestHelperCrashBeforeApply(t *testing.T) {
 type lostResult struct {
 	providers.Provider
 	noEvidence bool
+	permanent  bool // the lost result is reported as a permanent error
 }
 
 func (l *lostResult) Apply(c context.Context, op providers.Operation) (providers.OperationResult, error) {
 	if _, err := l.Provider.Apply(c, op); err != nil {
 		return providers.OperationResult{}, err
+	}
+	if l.permanent {
+		return providers.OperationResult{}, fmt.Errorf("rejected after write: %w", providers.ErrPermanent)
 	}
 	return providers.OperationResult{}, errors.New("transient: timeout awaiting response")
 }

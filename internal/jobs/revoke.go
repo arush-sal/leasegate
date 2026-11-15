@@ -196,10 +196,11 @@ func (w *Worker) holdGuard(ctx context.Context, g db.Grant, gerr error) error {
 // revokeUnowned handles a grant that never recorded an owned edge (rollback
 // from INVITED/VERIFYING, or a crash between apply and verify). A pending
 // invitation this grant's APPLY created is withdrawn at the provider first
-// (T-13); an edge proven ours (an invitation accepted meanwhile, or a landed
-// write) is then adopted and removed through the owned path (T-14). REVOKED
-// only once readback shows neither the edge nor our invitation (CORE-005);
-// a cancellation that cannot be verified is held with an alert.
+// (T-13), and its withdrawal persisted before any readback; an edge proven
+// ours (an invitation accepted meanwhile, or a landed write) is then adopted
+// and removed through the owned path (T-14), never once the invitation was
+// withdrawn. REVOKED only once readback shows neither the edge nor any pending
+// invitation (CORE-005); anything else is held with an alert.
 func (w *Worker) revokeUnowned(ctx context.Context, g db.Grant, p providers.Provider, t providers.Target, ent domain.Entitlement) error {
 	q := w.q()
 	applyOp, err := q.LatestOperation(ctx, db.LatestOperationParams{GrantID: g.ID, Kind: string(providers.OpApply)})
@@ -221,7 +222,8 @@ func (w *Worker) revokeUnowned(ctx context.Context, g db.Grant, p providers.Prov
 		if gerr := w.Guard.AuthorizeInvitationCancel(ctx, t.ResourceKeys, g.EdgeKey); gerr != nil {
 			return w.holdGuard(ctx, g, gerr)
 		}
-		if _, err := p.CancelInvitation(ctx, w.operation(applyOp, providers.OpApply, t, ent, g), inv.ProviderInvitationID); err != nil {
+		res, err := p.CancelInvitation(ctx, w.operation(applyOp, providers.OpApply, t, ent, g), inv.ProviderInvitationID)
+		if err != nil {
 			if w.Metrics != nil {
 				w.Metrics.ProviderWriteErrors.Inc()
 			}
@@ -230,12 +232,22 @@ func (w *Worker) revokeUnowned(ctx context.Context, g db.Grant, p providers.Prov
 			}
 			return err
 		}
+		if res.Outcome == providers.OutcomeApplied && inv.CancelledAt == nil {
+			// Withdrawn: persisted before any readback, so a retry knows that
+			// an edge appearing from now on did not come from our invitation.
+			if err := q.MarkInviteWithdrawn(ctx, g.ID); err != nil {
+				return err
+			}
+			now := w.now()
+			inv.CancelledAt = &now
+		}
 	}
-	if hasApply && applyOp.State == "SENT" {
+	if hasApply && applyOp.State == "SENT" && (inv == nil || inv.CancelledAt == nil) {
 		// Our own APPLY may have landed: adopt the edge only with proof of our
 		// write (recorded outcome or creation evidence) and a readback showing
 		// exactly what we wrote, then revoke it through the guard. Anything
-		// else present is not ours (SEC-003).
+		// else present is not ours (SEC-003), nor is any edge once our
+		// invitation was withdrawn: it is held as ambiguous below.
 		v, err := p.VerifyApply(ctx, w.operation(applyOp, providers.OpApply, t, ent, g))
 		if err != nil {
 			return err
@@ -257,11 +269,12 @@ func (w *Worker) revokeUnowned(ctx context.Context, g db.Grant, p providers.Prov
 	if v.Present {
 		return w.ambiguous(ctx, g, nil, v.Observed)
 	}
-	if inv != nil && v.Observed.Invitation == inv.ProviderInvitationID {
+	if v.Observed.Invitation != "" {
+		// Ours still pending, or one we cannot tell apart from ours: fail closed.
 		return w.hold(ctx, g.ID, domain.ReasonRevokePermanentFailure, audit.TopicRevokeOverdue,
 			fmt.Errorf("jobs: invitation for %s still pending after cancellation", g.EdgeKey))
 	}
-	// Proven absent, our invitation withdrawn, nothing of ours recorded.
+	// Proven absent, no invitation pending, nothing of ours recorded.
 	now := w.now()
 	return w.Store.InTx(ctx, func(ctx context.Context, _ pgx.Tx, q *db.Queries) error {
 		if hasApply {

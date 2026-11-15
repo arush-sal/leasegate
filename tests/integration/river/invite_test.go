@@ -204,3 +204,282 @@ func TestInvitationCancelUnverifiedHeld(t *testing.T) {
 		})
 	}
 }
+
+// Codex P1 re-review #1 (SEC-003): while our invitation is pending, external
+// automation adds the identical edge directly. A recorded INVITED outcome only
+// proves an invitation was issued, not that this edge came from accepting it:
+// without operation-bound evidence the edge is recorded OBSERVED, the grant is
+// held AMBIGUOUS_OWNERSHIP with an alert, never ACTIVE, and the edge is never
+// revoked, even by a later rollback.
+func TestExternalEdgeWhileInvitedNotAdopted(t *testing.T) {
+	e := jobstest.New(t, "")
+	w := e.Worker(jobstest.Fast)
+	id, edge := invite(t, e, w, "inv-direct")
+	e.Mock.Seed(edge, expectedAttrs(e)) // external, identical, no creation evidence
+	var cancel *river.JobCancelError
+	if err := drive(t, w, id); !errors.As(err, &cancel) {
+		s, r := e.State(id)
+		t.Fatalf("want ambiguous hold (job cancel), got %v (%s/%s)", err, s, r)
+	}
+	if s, r := e.State(id); s != string(domain.GrantInvited) || r != string(domain.ReasonAmbiguousOwnership) {
+		t.Fatalf("grant %s/%s, want INVITED/AMBIGUOUS_OWNERSHIP", s, r)
+	}
+	if s := e.Str(`SELECT state FROM invites WHERE grant_id = $1`, id); s != "PENDING" {
+		t.Fatalf("invite %s, want PENDING (never recorded accepted)", s)
+	}
+	if s := e.Str(`SELECT state||':'||broker_created||':'||removable FROM provider_assignments WHERE edge_key = $1`, edge); s != "OBSERVED:false:false" {
+		t.Fatalf("assignment %q, want OBSERVED:false:false", s)
+	}
+	if n := e.Count(`SELECT count(*) FROM outbox WHERE topic = $1 AND key = $2 AND payload->>'reason' = $3`,
+		audit.TopicGrantAtRisk, id.String(), string(domain.ReasonAmbiguousOwnership)); n != 1 {
+		t.Fatalf("%d ambiguous-ownership alerts, want 1", n)
+	}
+	neverActive(t, e, id)
+	if err := w.Revoke(ctx, id, jobs.RevokeRollback); !errors.As(err, &cancel) {
+		s, r := e.State(id)
+		t.Fatalf("rollback: want hold, got %v (%s/%s)", err, s, r)
+	}
+	if s, _ := e.State(id); s == string(domain.GrantRevoked) {
+		t.Fatal("rollback REVOKED a grant whose edge is external")
+	}
+	if v, _ := e.Mock.Inspect(ctx, providers.Target{EdgeKey: edge}); !v.Present || e.Mock.Calls("Revoke") != 0 {
+		t.Fatal("external edge was revoked")
+	}
+}
+
+// withdrawnEvidence is a provider whose readback attributes any present edge
+// to the APPLY op, as if it came from our invitation.
+type withdrawnEvidence struct{ providers.Provider }
+
+func (p withdrawnEvidence) VerifyApply(c context.Context, op providers.Operation) (providers.Verification, error) {
+	v, err := p.Provider.VerifyApply(c, op)
+	if v.Observed.Present {
+		v.Observed.CreatedByOperation = op.ID
+	}
+	return v, err
+}
+
+// Codex P1 re-review #4 (SEC-003): rollback withdrew our invitation, then the
+// readback failed transiently. An identical edge that appears afterwards
+// cannot have come from the withdrawn invitation: the retry records it
+// OBSERVED and holds REVOKE_OVERDUE/AMBIGUOUS_OWNERSHIP with an alert, and
+// never adopts or revokes it, even if the provider attributes it to our op.
+func TestWithdrawnInvitationEdgeNotAdopted(t *testing.T) {
+	for name, wrap := range map[string]func(providers.Provider) providers.Provider{
+		"no creation evidence":   func(p providers.Provider) providers.Provider { return p },
+		"creation evidence (op)": func(p providers.Provider) providers.Provider { return withdrawnEvidence{p} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := jobstest.New(t, "")
+			w := e.Worker(jobstest.Fast)
+			id, edge := invite(t, e, w, "inv-withdrawn")
+			w.Providers = providers.Registry{domain.ProviderMock: wrap(e.Mock)}
+			e.Mock.FailNext("VerifyRevoke", errors.New("transient readback"))
+			if err := w.Revoke(ctx, id, jobs.RevokeRollback); err == nil {
+				t.Fatal("transient readback error not retried")
+			}
+			if n := e.Mock.Calls("CancelInvitation"); n != 1 {
+				t.Fatalf("CancelInvitation %d, want 1", n)
+			}
+			e.Mock.Seed(edge, expectedAttrs(e)) // external admin adds the same collaborator
+			var cancel *river.JobCancelError
+			if err := w.Revoke(ctx, id, ""); !errors.As(err, &cancel) {
+				s, r := e.State(id)
+				t.Fatalf("retry: want hold, got %v (%s/%s)", err, s, r)
+			}
+			if s, r := e.State(id); s != string(domain.GrantRevokeOverdue) || r != string(domain.ReasonAmbiguousOwnership) {
+				t.Fatalf("grant %s/%s, want REVOKE_OVERDUE/AMBIGUOUS_OWNERSHIP", s, r)
+			}
+			if s := e.Str(`SELECT state||':'||broker_created FROM provider_assignments WHERE edge_key = $1`, edge); s != "OBSERVED:false" {
+				t.Fatalf("assignment %q, want OBSERVED:false", s)
+			}
+			if n := e.Count(`SELECT count(*) FROM outbox WHERE topic = $1 AND key = $2`, audit.TopicRevokeOverdue, id.String()); n != 1 {
+				t.Fatalf("%d alerts, want 1", n)
+			}
+			if v, _ := e.Mock.Inspect(ctx, providers.Target{EdgeKey: edge}); !v.Present || e.Mock.Calls("Revoke") != 0 {
+				t.Fatal("external edge was adopted and revoked")
+			}
+			neverActive(t, e, id)
+		})
+	}
+}
+
+// otherInvitation is a provider whose revoke readback shows a pending
+// invitation other than the one recorded for the grant.
+type otherInvitation struct{ providers.Provider }
+
+func (p otherInvitation) VerifyRevoke(c context.Context, op providers.Operation) (providers.Verification, error) {
+	v, err := p.Provider.VerifyRevoke(c, op)
+	v.Observed.Invitation = "inv-someone-else"
+	return v, err
+}
+
+// Codex P1 re-review #2: rollback is REVOKED only when readback shows no
+// pending invitation at all; one with a different id fails closed (held with
+// an alert).
+func TestRollbackOtherPendingInvitationHeld(t *testing.T) {
+	e := jobstest.New(t, "")
+	w := e.Worker(jobstest.Fast)
+	id, _ := invite(t, e, w, "inv-other")
+	w.Providers = providers.Registry{domain.ProviderMock: otherInvitation{e.Mock}}
+	var cancel *river.JobCancelError
+	if err := w.Revoke(ctx, id, jobs.RevokeRollback); !errors.As(err, &cancel) {
+		s, r := e.State(id)
+		t.Fatalf("want hold, got %v (%s/%s)", err, s, r)
+	}
+	if s, _ := e.State(id); s != string(domain.GrantRevoking) {
+		t.Fatalf("grant %s, want REVOKING (held)", s)
+	}
+	if n := e.Count(`SELECT count(*) FROM outbox WHERE topic = $1 AND key = $2`, audit.TopicRevokeOverdue, id.String()); n != 1 {
+		t.Fatalf("%d alerts, want 1", n)
+	}
+}
+
+// Codex P1 re-review #2/#5: Apply issued the invitation but its result was
+// lost (op SENT, no outcome). If the retry then finds the target protected or
+// Apply fails permanently, the invitation is still ours and still pending: it
+// is recorded (INVITED, invite row) instead of being closed NOT_APPLIED and
+// BLOCKED, so a later Accept yields a tracked, expiring grant, never
+// unenforced access. With no operation-bound evidence the pending invitation
+// cannot be proven ours: the grant is held AMBIGUOUS_OWNERSHIP with an alert.
+func TestLostInviteResult(t *testing.T) {
+	for name, c := range map[string]struct {
+		retry      func(e *jobstest.Env, edge string)
+		noEvidence bool
+	}{
+		"target now protected": {retry: func(e *jobstest.Env, edge string) {
+			e.Resource(strings.TrimSuffix(edge, "/collaborator/alice"), true, "MANAGEABLE", time.Now())
+		}},
+		"permanent failure": {retry: func(e *jobstest.Env, _ string) {
+			e.Mock.FailNext("Apply", fmt.Errorf("org policy: %w", providers.ErrPermanent))
+		}},
+		"no creation evidence": {retry: func(*jobstest.Env, string) {}, noEvidence: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := jobstest.New(t, "")
+			w := e.Worker(jobstest.Fast)
+			e.Mock.Outcome(providers.OutcomeInvited)
+			edge := e.ManageableEdge("inv-lost")
+			g := e.Grant(edge, time.Hour)
+			w.Providers = providers.Registry{domain.ProviderMock: &lostResult{Provider: e.Mock, noEvidence: c.noEvidence}}
+			if err := w.Provision(ctx, g.ID); err == nil {
+				t.Fatal("lost Apply result not retried")
+			}
+			pending, _ := e.Mock.Inspect(ctx, providers.Target{EdgeKey: edge})
+			if pending.Invitation == "" {
+				t.Fatal("setup: no pending invitation")
+			}
+			c.retry(e, edge)
+			err := w.Provision(ctx, g.ID)
+			if op := e.Str(`SELECT state FROM provider_operations WHERE grant_id = $1`, g.ID); op == "NOT_APPLIED" {
+				t.Fatal("op with a pending invitation closed NOT_APPLIED")
+			}
+			if s, _ := e.State(g.ID); s == string(domain.GrantBlocked) {
+				t.Fatal("grant BLOCKED with our invitation pending")
+			}
+			if c.noEvidence {
+				var cancel *river.JobCancelError
+				if !errors.As(err, &cancel) {
+					t.Fatalf("want hold, got %v", err)
+				}
+				if s, r := e.State(g.ID); s != string(domain.GrantProvisioning) || r != string(domain.ReasonAmbiguousOwnership) {
+					t.Fatalf("grant %s/%s, want PROVISIONING/AMBIGUOUS_OWNERSHIP", s, r)
+				}
+				if n := e.Count(`SELECT count(*) FROM outbox WHERE topic = $1 AND key = $2`, audit.TopicGrantAtRisk, g.ID.String()); n != 1 {
+					t.Fatalf("%d alerts, want 1", n)
+				}
+				if n := e.Mock.Calls("Apply"); n != 1 {
+					t.Fatalf("Apply %d, want 1 (no write over an unproven invitation)", n)
+				}
+				return
+			}
+			var snooze *river.JobSnoozeError
+			if !errors.As(err, &snooze) {
+				t.Fatalf("want snooze while invited, got %v", err)
+			}
+			if s, _ := e.State(g.ID); s != string(domain.GrantInvited) {
+				t.Fatalf("grant %s, want INVITED", s)
+			}
+			if s := e.Str(`SELECT o.state||':'||o.outcome||':'||i.provider_invitation_id||':'||i.state FROM provider_operations o
+				JOIN invites i ON i.grant_id = o.grant_id WHERE o.grant_id = $1`, g.ID); s != "SENT:INVITED:"+pending.Invitation+":PENDING" {
+				t.Fatalf("op/invite %q, want the pending invitation recorded", s)
+			}
+			if n := e.Mock.Calls("Apply"); n != 1 {
+				t.Fatalf("Apply %d, want 1", n)
+			}
+			if err := e.Mock.Accept(edge); err != nil {
+				t.Fatal(err)
+			}
+			if err := drive(t, w, g.ID); err != nil {
+				t.Fatal(err)
+			}
+			if n := e.Count(`SELECT count(*) FROM grants WHERE id = $1 AND state = 'ACTIVE' AND expires_at IS NOT NULL`, g.ID); n != 1 {
+				s, r := e.State(g.ID)
+				t.Fatalf("accepted invitation: grant %s/%s, want ACTIVE with an expiry", s, r)
+			}
+		})
+	}
+}
+
+// Codex P1 re-review #5: Apply issues the invitation and then fails
+// permanently. The failure alone never closes the op NOT_APPLIED: readback
+// shows our pending invitation, so it is recorded INVITED (tracked) instead
+// of the grant being BLOCKED with the invitation left behind.
+func TestPermanentFailureAfterInviteTracked(t *testing.T) {
+	e := jobstest.New(t, "")
+	w := e.Worker(jobstest.Fast)
+	e.Mock.Outcome(providers.OutcomeInvited)
+	edge := e.ManageableEdge("inv-perm")
+	g := e.Grant(edge, time.Hour)
+	w.Providers = providers.Registry{domain.ProviderMock: &lostResult{Provider: e.Mock, permanent: true}}
+	var snooze *river.JobSnoozeError
+	if err := w.Provision(ctx, g.ID); !errors.As(err, &snooze) {
+		s, r := e.State(g.ID)
+		t.Fatalf("want snooze while invited, got %v (%s/%s)", err, s, r)
+	}
+	if s := e.Str(`SELECT o.state||':'||o.outcome||':'||i.state FROM provider_operations o JOIN invites i ON i.grant_id = o.grant_id
+		WHERE o.grant_id = $1`, g.ID); s != "SENT:INVITED:PENDING" {
+		t.Fatalf("op/invite %q, want SENT:INVITED:PENDING", s)
+	}
+	if n := e.Mock.Calls("Apply"); n != 1 {
+		t.Fatalf("Apply %d, want 1", n)
+	}
+}
+
+// externalInvitation shows someone else's pending invitation on the target.
+type externalInvitation struct{ providers.Provider }
+
+func (p externalInvitation) Inspect(c context.Context, t providers.Target) (providers.ObservedState, error) {
+	o, err := p.Provider.Inspect(c, t)
+	o.Invitation = "inv-external"
+	return o, err
+}
+
+// A pending invitation that is not ours is on the target before our write:
+// no Apply over it (a provider may hand back the existing invitation as if
+// ours, and rollback would then cancel it). The grant is held
+// AMBIGUOUS_OWNERSHIP with an alert.
+func TestExternalPendingInvitationBeforeApplyHeld(t *testing.T) {
+	e := jobstest.New(t, "")
+	w := e.Worker(jobstest.Fast)
+	e.Mock.Outcome(providers.OutcomeInvited)
+	g := e.Grant(e.ManageableEdge("inv-ext-pending"), time.Hour)
+	w.Providers = providers.Registry{domain.ProviderMock: externalInvitation{e.Mock}}
+	var cancel *river.JobCancelError
+	if err := w.Provision(ctx, g.ID); !errors.As(err, &cancel) {
+		s, r := e.State(g.ID)
+		t.Fatalf("want hold, got %v (%s/%s)", err, s, r)
+	}
+	if s, r := e.State(g.ID); s != string(domain.GrantProvisioning) || r != string(domain.ReasonAmbiguousOwnership) {
+		t.Fatalf("grant %s/%s, want PROVISIONING/AMBIGUOUS_OWNERSHIP", s, r)
+	}
+	if s := e.Str(`SELECT state FROM provider_operations WHERE grant_id = $1`, g.ID); s != "NOT_APPLIED" {
+		t.Fatalf("op %s, want NOT_APPLIED", s)
+	}
+	if n := e.Mock.Calls("Apply"); n != 0 {
+		t.Fatalf("Apply %d, want 0", n)
+	}
+	if n := e.Count(`SELECT count(*) FROM outbox WHERE topic = $1 AND key = $2`, audit.TopicGrantAtRisk, g.ID.String()); n != 1 {
+		t.Fatalf("%d alerts, want 1", n)
+	}
+}

@@ -45,10 +45,13 @@ type Resource struct {
 //
 // CreatedByOperation is optional operation-bound creation evidence: the
 // Operation.ID the provider itself attributes the edge's creation to (an
-// idempotency or creation token). Zero means the provider cannot tell; real
-// adapters may never set it. It is the only proof of broker creation for an
-// APPLY whose result was never recorded (a crash or error around the call);
-// without it such an edge is never adopted (SEC-003).
+// idempotency or creation token), or, with the edge absent, the pending
+// Invitation's. An edge from an accepted invitation carries the operation that
+// issued it. Zero means the provider cannot tell; real adapters may never set
+// it. It is the only proof of broker creation for an APPLY whose result was
+// never recorded (a crash or error around the call) and for an edge appearing
+// on an invitation; without it such an edge or invitation is never adopted
+// (SEC-003).
 type ObservedState struct {
 	Target             Target
 	Present            bool

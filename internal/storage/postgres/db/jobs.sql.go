@@ -124,7 +124,7 @@ func (q *Queries) AtRiskGrants(ctx context.Context, arg AtRiskGrantsParams) ([]A
 }
 
 const cancelInvites = `-- name: CancelInvites :exec
-UPDATE invites SET state = 'CANCELLED', cancelled_at = now() WHERE grant_id = $1 AND state IN ('PENDING', 'EXPIRED')
+UPDATE invites SET state = 'CANCELLED', cancelled_at = coalesce(cancelled_at, now()) WHERE grant_id = $1 AND state IN ('PENDING', 'EXPIRED')
 `
 
 // Only after readback proved the provider invitation withdrawn.
@@ -558,6 +558,18 @@ SELECT pg_advisory_xact_lock(hashtext($1::text))
 // Per-edge advisory lock, held only for the enclosing short transaction.
 func (q *Queries) LockEdge(ctx context.Context, edgeKey string) error {
 	_, err := q.db.Exec(ctx, lockEdge, edgeKey)
+	return err
+}
+
+const markInviteWithdrawn = `-- name: MarkInviteWithdrawn :exec
+UPDATE invites SET cancelled_at = now() WHERE grant_id = $1 AND state IN ('PENDING', 'EXPIRED') AND cancelled_at IS NULL
+`
+
+// The provider reported this grant's invitation withdrawn (still to be proven
+// by readback, so the state is kept): from here on no present edge on the
+// target can have come from it, and none is adopted (SEC-003).
+func (q *Queries) MarkInviteWithdrawn(ctx context.Context, grantID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, markInviteWithdrawn, grantID)
 	return err
 }
 
