@@ -159,6 +159,147 @@ func (q *Queries) InsertRequest(ctx context.Context, arg InsertRequestParams) (R
 	return i, err
 }
 
+const markReminded = `-- name: MarkReminded :execrows
+UPDATE requests SET reminded_at = $1::timestamptz
+WHERE id = $2 AND status = 'PENDING_APPROVAL' AND version = $3
+  AND coalesce(reminded_at, created_at) + make_interval(secs => $4::float8) <= $1::timestamptz
+`
+
+type MarkRemindedParams struct {
+	Now          time.Time
+	ID           uuid.UUID
+	Version      int32
+	EverySeconds float64
+}
+
+// Conditional: zero rows means another sweep reminded it or it moved on.
+func (q *Queries) MarkReminded(ctx context.Context, arg MarkRemindedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markReminded,
+		arg.Now,
+		arg.ID,
+		arg.Version,
+		arg.EverySeconds,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const pendingDueReminder = `-- name: PendingDueReminder :many
+SELECT id, version, requester_id, beneficiary_id, source_channel, external_event_id, provider, edge_key, entitlement, scope_hash, duration_seconds, reason, emergency, status, status_reason, required_approvers, decision_id, created_at, updated_at, approval_expires_at, reminded_at, extends_grant_id, template_id FROM requests
+WHERE status = 'PENDING_APPROVAL' AND (approval_expires_at IS NULL OR approval_expires_at > $1::timestamptz)
+  AND coalesce(reminded_at, created_at) + make_interval(secs => $2::float8) <= $1::timestamptz
+ORDER BY created_at LIMIT $3
+`
+
+type PendingDueReminderParams struct {
+	Now          time.Time
+	EverySeconds float64
+	Lim          int32
+}
+
+// FLOW-002: PENDING_APPROVAL requests not reminded within @every.
+func (q *Queries) PendingDueReminder(ctx context.Context, arg PendingDueReminderParams) ([]Request, error) {
+	rows, err := q.db.Query(ctx, pendingDueReminder, arg.Now, arg.EverySeconds, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Request
+	for rows.Next() {
+		var i Request
+		if err := rows.Scan(
+			&i.ID,
+			&i.Version,
+			&i.RequesterID,
+			&i.BeneficiaryID,
+			&i.SourceChannel,
+			&i.ExternalEventID,
+			&i.Provider,
+			&i.EdgeKey,
+			&i.Entitlement,
+			&i.ScopeHash,
+			&i.DurationSeconds,
+			&i.Reason,
+			&i.Emergency,
+			&i.Status,
+			&i.StatusReason,
+			&i.RequiredApprovers,
+			&i.DecisionID,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.ApprovalExpiresAt,
+			&i.RemindedAt,
+			&i.ExtendsGrantID,
+			&i.TemplateID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const pendingPastDeadline = `-- name: PendingPastDeadline :many
+SELECT id, version, requester_id, beneficiary_id, source_channel, external_event_id, provider, edge_key, entitlement, scope_hash, duration_seconds, reason, emergency, status, status_reason, required_approvers, decision_id, created_at, updated_at, approval_expires_at, reminded_at, extends_grant_id, template_id FROM requests
+WHERE status = 'PENDING_APPROVAL' AND approval_expires_at <= $1::timestamptz
+ORDER BY approval_expires_at LIMIT $2
+`
+
+type PendingPastDeadlineParams struct {
+	Now time.Time
+	Lim int32
+}
+
+// FLOW-002 approval sweep: PENDING_APPROVAL requests whose deadline passed.
+func (q *Queries) PendingPastDeadline(ctx context.Context, arg PendingPastDeadlineParams) ([]Request, error) {
+	rows, err := q.db.Query(ctx, pendingPastDeadline, arg.Now, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Request
+	for rows.Next() {
+		var i Request
+		if err := rows.Scan(
+			&i.ID,
+			&i.Version,
+			&i.RequesterID,
+			&i.BeneficiaryID,
+			&i.SourceChannel,
+			&i.ExternalEventID,
+			&i.Provider,
+			&i.EdgeKey,
+			&i.Entitlement,
+			&i.ScopeHash,
+			&i.DurationSeconds,
+			&i.Reason,
+			&i.Emergency,
+			&i.Status,
+			&i.StatusReason,
+			&i.RequiredApprovers,
+			&i.DecisionID,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.ApprovalExpiresAt,
+			&i.RemindedAt,
+			&i.ExtendsGrantID,
+			&i.TemplateID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const updateRequestStatus = `-- name: UpdateRequestStatus :one
 UPDATE requests SET status = $1, version = version + 1, updated_at = now(),
   status_reason = coalesce($2, status_reason)

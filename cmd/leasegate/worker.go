@@ -92,7 +92,7 @@ func worker(args []string, _, stderr io.Writer) int {
 		Guard: g, Authorizer: authz, Metrics: metrics, Log: log,
 		Options: jobs.Options{Grace: cfg.Jobs.Grace, ReconcileEvery: cfg.Jobs.ReconcileEvery, JobTimeout: cfg.Jobs.JobTimeout,
 			RescueAfter: cfg.Jobs.RescueAfter, DiscardedRetention: cfg.Jobs.DiscardedRetention,
-			VerifyTimeout: cfg.Jobs.VerifyTimeout, MaxWorkers: cfg.Jobs.MaxWorkers}}
+			VerifyTimeout: cfg.Jobs.VerifyTimeout, MaxWorkers: cfg.Jobs.MaxWorkers, ApprovalReminderEvery: cfg.Approval.ReminderEvery}}
 	d := &jobs.Dispatcher{Store: st, Lease: cfg.Outbox.Lease, MaxAttempts: cfg.Outbox.MaxAttempts, Log: log}
 
 	health := observability.NewHealth(map[string]observability.Check{
