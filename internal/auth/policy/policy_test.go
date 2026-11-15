@@ -133,6 +133,10 @@ func TestPrivilegedNeverServedStale(t *testing.T) {
 	if !d.Allowed || d.Admin {
 		t.Fatalf("stale: want basic login only, got %+v", d)
 	}
+	// Decision.Groups feeds OPA authorization: stale memberships are never listed.
+	if len(d.Groups) != 0 {
+		t.Fatalf("stale groups served to authz: %v", d.Groups)
+	}
 	// past StaleGrace: fully denied
 	now = now.Add(2 * time.Hour)
 	if d := p.Evaluate(ctx, b); d.Allowed || d.Admin {
