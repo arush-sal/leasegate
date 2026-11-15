@@ -13,7 +13,7 @@ non-local `uses:` is pinned to a 40-hex SHA with a version comment, every `make`
 Makefile, and every third-party action is in `docs/github-actions-allowlist.md`.
 
 Workflows call `make` targets; the exceptions are tool setup, the Hugo install (pinned version, checksum verified), the
-GHCR login and the GoReleaser publish (no publishing make target exists yet). Third-party actions stay within the reference
+GHCR login. GoReleaser publishes through `make release`. Third-party actions stay within the reference
 allow-list; tools are installed by pinned version rather than by adding new actions. Branch `master` is used everywhere (ADR-0001).
 
 ## Consequences

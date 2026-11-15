@@ -35,7 +35,7 @@ NVM := { [ ! -s "$${NVM_DIR:-$$HOME/.nvm}/nvm.sh" ] || { . "$${NVM_DIR:-$$HOME/.
 
 .PHONY: setup generate check-generated test test-embedded test-policy test-migrations test-integration test-dex test-e2e \
         lint lint-openapi lint-workflows security build-web build-embedded build-standalone build build-chart snapshot \
-        docker-local sbom release-manifest release-proof dev docs verify-release sandbox-check
+        docker-local sbom release-manifest release-proof release dev docs verify-release sandbox-check
 
 define not-implemented
 	@echo "make $@: not implemented" >&2; exit 1
@@ -114,7 +114,7 @@ security:
 	# Tool modules have no packages of their own, so govulncheck call analysis cannot run there.
 	# Exceptions for them live in tools/**/osv-scanner.toml (owner-approved, time-limited).
 	$(OSV) scan source --no-call-analysis=go -L tools/go.mod \
-		-L tools/goreleaser/go.mod -L tools/golangci-lint/go.mod -L tools/osv-scanner/go.mod
+		-L tools/goreleaser/go.mod -L tools/golangci-lint/go.mod -L tools/osv-scanner/go.mod -L docs/go.mod
 
 build-web:
 	$(NVM) cd apps/web && npm ci && npm run build:embedded && npm run build:standalone
@@ -153,6 +153,10 @@ release-proof:
 	$(MAKE) build-chart
 	$(MAKE) sbom
 	$(MAKE) release-manifest
+
+# Publishing release: CI only (release.yml, after make build-web and registry login; needs GITHUB_TOKEN).
+release:
+	$(GORELEASER) release --clean
 
 release-manifest:
 	$(NVM) scripts/release-manifest.sh
