@@ -89,6 +89,30 @@ required in `go.mod` for W1's rate limiter but not yet imported.
 
 The four `prometheus/*` modules ship a `NOTICE` file that must be preserved (Apache-2.0 s4(d)).
 
+### Phase 2 additions (workstream A, 2026-11-15)
+
+AWS SDK for Go v2, linked by the AWS IAM adapter (`internal/providers/awsiam`) and the worker. Licenses read
+from the module cache. `aws-sdk-go-v2` and `smithy-go` ship a `NOTICE` file that must be preserved
+(Apache-2.0 s4(d)); both vendor a BSD-3-Clause `internal/sync/singleflight` (Copyright 2013 The Go Authors).
+
+| Module | Version | License (SPDX) | Copyright |
+|---|---|---|---|
+| github.com/aws/aws-sdk-go-v2 | v1.48.0 | Apache-2.0 (+ BSD-3-Clause vendored `internal/sync/singleflight`) | Copyright 2015 Amazon.com, Inc. or its affiliates. All Rights Reserved. (NOTICE: also Copyright 2014-2015 Stripe, Inc.) |
+| github.com/aws/aws-sdk-go-v2/config | v1.33.18 | Apache-2.0 | Copyright Amazon.com, Inc. or its affiliates (see upstream LICENSE) |
+| github.com/aws/aws-sdk-go-v2/credentials | v1.21.0 | Apache-2.0 | Copyright Amazon.com, Inc. or its affiliates (see upstream LICENSE) |
+| github.com/aws/aws-sdk-go-v2/feature/ec2/imds | v1.20.9 | Apache-2.0 | Copyright Amazon.com, Inc. or its affiliates (see upstream LICENSE) |
+| github.com/aws/aws-sdk-go-v2/internal/configsources | v1.5.12 | Apache-2.0 | Copyright Amazon.com, Inc. or its affiliates (see upstream LICENSE) |
+| github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 | v2.8.12 | Apache-2.0 | Copyright Amazon.com, Inc. or its affiliates (see upstream LICENSE) |
+| github.com/aws/aws-sdk-go-v2/internal/v4a | v1.5.12 | Apache-2.0 | Copyright Amazon.com, Inc. or its affiliates (see upstream LICENSE) |
+| github.com/aws/aws-sdk-go-v2/service/iam | v1.66.0 | Apache-2.0 | Copyright Amazon.com, Inc. or its affiliates (see upstream LICENSE) |
+| github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding | v1.13.25 | Apache-2.0 | Copyright Amazon.com, Inc. or its affiliates (see upstream LICENSE) |
+| github.com/aws/aws-sdk-go-v2/service/internal/presigned-url | v1.14.12 | Apache-2.0 | Copyright Amazon.com, Inc. or its affiliates (see upstream LICENSE) |
+| github.com/aws/aws-sdk-go-v2/service/signin | v1.13.1 | Apache-2.0 | Copyright Amazon.com, Inc. or its affiliates (see upstream LICENSE) |
+| github.com/aws/aws-sdk-go-v2/service/sso | v1.39.5 | Apache-2.0 | Copyright Amazon.com, Inc. or its affiliates (see upstream LICENSE) |
+| github.com/aws/aws-sdk-go-v2/service/ssooidc | v1.44.5 | Apache-2.0 | Copyright Amazon.com, Inc. or its affiliates (see upstream LICENSE) |
+| github.com/aws/aws-sdk-go-v2/service/sts | v1.52.0 | Apache-2.0 | Copyright Amazon.com, Inc. or its affiliates (see upstream LICENSE) |
+| github.com/aws/smithy-go | v1.28.9 | Apache-2.0 (+ BSD-3-Clause vendored `internal/sync/singleflight`, `stdlib` json) | Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved. (NOTICE) |
+
 MPL-2.0 (River, 5 modules): Source Code Form is at https://github.com/riverqueue/river, tag `v0.51.2`
 (sub-modules `riverdriver/v0.51.2`, `riverdriver/riverpgxv5/v0.51.2`, `rivershared/v0.51.2`,
 `rivertype/v0.51.2`). LeaseGate does not modify these files. Any future modification of a River file must

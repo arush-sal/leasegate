@@ -33,7 +33,7 @@ NVM := { [ ! -s "$${NVM_DIR:-$$HOME/.nvm}/nvm.sh" ] || { . "$${NVM_DIR:-$$HOME/.
 	&& [ "$$(node --version)" = "v$$(tr -d '[:space:]' < .nvmrc)" ] \
 	|| { echo "node $$(node --version 2>&1) != v$$(tr -d '[:space:]' < .nvmrc) (.nvmrc); run nvm install/use" >&2; exit 1; };
 
-.PHONY: setup generate check-generated test test-embedded test-policy test-migrations test-integration test-dex test-e2e \
+.PHONY: setup generate check-generated test test-embedded test-policy test-migrations test-integration test-dex test-e2e test-aws-local \
         lint lint-openapi lint-workflows security license-inventory build-web build-embedded build-standalone build build-chart snapshot \
         docker-local sbom release-manifest release-proof release dev docs verify-release sandbox-check
 
@@ -68,6 +68,10 @@ test-integration: build-web
 
 test-dex:
 	$(call script,scripts/test-dex.sh)
+
+# Optional: AWS IAM adapter SDK smoke test against a digest-pinned LocalStack on 127.0.0.1 (dummy creds; never AWS).
+test-aws-local:
+	scripts/test-aws-local.sh
 
 dev:
 	$(call script,scripts/dev.sh)
