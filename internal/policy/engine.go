@@ -25,7 +25,9 @@ import (
 	"github.com/open-policy-agent/opa/v1/storage"
 	"github.com/open-policy-agent/opa/v1/storage/inmem"
 
+	"github.com/arush-sal/leasegate/internal/domain"
 	"github.com/arush-sal/leasegate/internal/guard"
+	"github.com/arush-sal/leasegate/internal/iampolicy"
 )
 
 // Entrypoint is a Rego decision document (spec 7.2).
@@ -107,10 +109,20 @@ type Resource struct {
 	EdgeKey      string   `json:"edge_key"`
 }
 
-// Entitlement is the requested access.
+// Entitlement is the requested access (same shape as domain.Entitlement).
 type Entitlement struct {
-	Kind       string `json:"kind"`
-	Permission string `json:"permission"`
+	Kind       string                 `json:"kind"`
+	Permission string                 `json:"permission"`
+	IAM        *domain.IAMEntitlement `json:"iam,omitzero"`
+}
+
+// IAMContext is the server-derived IAM review handed to policy for provider
+// aws (Phase 2 contract; workstream B plumbs it into Input as "iam").
+// Acknowledged means the approver acknowledged exactly Review.Digest
+// (approval), or the stored approval did (provision).
+type IAMContext struct {
+	Review       iampolicy.Review `json:"review"`
+	Acknowledged bool             `json:"acknowledged"`
 }
 
 // Ownership is the trusted guard snapshot passed to policy.

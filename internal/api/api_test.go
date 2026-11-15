@@ -216,6 +216,9 @@ func TestSmuggledClaimsRejected(t *testing.T) {
 			`{` + good + `,"Edge_Key":"k"}`,
 			`{` + good + `,"edge_key":"other"}`,
 			`{` + good + `,"duration_seconds":"60"}`,
+			// Phase 2 stub: IAM entitlement detail is refused until workstream B validates it.
+			`{"provider":"aws","edge_key":"aws/111122223333/iam/user-custom-policy/u/` + strings.Repeat("a", 64) +
+				`","entitlement":{"kind":"iam_custom_policy","permission":"attach","iam":{"policy_document":"{}"}},"reason":"r"}`,
 			`{` + good + `} {"x":1}`,
 			`[]`,
 		},
@@ -326,5 +329,26 @@ func TestOpenAPIWritesDocumented(t *testing.T) {
 				t.Errorf("%s: missing response %s", name, code)
 			}
 		}
+	}
+}
+
+// Phase 2 contract stubs deny until workstream B implements them (delete this test then).
+func TestPhase2StubsDeny(t *testing.T) {
+	s := newFakeSessions()
+	c := client{t: t, h: publicHandler(unitDeps(s)), cookie: s.add(principal(domain.RoleRequester, domain.RoleApprover, domain.RoleAdmin))}
+	n := 0
+	for _, rt := range api.Routes() {
+		p := concrete(rt.Pattern)
+		if !strings.Contains(p, "/admin/resources/") && !strings.Contains(p, "/admin/scopes") && !strings.Contains(p, "/admin/identit") &&
+			!strings.HasSuffix(p, "/catalog") && !strings.HasSuffix(p, "/resources") && !strings.Contains(p, "/iam/") {
+			continue
+		}
+		n++
+		if r := c.do(rt.Method, p, "{}", nil); r.Code != http.StatusForbidden || r.errCode(t) != "NOT_AUTHORIZED" {
+			t.Errorf("%s %s = %d %s, want 403 NOT_AUTHORIZED", rt.Method, p, r.Code, r.Body)
+		}
+	}
+	if n != 10 {
+		t.Fatalf("checked %d stub routes, want 10", n)
 	}
 }

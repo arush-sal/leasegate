@@ -43,6 +43,8 @@ func (b createBody) validate() error {
 		return bad("edge_key must be 1-512 characters without whitespace")
 	case b.Entitlement.Kind == "" || b.Entitlement.Permission == "" || len(b.Entitlement.Kind) > 128 || len(b.Entitlement.Permission) > 128:
 		return bad("entitlement kind and permission required")
+	case b.Entitlement.IAM != nil: // Phase 2 stub: workstream B validates IAM detail (iampolicy.Parse, edge/kind match)
+		return bad("entitlement.iam is not supported yet")
 	case len(b.Reason) > 2000:
 		return bad("reason too long")
 	case b.DurationSeconds != nil && *b.DurationSeconds <= 0:

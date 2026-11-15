@@ -108,6 +108,22 @@ var table = []route{
 	{http.MethodPost, "/api/v1/admin/emergency-grants", adminOnly, (*server).createEmergencyGrant},
 	{http.MethodGet, "/api/v1/audit", auditReaders, (*server).listAudit},
 	{http.MethodGet, "/api/v1/operations/{id}", nil, (*server).getOperation},
+	// Phase 2 contract stubs (workstream B implements; deny until then).
+	{http.MethodGet, "/api/v1/catalog", nil, (*server).notImplemented},
+	{http.MethodGet, "/api/v1/resources", nil, (*server).notImplemented},
+	{http.MethodGet, "/api/v1/iam/policy-analysis", requesterOrAdmin, (*server).notImplemented},
+	{http.MethodPost, "/api/v1/admin/resources/{id}/selection", adminOnly, (*server).notImplemented},
+	{http.MethodGet, "/api/v1/admin/scopes", adminOnly, (*server).notImplemented},
+	{http.MethodPost, "/api/v1/admin/scopes", adminOnly, (*server).notImplemented},
+	{http.MethodGet, "/api/v1/admin/identities", adminOnly, (*server).notImplemented},
+	{http.MethodGet, "/api/v1/admin/identity-mappings", adminOnly, (*server).notImplemented},
+	{http.MethodPost, "/api/v1/admin/identity-mappings", adminOnly, (*server).notImplemented},
+	{http.MethodPost, "/api/v1/admin/identity-mappings/{id}/revoke", adminOnly, (*server).notImplemented},
+}
+
+// notImplemented denies a Phase 2 route until its workstream lands.
+func (*server) notImplemented(http.ResponseWriter, *http.Request, session.Principal) error {
+	return errf(http.StatusForbidden, domain.ErrCodeNotAuthorized, "not implemented")
 }
 
 // Routes lists every served route.

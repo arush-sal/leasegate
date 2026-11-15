@@ -277,6 +277,144 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/catalog": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Requestable catalog items (policies/data/catalog.json) */
+        get: operations["listCatalog"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/resources": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Discovered resources with their eligibility class (admins also see selection detail) */
+        get: operations["listResources"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/iam/policy-analysis": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Static analysis of a custom document or a discovered policy (read-only; no AWS call except the advisory simulator) */
+        get: operations["analyzeIAMPolicy"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/resources/{id}/selection": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Mark a discovered resource MANAGEABLE or EXCLUDED (admin; configuration policy; audited) */
+        post: operations["selectResource"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/scopes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Approved provider scopes (admin) */
+        get: operations["listScopes"];
+        put?: never;
+        /** Register and approve an AWS account scope with its protect tag (admin; configuration policy) */
+        post: operations["registerScope"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/identities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Known identities (admin) */
+        get: operations["listIdentities"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/identity-mappings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Provider principal mappings (admin) */
+        get: operations["listIdentityMappings"];
+        put?: never;
+        /** Map an identity to a discovered IAM user (admin-reviewed, unambiguous; ID-003) */
+        post: operations["createIdentityMapping"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/identity-mappings/{id}/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Revoke an identity mapping (admin; new requests for it are refused) */
+        post: operations["revokeIdentityMapping"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -298,12 +436,17 @@ export interface components {
             request_id?: string;
             /** Format: uuid */
             grant_id?: string;
+            /**
+             * Format: uuid
+             * @description Configuration writes only; the resource, scope or identity mapping changed.
+             */
+            entity_id?: string;
         };
         Operation: {
             /** Format: uuid */
             operation_id: string;
             /** @enum {string} */
-            operation_type: "request.create" | "emergency.create" | "request.approve" | "request.reject" | "request.cancel" | "grant.surrender" | "grant.admin_revoke";
+            operation_type: "request.create" | "emergency.create" | "request.approve" | "request.reject" | "request.cancel" | "grant.surrender" | "grant.admin_revoke" | "resource.select" | "scope.register" | "identity_mapping.create" | "identity_mapping.revoke";
             /** Format: date-time */
             created_at: string;
             response_status?: number;
@@ -325,6 +468,8 @@ export interface components {
             /** Format: date-time */
             groups_verified_at: string;
             csrf_token: string;
+            /** @description The caller's provider principal mappings (ID-003); requests for provider aws need an active one. */
+            identity_mappings?: components["schemas"]["IdentityMappingSummary"][];
         };
         Version: {
             version: string;
@@ -333,9 +478,93 @@ export interface components {
             /** @description Embedded policy bundle digest. */
             policy?: string;
         };
+        /**
+         * @description Provider aws kinds (permission): iam_user_policy (attach), iam_group_member (member),
+         *     iam_custom_policy (attach, iam.policy_document required), iam_role_assume (assume).
+         */
         Entitlement: {
             kind: string;
             permission: string;
+            iam?: components["schemas"]["IAMEntitlement"];
+        };
+        /** @description Immutable with the request scope (part of the scope hash). */
+        IAMEntitlement: {
+            /** @description iam_custom_policy only. Identity-policy JSON, at most 6144 non-whitespace characters, no Principal. */
+            policy_document?: string;
+            /** @description Guided-builder intent; an existing policy broader than this is flagged BROADER_THAN_REQUESTED. */
+            requested_actions?: string[];
+            requested_resources?: string[];
+        };
+        IAMWarning: {
+            /** @enum {string} */
+            code: "WILDCARD_ACTION" | "WILDCARD_RESOURCE" | "NOT_ACTION" | "NOT_RESOURCE" | "CONDITION_UNVERIFIED" | "BROADER_THAN_REQUESTED" | "PRIVILEGE_ESCALATION" | "UNVERIFIED_SCOPE" | "DENY_STATEMENT" | "SIMULATOR_DENIED" | "SIMULATOR_UNAVAILABLE";
+            /** @description Statement index; -1 for the whole document. */
+            statement: number;
+            detail: string;
+        };
+        IAMServiceSummary: {
+            service: string;
+            actions: string[];
+            wildcard: boolean;
+        };
+        /** @description Static analysis (internal/iampolicy). Advisory, never proof of least privilege. */
+        IAMAnalysis: {
+            analyzer_version: string;
+            document_hash: string;
+            services: components["schemas"]["IAMServiceSummary"][];
+            resources: string[];
+            warnings: components["schemas"]["IAMWarning"][];
+            requires_ack: boolean;
+            digest: string;
+        };
+        IAMChange: {
+            /** @enum {string} */
+            operation: "ATTACH_USER_POLICY" | "ADD_USER_TO_GROUP" | "CREATE_AND_ATTACH_POLICY";
+            principal_key: string;
+            target_key: string;
+            policy_document?: string;
+        };
+        IAMSourceAnalysis: {
+            source_key: string;
+            analysis: components["schemas"]["IAMAnalysis"];
+        };
+        IAMTrust: {
+            /** @enum {string} */
+            verdict: "DELEGATES_TO_ACCOUNT" | "NAMES_PRINCIPAL" | "REJECTS" | "UNVERIFIED" | "OUT_OF_SCOPE";
+            detail: string;
+        };
+        /**
+         * @description Estimated exposure after a verified revoke (IAM-005). STS_SESSION: sessions issued before the revoke may stay
+         *     valid up to max_seconds (no session invalidation is performed). PROPAGATION: IAM eventual consistency only.
+         */
+        ResidualExposure: {
+            /** @enum {string} */
+            kind: "STS_SESSION" | "PROPAGATION";
+            max_seconds: number;
+            /**
+             * Format: date-time
+             * @description Grants only: revoke_verified_at + max_seconds.
+             */
+            until?: string;
+            note: string;
+        };
+        /** @description What the approver acknowledges; the worker re-derives it from live state and blocks on any change. */
+        IAMReview: {
+            changes: components["schemas"]["IAMChange"][];
+            analyses: components["schemas"]["IAMSourceAnalysis"][];
+            trust?: components["schemas"]["IAMTrust"];
+            residual: components["schemas"]["ResidualExposure"];
+            requires_ack: boolean;
+            digest: string;
+        };
+        PolicyAnalysis: {
+            analysis: components["schemas"]["IAMAnalysis"];
+            simulator_warnings?: components["schemas"]["IAMWarning"][];
+            canonical_document?: string;
+            /** @description The iam_custom_policy edge for the beneficiary's mapped IAM user. */
+            edge_key?: string;
+            /** @description Discovered existing policies that cover requested_action (IAM-003 reuse), broader ones flagged. */
+            matches?: components["schemas"]["IAMSourceAnalysis"][];
         };
         /** @description Resource keys, ownership, actor and status are derived by the server; sending them is 400. */
         CreateRequest: {
@@ -359,6 +588,8 @@ export interface components {
             approved_duration_seconds?: number;
             /** @description Required (non-blank) to reject; shown to the requester. */
             reason?: string;
+            /** @description Approve only. Must equal the request's iam_review.digest when iam_review.requires_ack (else 409 BROADER_SCOPE_REQUIRES_ACK). */
+            acknowledged_review_digest?: string;
         };
         Cancel: {
             version: number;
@@ -381,6 +612,8 @@ export interface components {
             policy_revision: string;
             /** Format: date-time */
             decided_at: string;
+            iam_review_digest?: string;
+            broader_scope_acknowledged?: boolean;
         };
         Request: {
             /** Format: uuid */
@@ -409,6 +642,7 @@ export interface components {
             approval?: components["schemas"]["Approval"];
             /** Format: uuid */
             grant_id?: string;
+            iam_review?: components["schemas"]["IAMReview"];
         };
         /**
          * @description ACTIVE means the provider edge was verified present. EXPIRED means the deadline passed and the edge may
@@ -446,6 +680,7 @@ export interface components {
             created_at: string;
             /** Format: date-time */
             updated_at: string;
+            residual_exposure?: components["schemas"]["ResidualExposure"];
         };
         AuditEvent: {
             /** Format: uuid */
@@ -485,6 +720,156 @@ export interface components {
             items: components["schemas"]["AuditEvent"][];
             /** Format: uuid */
             next_cursor: string | null;
+        };
+        CatalogItem: {
+            id: string;
+            /** @enum {string} */
+            provider: "aws" | "eks" | "github" | "mock";
+            title: string;
+            description: string;
+            /** @description The policy, group or role resource key. */
+            target_key?: string;
+            entitlement: components["schemas"]["Entitlement"];
+            /** @description The edge for the caller's (or beneficiary's) mapped principal; absent when unmapped. */
+            request_edge_key?: string;
+        };
+        Catalog: {
+            items: components["schemas"]["CatalogItem"][];
+        };
+        Resource: {
+            /** Format: uuid */
+            id: string;
+            /** @enum {string} */
+            provider: "aws" | "eks" | "github" | "mock";
+            key: string;
+            /** @enum {string} */
+            kind: "resource" | "edge";
+            /** @description aws: account, user, group, role, policy or an edge kind. */
+            resource_type: string;
+            name: string;
+            parent_keys: string[];
+            /**
+             * @description ADR-0012 class at read time; only ELIGIBLE targets can be requested.
+             * @enum {string}
+             */
+            eligibility: "ELIGIBLE" | "PROTECTED" | "STALE" | "UNKNOWN";
+            tag_protected?: boolean;
+            /** @enum {string|null} */
+            admin_selection?: "MANAGEABLE" | "EXCLUDED" | null;
+            selection_reason?: string;
+            /** Format: uuid */
+            selected_by?: string;
+            /** Format: date-time */
+            selected_at?: string;
+            /** Format: date-time */
+            observed_at?: string;
+            evidence_digest?: string;
+            analysis?: components["schemas"]["IAMAnalysis"];
+            /** @description Edge for the caller's (or beneficiary's) mapped principal; absent when unmapped. */
+            request_edge_key?: string;
+            request_entitlement?: components["schemas"]["Entitlement"];
+        };
+        ResourcePage: {
+            items: components["schemas"]["Resource"][];
+            /** Format: uuid */
+            next_cursor: string | null;
+        };
+        ResourceSelection: {
+            /** @enum {string} */
+            selection: "MANAGEABLE" | "EXCLUDED";
+            reason: string;
+            /** @description The evidence_digest the admin reviewed (409 when it changed). */
+            evidence_digest: string;
+        };
+        ProviderScope: {
+            /** Format: uuid */
+            id: string;
+            /** @enum {string} */
+            provider: "aws" | "eks" | "github" | "mock";
+            scope_key: string;
+            /** @enum {string} */
+            status: "pending" | "approved" | "revoked";
+            protect_tag_key?: string;
+            protect_tag_value?: string;
+            allowed_catalogs: string[];
+            /** Format: uuid */
+            approved_by?: string;
+            /** Format: date-time */
+            approved_at?: string;
+            /** Format: date-time */
+            created_at: string;
+        };
+        ScopePage: {
+            items: components["schemas"]["ProviderScope"][];
+        };
+        RegisterScope: {
+            /** @enum {string} */
+            provider: "aws";
+            /** @description AWS account ID. */
+            scope_key: string;
+            protect_tag_key: string;
+            protect_tag_value: string;
+            allowed_catalogs?: string[];
+            reason: string;
+        };
+        Identity: {
+            /** Format: uuid */
+            id: string;
+            issuer: string;
+            subject: string;
+            email: string;
+            /** @enum {string} */
+            status: "active" | "disabled";
+        };
+        IdentityPage: {
+            items: components["schemas"]["Identity"][];
+            /** Format: uuid */
+            next_cursor: string | null;
+        };
+        IdentityMappingSummary: {
+            /** @enum {string} */
+            provider: "aws" | "eks" | "github" | "mock";
+            /** @description aws: the IAM user resource key. */
+            principal_key: string;
+            /** @enum {string} */
+            status: "pending" | "active" | "revoked";
+        };
+        IdentityMapping: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            identity_id: string;
+            /** @enum {string} */
+            provider: "aws" | "eks" | "github" | "mock";
+            principal_key: string;
+            /** @description aws: IAM unique ID (AIDA...); a recreated user does not match. */
+            principal_id: string;
+            /** @enum {string} */
+            status: "pending" | "active" | "revoked";
+            verification_method: string;
+            /** Format: uuid */
+            reviewer_id?: string;
+            /** Format: date-time */
+            proof_at?: string;
+            /** Format: date-time */
+            created_at: string;
+        };
+        IdentityMappingPage: {
+            items: components["schemas"]["IdentityMapping"][];
+            /** Format: uuid */
+            next_cursor: string | null;
+        };
+        /** @description The principal must be a discovered resource; ambiguity (already mapped either way) is 409. */
+        CreateIdentityMapping: {
+            /** Format: uuid */
+            identity_id: string;
+            /** @enum {string} */
+            provider: "aws";
+            principal_key: string;
+            reason: string;
+        };
+        RevokeIdentityMapping: {
+            reason: string;
         };
     };
     responses: {
@@ -1079,6 +1464,311 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            default: components["responses"]["Error"];
+        };
+    };
+    listCatalog: {
+        parameters: {
+            query?: {
+                /** @description Admin only; fills request_edge_key for that identity. */
+                beneficiary_id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Catalog"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            default: components["responses"]["Error"];
+        };
+    };
+    listResources: {
+        parameters: {
+            query: {
+                limit?: components["parameters"]["limit"];
+                /** @description Cursor; the next_cursor of the previous page. */
+                before?: components["parameters"]["before"];
+                provider: "aws" | "eks" | "github" | "mock";
+                resource_type?: string;
+                eligibility?: "ELIGIBLE" | "PROTECTED" | "STALE" | "UNKNOWN";
+                /** @description Admin only; fills request_edge_key for that identity. */
+                beneficiary_id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResourcePage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            default: components["responses"]["Error"];
+        };
+    };
+    analyzeIAMPolicy: {
+        parameters: {
+            query: {
+                account_id: string;
+                /** @description Custom identity-policy JSON (exactly one of document or policy_key). */
+                document?: string;
+                policy_key?: string;
+                requested_action?: string[];
+                requested_resource?: string[];
+                /** @description Admin only; edge_key for that identity. */
+                beneficiary_id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PolicyAnalysis"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            default: components["responses"]["Error"];
+        };
+    };
+    selectResource: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Per actor and operation. A replay returns the identical 202; another body with the same key is 409 IDEMPOTENCY_CONFLICT. */
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+                /** @description The session's token from GET /api/v1/me. Cross-origin writes are also refused. */
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+                /** @description Echoed when it matches the pattern, otherwise replaced by a server value. */
+                "X-Correlation-ID"?: components["parameters"]["CorrelationID"];
+            };
+            path: {
+                id: components["parameters"]["id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResourceSelection"];
+            };
+        };
+        responses: {
+            202: components["responses"]["Accepted"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["TooLarge"];
+            429: components["responses"]["RateLimited"];
+            503: components["responses"]["Unavailable"];
+            default: components["responses"]["Error"];
+        };
+    };
+    listScopes: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScopePage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            default: components["responses"]["Error"];
+        };
+    };
+    registerScope: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Per actor and operation. A replay returns the identical 202; another body with the same key is 409 IDEMPOTENCY_CONFLICT. */
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+                /** @description The session's token from GET /api/v1/me. Cross-origin writes are also refused. */
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+                /** @description Echoed when it matches the pattern, otherwise replaced by a server value. */
+                "X-Correlation-ID"?: components["parameters"]["CorrelationID"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RegisterScope"];
+            };
+        };
+        responses: {
+            202: components["responses"]["Accepted"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["TooLarge"];
+            429: components["responses"]["RateLimited"];
+            503: components["responses"]["Unavailable"];
+            default: components["responses"]["Error"];
+        };
+    };
+    listIdentities: {
+        parameters: {
+            query?: {
+                limit?: components["parameters"]["limit"];
+                /** @description Cursor; the next_cursor of the previous page. */
+                before?: components["parameters"]["before"];
+                email?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IdentityPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            default: components["responses"]["Error"];
+        };
+    };
+    listIdentityMappings: {
+        parameters: {
+            query?: {
+                limit?: components["parameters"]["limit"];
+                /** @description Cursor; the next_cursor of the previous page. */
+                before?: components["parameters"]["before"];
+                provider?: "aws" | "eks" | "github" | "mock";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IdentityMappingPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            default: components["responses"]["Error"];
+        };
+    };
+    createIdentityMapping: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Per actor and operation. A replay returns the identical 202; another body with the same key is 409 IDEMPOTENCY_CONFLICT. */
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+                /** @description The session's token from GET /api/v1/me. Cross-origin writes are also refused. */
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+                /** @description Echoed when it matches the pattern, otherwise replaced by a server value. */
+                "X-Correlation-ID"?: components["parameters"]["CorrelationID"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateIdentityMapping"];
+            };
+        };
+        responses: {
+            202: components["responses"]["Accepted"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["TooLarge"];
+            429: components["responses"]["RateLimited"];
+            503: components["responses"]["Unavailable"];
+            default: components["responses"]["Error"];
+        };
+    };
+    revokeIdentityMapping: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Per actor and operation. A replay returns the identical 202; another body with the same key is 409 IDEMPOTENCY_CONFLICT. */
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+                /** @description The session's token from GET /api/v1/me. Cross-origin writes are also refused. */
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+                /** @description Echoed when it matches the pattern, otherwise replaced by a server value. */
+                "X-Correlation-ID"?: components["parameters"]["CorrelationID"];
+            };
+            path: {
+                id: components["parameters"]["id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RevokeIdentityMapping"];
+            };
+        };
+        responses: {
+            202: components["responses"]["Accepted"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["TooLarge"];
+            429: components["responses"]["RateLimited"];
+            503: components["responses"]["Unavailable"];
             default: components["responses"]["Error"];
         };
     };

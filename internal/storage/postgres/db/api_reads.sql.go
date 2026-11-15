@@ -13,7 +13,7 @@ import (
 )
 
 const getApprovalByRequest = `-- name: GetApprovalByRequest :one
-SELECT id, request_id, approver_id, decision, request_version, approved_duration_seconds, rejection_reason, decision_id, policy_revision, decided_at FROM approvals WHERE request_id = $1
+SELECT id, request_id, approver_id, decision, request_version, approved_duration_seconds, rejection_reason, decision_id, policy_revision, decided_at, iam_review_digest, broader_scope_acknowledged FROM approvals WHERE request_id = $1
 `
 
 func (q *Queries) GetApprovalByRequest(ctx context.Context, requestID uuid.UUID) (Approval, error) {
@@ -30,6 +30,8 @@ func (q *Queries) GetApprovalByRequest(ctx context.Context, requestID uuid.UUID)
 		&i.DecisionID,
 		&i.PolicyRevision,
 		&i.DecidedAt,
+		&i.IamReviewDigest,
+		&i.BroaderScopeAcknowledged,
 	)
 	return i, err
 }
@@ -128,7 +130,7 @@ const insertApproval = `-- name: InsertApproval :one
 INSERT INTO approvals (request_id, approver_id, decision, request_version, approved_duration_seconds,
   rejection_reason, decision_id, policy_revision)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-RETURNING id, request_id, approver_id, decision, request_version, approved_duration_seconds, rejection_reason, decision_id, policy_revision, decided_at
+RETURNING id, request_id, approver_id, decision, request_version, approved_duration_seconds, rejection_reason, decision_id, policy_revision, decided_at, iam_review_digest, broader_scope_acknowledged
 `
 
 type InsertApprovalParams struct {
@@ -165,6 +167,8 @@ func (q *Queries) InsertApproval(ctx context.Context, arg InsertApprovalParams) 
 		&i.DecisionID,
 		&i.PolicyRevision,
 		&i.DecidedAt,
+		&i.IamReviewDigest,
+		&i.BroaderScopeAcknowledged,
 	)
 	return i, err
 }

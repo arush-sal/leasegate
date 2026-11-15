@@ -225,10 +225,23 @@ var ErrorCodes = []ErrorCode{ErrCodeNotAuthorized, ErrCodePolicyDenied, ErrCodeP
 	ErrCodeRevokeUnsafe, ErrCodeRevokeOverdue, ErrCodePolicyEvaluationError, ErrCodeOutOfScope, ErrCodeInvalidRequest,
 	ErrCodeNotFound, ErrCodeRateLimited, ErrCodeIdempotencyConflict}
 
-// Entitlement is the requested permission on the target.
+// Entitlement is the requested permission on the target. IAM is set only for
+// provider aws (Phase 2); omitted when nil so existing scope hashes are unchanged.
 type Entitlement struct {
-	Kind       string `json:"kind"`
-	Permission string `json:"permission"`
+	Kind       string          `json:"kind"`
+	Permission string          `json:"permission"`
+	IAM        *IAMEntitlement `json:"iam,omitzero"`
+}
+
+// IAMEntitlement is the caller's IAM detail, immutable with the request scope.
+// PolicyDocument is the identity-policy JSON for a broker-owned temporary
+// policy (kind iam_custom_policy). RequestedActions/RequestedResources are the
+// guided-builder intent an existing policy is compared against
+// (BROADER_THAN_REQUESTED, IAM-003).
+type IAMEntitlement struct {
+	PolicyDocument     string   `json:"policy_document,omitzero"`
+	RequestedActions   []string `json:"requested_actions,omitzero"`
+	RequestedResources []string `json:"requested_resources,omitzero"`
 }
 
 // Scope is the immutable requested scope. ResourceKeys are server-derived

@@ -156,6 +156,10 @@ func TestApprovedDiffHash(t *testing.T) {
 	if !strings.HasPrefix(h, "sha256:") || len(h) != len("sha256:")+64 {
 		t.Fatalf("hash format %q", h)
 	}
+	// Golden: adding optional entitlement fields (Phase 2 IAM) must not change existing scope hashes.
+	if h != "sha256:0ab6d14de0e7213a93a97cb6a42983060984dcaf63de074375dcacbcd8176fc0" {
+		t.Errorf("scope hash changed for an existing scope: %s", h)
+	}
 	r := s
 	r.ResourceKeys = []string{"github/1/user/3", "github/1/repo/2"}
 	if got := domain.ApprovedDiffHash(r, 3600); got != h {
@@ -171,6 +175,10 @@ func TestApprovedDiffHash(t *testing.T) {
 		func(x *domain.Scope) { x.Entitlement.Permission = "write" },
 		func(x *domain.Scope) { x.Entitlement.Kind = "team" },
 		func(x *domain.Scope) { x.BeneficiaryID = uuid.Nil },
+		func(x *domain.Scope) { x.Entitlement.IAM = &domain.IAMEntitlement{PolicyDocument: "{}"} },
+		func(x *domain.Scope) {
+			x.Entitlement.IAM = &domain.IAMEntitlement{RequestedActions: []string{"s3:GetObject"}}
+		},
 	}
 	for i, m := range mut {
 		c := s

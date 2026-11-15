@@ -69,6 +69,7 @@ type Provision struct {
 	Reason                                         string
 	Share                                          bool // reference an exact verified broker-owned assignment; no write (T-05)
 	Snapshot                                       guard.Snapshot
+	IAM                                            *policy.IAMContext // provider aws: live-rebuilt review (Phase 2, workstream A)
 }
 
 // Authorizer is the consumer-side view of W1's

@@ -57,6 +57,7 @@ type Request struct {
 	DurationSeconds int64       `json:"duration_seconds"`
 	Reason          string      `json:"reason"`
 	Beneficiary     Principal   `json:"-"` // zero means the actor
+	IAM             *IAMContext `json:"-"` // server-derived (provider aws); never decoded
 }
 
 // DecodeRequest strictly decodes a caller body: unknown or miscased fields
@@ -84,6 +85,7 @@ type Approval struct {
 	RequestedDurationSeconds     int64
 	ApprovedDurationSeconds      int64  // approve only; must be in (0, decision max]
 	Reason                       string // required to reject
+	IAM                          *IAMContext
 }
 
 // Provision is the worker's preflight view of an approved grant.
@@ -103,6 +105,7 @@ type Provision struct {
 	// verified broker-owned assignment, with no provider write (T-05). The
 	// guard and the policy see it as provider_edge BROKER_OWNED_VERIFIED.
 	Share bool
+	IAM   *IAMContext
 }
 
 // Authorizer composes OPA and the hard guards. OPA allow is necessary, never
