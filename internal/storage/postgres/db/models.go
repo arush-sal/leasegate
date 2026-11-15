@@ -39,6 +39,7 @@ type ApprovedProviderScope struct {
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
 	EksConfig       []byte
+	GithubConfig    []byte
 }
 
 type AuditEvent struct {
@@ -86,6 +87,14 @@ type DriftEvent struct {
 	ReviewStatus       string
 	Resolution         *string
 	ReviewerID         *uuid.UUID
+}
+
+type GithubLinkState struct {
+	StateHash    string
+	IdentityID   uuid.UUID
+	CodeVerifier string
+	ExpiresAt    time.Time
+	CreatedAt    time.Time
 }
 
 type Grant struct {

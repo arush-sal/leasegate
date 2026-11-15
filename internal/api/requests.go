@@ -19,6 +19,7 @@ import (
 	"github.com/arush-sal/leasegate/internal/policy"
 	"github.com/arush-sal/leasegate/internal/providers/awsiam"
 	"github.com/arush-sal/leasegate/internal/providers/eks"
+	"github.com/arush-sal/leasegate/internal/providers/github"
 	"github.com/arush-sal/leasegate/internal/storage/postgres"
 	"github.com/arush-sal/leasegate/internal/storage/postgres/db"
 )
@@ -50,6 +51,8 @@ func (b createBody) validate() error {
 		return bad("entitlement.iam is only for provider aws")
 	case b.Entitlement.EKS != nil && !isEKS(b.Provider):
 		return bad("entitlement.eks is only for provider eks")
+	case b.Entitlement.GitHub != nil && !isGitHub(b.Provider):
+		return bad("entitlement.github is only for provider github")
 	case len(b.Reason) > 2000:
 		return bad("reason too long")
 	case b.DurationSeconds != nil && *b.DurationSeconds <= 0:
@@ -71,6 +74,9 @@ func (s *server) scopeKeys(ctx context.Context, provider, edgeKey string) ([]str
 			return e.ParentKeys(), nil
 		}
 		if e, perr := eks.ParseEdgeKey(edgeKey); isEKS(provider) && perr == nil {
+			return e.ParentKeys(), nil
+		}
+		if e, perr := github.ParseEdgeKey(edgeKey); isGitHub(provider) && perr == nil {
 			return e.ParentKeys(), nil
 		}
 		return []string{edgeKey}, nil
@@ -158,6 +164,11 @@ func (s *server) create(w http.ResponseWriter, r *http.Request, p session.Princi
 	}
 	if isEKS(b.Provider) {
 		if _, err := s.eksCheck(ctx, db.New(s.d.Store.Pool), b.EdgeKey, domain.Entitlement(b.Entitlement), benID); err != nil {
+			return err
+		}
+	}
+	if isGitHub(b.Provider) {
+		if _, err := s.githubCheck(ctx, db.New(s.d.Store.Pool), b.EdgeKey, domain.Entitlement(b.Entitlement), benID); err != nil {
 			return err
 		}
 	}
@@ -326,6 +337,17 @@ func (s *server) getRequest(w http.ResponseWriter, r *http.Request, p session.Pr
 			v.EKSReview = rv
 		}
 	}
+	if isGitHub(req.Provider) {
+		var ent domain.Entitlement
+		if err := json.Unmarshal(req.Entitlement, &ent); err != nil {
+			return err
+		}
+		rv, err := s.githubCheck(ctx, q, req.EdgeKey, ent, req.BeneficiaryID)
+		if err != nil {
+			return err
+		}
+		v.GitHubReview = &rv
+	}
 	writeJSON(w, http.StatusOK, v)
 	return nil
 }
@@ -430,14 +452,26 @@ func (s *server) decideRequest(w http.ResponseWriter, r *http.Request, p session
 				"acknowledge the current IAM review (acknowledged_review_digest = %s)", rv.Digest)
 		}
 		iam = &policy.IAMContext{Review: rv, Acknowledged: acked && rv.RequiresAck}
-	} else if b.AcknowledgedReviewDigest != "" {
-		return errf(http.StatusBadRequest, domain.ErrCodeInvalidRequest, "acknowledged_review_digest is only for approving an aws request")
+	} else if b.AcknowledgedReviewDigest != "" && (!isGitHub(req.Provider) || action != policy.ActionApprovalApprove) {
+		return errf(http.StatusBadRequest, domain.ErrCodeInvalidRequest, "acknowledged_review_digest is only for approving an aws or github request")
 	}
 	// An eks approval re-runs the hard checks: the allowlist, mapping or
 	// observed associations may have changed since submission.
 	if isEKS(req.Provider) && action == policy.ActionApprovalApprove {
 		if _, err := s.eksCheck(ctx, db.New(s.d.Store.Pool), req.EdgeKey, ent, req.BeneficiaryID); err != nil {
 			return err
+		}
+	}
+	var githubRV *githubReview
+	if isGitHub(req.Provider) && action == policy.ActionApprovalApprove {
+		rv, err := s.githubCheck(ctx, db.New(s.d.Store.Pool), req.EdgeKey, ent, req.BeneficiaryID)
+		if err != nil {
+			return err
+		}
+		githubRV = &rv
+		acked := b.AcknowledgedReviewDigest != "" && b.AcknowledgedReviewDigest == rv.Digest
+		if (b.AcknowledgedReviewDigest != "" && !acked) || (rv.RequiresAck && !acked) {
+			return errf(http.StatusConflict, domain.ErrCodeBroaderScopeRequiresAck, "acknowledge the current GitHub review (acknowledged_review_digest = %s)", rv.Digest)
 		}
 	}
 	d, err := s.d.Authz.AuthorizeApproval(ctx, p.Actor(), policy.Approval{
@@ -464,6 +498,10 @@ func (s *server) decideRequest(w http.ResponseWriter, r *http.Request, p session
 		if iam != nil {
 			ap.IamReviewDigest, ap.BroaderScopeAcknowledged = &iam.Review.Digest, iam.Acknowledged
 		}
+		if githubRV != nil && githubRV.TeamScopeDigest != "" {
+			// The review digest column binds the approved team scope for the worker.
+			ap.IamReviewDigest, ap.BroaderScopeAcknowledged = &githubRV.TeamScopeDigest, githubRV.RequiresAck
+		}
 		if action == policy.ActionApprovalReject {
 			patch.StatusReason, ap.RejectionReason = &b.Reason, &b.Reason
 		} else {
@@ -477,7 +515,9 @@ func (s *server) decideRequest(w http.ResponseWriter, r *http.Request, p session
 			return accepted{}, err
 		}
 		e := s.event(o, p, domain.ActorUser, "request", req.ID, audited)
-		e.Before, e.After, e.DecisionID, e.Reason = viewRequest(cur), viewRequest(upd), &rec.ID, b.Reason
+		after := viewRequest(upd)
+		after.GitHubReview = githubRV
+		e.Before, e.After, e.DecisionID, e.Reason = viewRequest(cur), after, &rec.ID, b.Reason
 		if _, err := audit.Append(ctx, q, e); err != nil {
 			return accepted{}, err
 		}

@@ -49,8 +49,9 @@ rename or recreate is detected and re-enters as `UNKNOWN`.
 | IAM group membership | `aws/<acct>/iam/group-member/<group>/<user>` | group, user, account |
 | IAM group / role managed policy | `aws/<acct>/iam/{group,role}-policy/<principal>/<policy_arn>` | group or role, policy, account |
 | EKS access policy association | `aws/<acct>/eks/<region>/<cluster>/entry/<principal_arn>/assoc/<policy_arn>` | cluster, IAM user principal (`aws/<acct>/iam/user/<name>`); the access entry is checked separately (Phase 3, ADR-0017) |
-| GitHub repository collaborator | `github/<org>/repo/<repo_id>/collab/<user_id>` | org, repo, user |
-| GitHub team membership | `github/<org>/team/<team_id>/member/<user_id>` | org, team, user |
+| GitHub repository collaborator | `github/<org>/repo/<repo_id>/collab/<user_id>` | org, repo |
+| GitHub team membership | `github/<org>/team/<team_id>/member/<user_id>` | org, team |
+| GitHub temp team membership | `github/<org>/repo/<repo_id>/temp-team/<perm>/member/<user_id>` | org, repo |
 
 AWS-managed policies (`arn:aws:iam::aws:policy/...`) are resources like any other: they must be discovered and
 selected (or tagged-protected through their attachment's other parents).
@@ -74,7 +75,7 @@ selected (or tagged-protected through their attachment's other parents).
 | A Terraform-managed resource is missing the tag | Protected only by the admin not selecting it; unselected = `UNKNOWN` = deny (ADR-0012, owner-accepted) |
 | Tags are mutable | Removing the tag only drops protection at the next discovery; eligibility still needs an explicit admin `MANAGEABLE` selection |
 | Exclusive/authoritative IaC resources (`aws_iam_group_membership`, `github_team_members`, ...) are not detected | Tag (or leave unselected) the parent; rule 2 then protects the whole edge set |
-| Untaggable targets (IAM/EKS edges, GitHub teams) | Edges derive from parents; the GitHub tag mechanism (repo custom properties/topics) is decided in Phase 4, admin selection only until then |
+| Untaggable targets (IAM/EKS edges, GitHub teams) | Edges derive from parents; GitHub repos are protected by a custom property (`<key>=<value>`) or a topic (protect key `topic:<t>`), re-read before every write (ADR-0019); teams by admin selection only |
 | EKS tags are local to the cluster resource | Tag the cluster or the access entry; associations derive from them |
 | The access entry may not exist before a grant (the broker creates it), so it cannot be a canonical parent | Before any write the worker checks a present entry: STANDARD only; a broker-created entry (owner tag naming one of our EKS APPLY operations) must not carry the protect tag or be EXCLUDED; any other entry must be discovered, admin-selected MANAGEABLE, untagged and fresh. Revocation and entry deletion refuse a protect-tagged or EXCLUDED entry (ADR-0017) |
 

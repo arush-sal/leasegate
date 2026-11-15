@@ -128,3 +128,24 @@ credentials exist.
 (containers removed). `dist/leasegate version`: commit `dd9582d`, policy
 `sha256:31c260129f9f998d8395339fca245223eb8572f9fe8b54ea19c9699ca6b10c98`. Not run: `test-aws-local`,
 `test-dex`, `release-proof`, `docs`, `build-chart`. Exit gate GATE-003 PENDING-SANDBOX.
+
+## 2026-11-16 Phase 4 run
+
+Source: `phase-4` at `34270b6` (Codex review fixes), in the `phase-4` worktree. One run, no reruns. No GitHub
+call of any kind: the GitHub adapter ran through go-github against `ghfake` (httptest, 127.0.0.1); no token or
+App exists.
+
+| Command | Exit |
+|---|---|
+| `make check-generated` | 0 |
+| `make lint` | 0 |
+| `make test` | 0 |
+| `make test-policy` | 0 |
+| `make test-integration` | 0 |
+| `make security` | 0 |
+| `make build` | 0 |
+
+Integration ran headless and `embedded_ui` against throwaway `postgres:18.7` on 127.0.0.1 (containers removed);
+`opa test` 55/55. `dist/leasegate version`: commit `34270b6`, policy
+`sha256:5a795a089d43f31454413460935ec403bee82509bf845748c41354d3470a56e4`, `ui=embedded`.
+Not run: `test-aws-local`, `test-dex`, `release-proof`, `docs`, `build-chart`. Exit gate GATE-004 PENDING-SANDBOX.

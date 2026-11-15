@@ -294,6 +294,11 @@ func (w *Worker) ProviderDrift(ctx context.Context) (int, error) {
 			more, err = w.eksDrift(ctx, p, s.ScopeKey)
 			diffs = append(diffs, more...)
 		}
+		if err == nil && s.Provider == string(domain.ProviderGitHub) {
+			var more []providers.Difference
+			more, err = w.githubDrift(ctx, p, s.ScopeKey)
+			diffs = append(diffs, more...)
+		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("reconcile %s/%s: %w", s.Provider, s.ScopeKey, err))
 			continue

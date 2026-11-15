@@ -136,6 +136,8 @@ and `cmd/leasegate` (worker). `service/sts` is linked only as a dependency of th
 | `github.com/aws/aws-sdk-go-v2/service/ssooidc` | v1.44.5 | Apache-2.0 | linked (AWS IAM adapter, worker) | Notice + license text | Yes | OK | Low | None |
 | `github.com/aws/aws-sdk-go-v2/service/sts` | v1.52.0 | Apache-2.0 | linked (AWS IAM adapter, worker) | Notice + license text | Yes | OK | Low | None |
 | `github.com/aws/smithy-go` | v1.28.9 | Apache-2.0 (+ BSD-3-Clause vendored `internal/sync/singleflight`, `stdlib` json) | linked (AWS IAM adapter, worker) | Notice + license text + **NOTICE file** | Yes | OK | Low | Preserve NOTICE |
+| `github.com/google/go-github/v93` | v93.0.0 | BSD-3-Clause | linked (GitHub adapter, worker; Phase 4) | Notice + license text | Yes | OK | Low | None |
+| `github.com/google/go-querystring` | v1.2.0 | BSD-3-Clause | linked (go-github dependency, worker; Phase 4) | Notice + license text | Yes | OK | Low | None |
 
 `golang.org/x/oauth2/google` (W2 directory client) is a package of the already-listed `golang.org/x/oauth2`
 module; importing it will add `cloud.google.com/go/compute/metadata` (Apache-2.0) to the linked set: re-run

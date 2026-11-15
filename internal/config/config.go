@@ -94,6 +94,26 @@ type Config struct {
 			Regions   []string
 			Endpoint  string
 		}
+		// Github is the GitHub App provider (worker only; workstream A,
+		// validateGithubApp). PrivateKey is the App's PEM key, set only through
+		// LEASEGATE_PROVIDERS_GITHUB_PRIVATE_KEY_FILE on the worker; it never
+		// reaches the API process, the UI or logs. Installation ids come from
+		// approved github scopes (external_id), not from configuration.
+		Github struct {
+			Enabled           bool
+			AppID, PrivateKey string
+			// Endpoint overrides https://api.github.com for local fakes only: dev and loopback.
+			Endpoint string
+		}
+	}
+	// GithubLink is the GitHub App's user OAuth client used by the API to link
+	// a signed-in identity to an authenticated GitHub account (GH-012;
+	// workstream B, validateGithubLink). The user token is used once for
+	// GET /user and discarded; it is never a provider write credential.
+	GithubLink struct {
+		ClientID, ClientSecret string
+		// AuthEndpoint / Endpoint override https://github.com and https://api.github.com for local fakes only.
+		AuthEndpoint, Endpoint string
 	}
 	RateLimit struct{ WritesPerActorPerMinute int }
 }
@@ -277,6 +297,8 @@ func (c Config) validate() []error {
 	}
 	errs = append(errs, c.validateAWS()...)
 	errs = append(errs, c.validateEKS()...)
+	errs = append(errs, c.validateGithubApp()...)
+	errs = append(errs, c.validateGithubLink()...)
 	switch c.Directory.Mode {
 	case "google":
 	case "static":

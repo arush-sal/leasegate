@@ -14,7 +14,8 @@ import (
 	"github.com/arush-sal/leasegate/internal/storage/postgres/db"
 )
 
-// Discover refreshes every approved scope (ADR-0012): it upserts discovered
+// Discover first records GitHub App installations as pending org scopes
+// (githubInstallations), then refreshes every approved scope (ADR-0012): it upserts discovered
 // resources and edges and, for each non-edge resource, the tag observation
 // (tag_protected, tag_evidence, observed_at), and stores the provider's
 // review metadata (resources.metadata, plus "scope"). It never writes
@@ -27,6 +28,9 @@ func (w *Worker) Discover(ctx context.Context) error {
 		return err
 	}
 	var errs []error
+	if err := w.githubInstallations(ctx); err != nil {
+		errs = append(errs, fmt.Errorf("discover github installations: %w", err))
+	}
 	for _, s := range scopes {
 		if err := w.discoverScope(ctx, s); err != nil {
 			errs = append(errs, fmt.Errorf("discover %s/%s: %w", s.Provider, s.ScopeKey, err))

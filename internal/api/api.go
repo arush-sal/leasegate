@@ -13,6 +13,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"os"
 	"slices"
 	"strconv"
 	"sync"
@@ -24,7 +25,9 @@ import (
 	"github.com/riverqueue/river/rivertype"
 	"golang.org/x/time/rate"
 
+	"github.com/arush-sal/leasegate/internal/auth/githublink"
 	"github.com/arush-sal/leasegate/internal/auth/session"
+	"github.com/arush-sal/leasegate/internal/config"
 	"github.com/arush-sal/leasegate/internal/domain"
 	"github.com/arush-sal/leasegate/internal/observability"
 	"github.com/arush-sal/leasegate/internal/policy"
@@ -64,6 +67,7 @@ type Authorizer interface {
 // Deps are the API's collaborators. Store, Authz and Jobs are only touched
 // after a request passed session, CSRF, role, bound and body validation.
 type Deps struct {
+	GitHubLink              githublink.Linker // nil loads LEASEGATE_GITHUB_LINK_*; invalid or absent config disables linking
 	Store                   *postgres.Store
 	Authz                   Authorizer
 	Jobs                    JobInserter
@@ -121,6 +125,12 @@ var table = []route{
 	{http.MethodPost, "/api/v1/admin/scopes", adminOnly, (*server).registerScope},
 	{http.MethodPost, "/api/v1/admin/scopes/{id}/eks-allowlist", adminOnly, (*server).updateEKSAllowlist},
 	{http.MethodGet, "/api/v1/eks/clusters", nil, (*server).listEKSClusters},
+	{http.MethodGet, "/api/v1/github/orgs", nil, (*server).listGitHubOrgs},
+	{http.MethodGet, "/api/v1/github/link", nil, (*server).getGitHubLink},
+	{http.MethodGet, "/api/v1/github/link/authorize", requesterOrAdmin, (*server).authorizeGitHubLink},
+	{http.MethodPost, "/api/v1/github/link/complete", requesterOrAdmin, (*server).completeGitHubLink},
+	{http.MethodGet, "/api/v1/admin/drift-events", auditReaders, (*server).listDriftEvents},
+	{http.MethodPost, "/api/v1/admin/drift-events/{id}/review", adminOnly, (*server).reviewDriftEvent},
 	{http.MethodGet, "/api/v1/admin/identities", adminOnly, (*server).listIdentities},
 	{http.MethodGet, "/api/v1/admin/identity-mappings", adminOnly, (*server).listMappings},
 	{http.MethodPost, "/api/v1/admin/identity-mappings", adminOnly, (*server).createMapping},
@@ -160,6 +170,9 @@ func New(d Deps) http.Handler {
 	}
 	if d.BuildReview == nil {
 		d.BuildReview = awsiam.BuildReview
+	}
+	if d.GitHubLink == nil {
+		d.GitHubLink, _ = config.LoadGitHubLink(os.Getenv) // invalid configuration stays unavailable
 	}
 	s := &server{d: d, limiter: newLimiter(d.WritesPerMinute)}
 	cop := http.NewCrossOriginProtection()

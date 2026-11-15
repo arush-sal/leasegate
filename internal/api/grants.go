@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json/v2"
+	"errors"
 	"net/http"
 	"time"
 
@@ -56,7 +57,18 @@ func (s *server) listGrants(w http.ResponseWriter, r *http.Request, p session.Pr
 		}
 		return v
 	}
-	writeJSON(w, http.StatusOK, newPage(rows, limit, view, func(g db.Grant) uuid.UUID { return g.ID }))
+	page := newPage(rows, limit, view, func(g db.Grant) uuid.UUID { return g.ID })
+	for i := range page.Items {
+		if isGitHub(page.Items[i].Provider) {
+			deadline, err := q.GitHubInvitationDeadline(r.Context(), page.Items[i].ID)
+			if err == nil {
+				page.Items[i].InvitationDeadline = &deadline
+			} else if !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, page)
 	return nil
 }
 
@@ -73,6 +85,14 @@ func (s *server) getGrant(w http.ResponseWriter, r *http.Request, p session.Prin
 	v := viewGrant(g)
 	if isAWS(g.Provider) {
 		v.ResidualExposure = s.residual(ctx, req, g)
+	}
+	if isGitHub(g.Provider) {
+		deadline, err := db.New(s.d.Store.Pool).GitHubInvitationDeadline(ctx, g.ID)
+		if err == nil {
+			v.InvitationDeadline = &deadline
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
 	}
 	writeJSON(w, http.StatusOK, v)
 	return nil

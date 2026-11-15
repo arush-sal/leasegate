@@ -50,7 +50,7 @@ var entrypoints = []Entrypoint{EntrypointRequest, EntrypointEmergency, Entrypoin
 
 // SchemaVersion is the Input contract version (schemas/policy-input.json).
 // Load rejects a bundle whose data.leasegate.lib.input_schema_version differs.
-const SchemaVersion = "4"
+const SchemaVersion = "5"
 
 const schemaVersionRef = "data.leasegate.lib.input_schema_version"
 
@@ -120,6 +120,8 @@ type Entitlement struct {
 	Permission string                 `json:"permission"`
 	IAM        *domain.IAMEntitlement `json:"iam,omitzero"`
 	EKS        *domain.EKSEntitlement `json:"eks,omitzero"` // provider eks (schema 4)
+	// GitHub carries the requested repositories for an existing team (schema 5).
+	GitHub *domain.GitHubEntitlement `json:"github,omitzero"`
 }
 
 // IAMContext is the server-derived IAM review handed to policy for provider

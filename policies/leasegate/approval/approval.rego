@@ -29,6 +29,7 @@ decision := {
 	authorized_approver
 	not unallowed_self_approval
 	lib.iam_acknowledged
+	github_permission_allowed
 	input.duration_seconds > 0
 	input.duration_seconds <= max_seconds
 }
@@ -72,4 +73,12 @@ involved if input.actor.google_sub == input.beneficiary.google_sub
 unallowed_self_approval if {
 	involved
 	not lib.has_role("self_approver")
+}
+
+# Current GitHub permission policy is re-evaluated at approval.
+github_permission_allowed if input.resource.provider != "github"
+
+github_permission_allowed if {
+	input.resource.provider == "github"
+	lib.permission_allowed
 }

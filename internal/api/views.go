@@ -14,6 +14,7 @@ import (
 )
 
 type requestView struct {
+	GitHubReview      *githubReview     `json:"github_review,omitempty"`
 	ID                uuid.UUID         `json:"id"`
 	Version           int32             `json:"version"`
 	RequesterID       uuid.UUID         `json:"requester_id"`
@@ -48,7 +49,7 @@ type approvalView struct {
 }
 
 func viewRequest(r db.Request) requestView {
-	return requestView{r.ID, r.Version, r.RequesterID, r.BeneficiaryID, r.SourceChannel, r.Provider, r.EdgeKey,
+	return requestView{nil, r.ID, r.Version, r.RequesterID, r.BeneficiaryID, r.SourceChannel, r.Provider, r.EdgeKey,
 		jsontext.Value(r.Entitlement), r.DurationSeconds, r.Reason, r.Emergency, r.Status, r.StatusReason,
 		nonNil(r.RequiredApprovers), r.CreatedAt, r.UpdatedAt, nil, nil, nil, nil}
 }
@@ -59,6 +60,7 @@ func viewApproval(a db.Approval) *approvalView {
 }
 
 type grantView struct {
+	InvitationDeadline      *time.Time     `json:"invitation_deadline,omitempty"`
 	ID                      uuid.UUID      `json:"id"`
 	RequestID               uuid.UUID      `json:"request_id"`
 	Version                 int32          `json:"version"`
@@ -82,7 +84,7 @@ type grantView struct {
 }
 
 func viewGrant(g db.Grant) grantView {
-	return grantView{g.ID, g.RequestID, g.Version, g.State, g.ReasonCode, g.Provider, g.EdgeKey, jsontext.Value(g.Entitlement),
+	return grantView{nil, g.ID, g.RequestID, g.Version, g.State, g.ReasonCode, g.Provider, g.EdgeKey, jsontext.Value(g.Entitlement),
 		g.ApprovedDurationSeconds, g.Emergency, g.ActivatedAt, g.ExpiresAt, g.EarlyRevokedAt, g.EarlyRevokedBy,
 		g.EarlyRevokeReason, g.RevokeVerifiedAt, g.OverdueAt, g.CreatedAt, g.UpdatedAt, nil}
 }

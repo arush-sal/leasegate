@@ -13,7 +13,7 @@ import (
 
 const approvedEKSScopes = `-- name: ApprovedEKSScopes :many
 
-SELECT id, provider, scope_key, external_id, status, approved_by, approved_at, allowed_catalogs, protect_tag_key, protect_tag_value, created_at, updated_at, eks_config FROM approved_provider_scopes WHERE provider = 'eks' AND status = 'approved' ORDER BY scope_key LIMIT 500
+SELECT id, provider, scope_key, external_id, status, approved_by, approved_at, allowed_catalogs, protect_tag_key, protect_tag_value, created_at, updated_at, eks_config, github_config FROM approved_provider_scopes WHERE provider = 'eks' AND status = 'approved' ORDER BY scope_key LIMIT 500
 `
 
 // Phase 3 API queries (workstream B): registered EKS clusters, their
@@ -41,6 +41,7 @@ func (q *Queries) ApprovedEKSScopes(ctx context.Context) ([]ApprovedProviderScop
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.EksConfig,
+			&i.GithubConfig,
 		); err != nil {
 			return nil, err
 		}
@@ -53,7 +54,7 @@ func (q *Queries) ApprovedEKSScopes(ctx context.Context) ([]ApprovedProviderScop
 }
 
 const getScope = `-- name: GetScope :one
-SELECT id, provider, scope_key, external_id, status, approved_by, approved_at, allowed_catalogs, protect_tag_key, protect_tag_value, created_at, updated_at, eks_config FROM approved_provider_scopes WHERE id = $1
+SELECT id, provider, scope_key, external_id, status, approved_by, approved_at, allowed_catalogs, protect_tag_key, protect_tag_value, created_at, updated_at, eks_config, github_config FROM approved_provider_scopes WHERE id = $1
 `
 
 func (q *Queries) GetScope(ctx context.Context, id uuid.UUID) (ApprovedProviderScope, error) {
@@ -73,6 +74,7 @@ func (q *Queries) GetScope(ctx context.Context, id uuid.UUID) (ApprovedProviderS
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.EksConfig,
+		&i.GithubConfig,
 	)
 	return i, err
 }
@@ -120,7 +122,7 @@ func (q *Queries) LiveEdgeEntitlements(ctx context.Context, arg LiveEdgeEntitlem
 }
 
 const scopeForUpdate = `-- name: ScopeForUpdate :one
-SELECT id, provider, scope_key, external_id, status, approved_by, approved_at, allowed_catalogs, protect_tag_key, protect_tag_value, created_at, updated_at, eks_config FROM approved_provider_scopes WHERE id = $1 FOR UPDATE
+SELECT id, provider, scope_key, external_id, status, approved_by, approved_at, allowed_catalogs, protect_tag_key, protect_tag_value, created_at, updated_at, eks_config, github_config FROM approved_provider_scopes WHERE id = $1 FOR UPDATE
 `
 
 func (q *Queries) ScopeForUpdate(ctx context.Context, id uuid.UUID) (ApprovedProviderScope, error) {
@@ -140,6 +142,7 @@ func (q *Queries) ScopeForUpdate(ctx context.Context, id uuid.UUID) (ApprovedPro
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.EksConfig,
+		&i.GithubConfig,
 	)
 	return i, err
 }
@@ -147,7 +150,7 @@ func (q *Queries) ScopeForUpdate(ctx context.Context, id uuid.UUID) (ApprovedPro
 const setEKSConfig = `-- name: SetEKSConfig :one
 UPDATE approved_provider_scopes SET eks_config = $1, updated_at = now()
 WHERE id = $2 AND provider = 'eks' AND status = 'approved'
-RETURNING id, provider, scope_key, external_id, status, approved_by, approved_at, allowed_catalogs, protect_tag_key, protect_tag_value, created_at, updated_at, eks_config
+RETURNING id, provider, scope_key, external_id, status, approved_by, approved_at, allowed_catalogs, protect_tag_key, protect_tag_value, created_at, updated_at, eks_config, github_config
 `
 
 type SetEKSConfigParams struct {
@@ -172,6 +175,7 @@ func (q *Queries) SetEKSConfig(ctx context.Context, arg SetEKSConfigParams) (App
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.EksConfig,
+		&i.GithubConfig,
 	)
 	return i, err
 }

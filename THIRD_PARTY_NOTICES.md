@@ -114,6 +114,16 @@ from the module cache. `aws-sdk-go-v2` and `smithy-go` ship a `NOTICE` file that
 | github.com/aws/aws-sdk-go-v2/service/sts | v1.52.0 | Apache-2.0 | Copyright Amazon.com, Inc. or its affiliates (see upstream LICENSE) |
 | github.com/aws/smithy-go | v1.28.9 | Apache-2.0 (+ BSD-3-Clause vendored `internal/sync/singleflight`, `stdlib` json) | Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved. (NOTICE) |
 
+### Phase 4 additions (workstream A, 2026-11-16)
+
+go-github, linked by the GitHub adapter (`internal/providers/github`) and the worker. Licenses read from
+the module cache; neither ships a `NOTICE` file.
+
+| Module | Version | License (SPDX) | Copyright |
+|---|---|---|---|
+| github.com/google/go-github/v93 | v93.0.0 | BSD-3-Clause | Copyright (c) 2013 The go-github AUTHORS. All rights reserved. |
+| github.com/google/go-querystring | v1.2.0 | BSD-3-Clause | Copyright (c) 2013 Google. All rights reserved. |
+
 MPL-2.0 (River, 5 modules): Source Code Form is at https://github.com/riverqueue/river, tag `v0.51.2`
 (sub-modules `riverdriver/v0.51.2`, `riverdriver/riverpgxv5/v0.51.2`, `rivershared/v0.51.2`,
 `rivertype/v0.51.2`). LeaseGate does not modify these files. Any future modification of a River file must

@@ -1,0 +1,20 @@
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import { json, posted, stub } from "@/testkit";
+import { GitHubOrgs } from "./GitHubOrgs";
+import { org, scope } from "../github/fixtures";
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+it("approves only discovered GitHub scopes with the installation and configuration", async () => {
+  const f = stub({ "GET /api/v1/admin/scopes": json(200, { items: [scope, { ...scope, id: "approved", scope_key: "github/11", status: "approved", github: org.config }, { ...scope, id: "aws", provider: "aws", scope_key: "hidden-aws" }] }), "POST /api/v1/admin/scopes": json(202, {}) });
+  render(<GitHubOrgs csrf="tok" />);
+  expect(await screen.findByText(/Installation ID: 900/)).toBeInTheDocument();
+  expect(screen.queryByText("hidden-aws")).not.toBeInTheDocument();
+  expect(screen.getByText(/read, write/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("checkbox", { name: "read" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Allow outside collaborators" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Allow temporary teams" }));
+  for (const [name, value] of [["Protect tag key", "protect"], ["Protect tag value", "true"], ["Reason", "reviewed"]]) fireEvent.change(screen.getByLabelText(name), { target: { value } });
+  fireEvent.click(screen.getByRole("button", { name: "Approve org" }));
+  await waitFor(() => expect(posted(f, "POST /api/v1/admin/scopes")!.body).toEqual({ provider: "github", scope_key: "github/10", installation_id: "900", github: { allowed_permissions: ["read"], allow_outside_collaborators: true, allow_temp_teams: true }, protect_tag_key: "protect", protect_tag_value: "true", reason: "reviewed" }));
+  await waitFor(() => expect(f.mock.calls.filter(([u]) => u === "/api/v1/admin/scopes")).toHaveLength(3));
+});
