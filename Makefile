@@ -66,7 +66,10 @@ lint:
 
 security:
 	$(GO_TOOL) govulncheck $(GOPKGS)
-	$(OSV) scan source -L go.mod -L apps/web/package-lock.json -L tools/go.mod \
+	$(OSV) scan source -L go.mod -L apps/web/package-lock.json
+	# Tool modules have no packages of their own, so govulncheck call analysis cannot run there.
+	# Exceptions for them live in tools/**/osv-scanner.toml (owner-approved, time-limited).
+	$(OSV) scan source --no-call-analysis=go -L tools/go.mod \
 		-L tools/goreleaser/go.mod -L tools/golangci-lint/go.mod -L tools/osv-scanner/go.mod
 
 build-web:

@@ -1,0 +1,8 @@
+# Owner-approved time-limited exceptions (2026-11-15). Build-time tooling only: these modules
+# are never linked into or shipped with any LeaseGate artifact. No upstream fix exists.
+# Review on expiry; remove an entry as soon as a fixed version is available.
+
+[[IgnoredVulns]]
+id = "GO-2026-6905"
+effectiveUntil = 2027-02-15T00:00:00Z
+reason = "Build-time tool dependency only (not in any LeaseGate artifact); no upstream fix as of 2026-11-15; owner-approved exception"
