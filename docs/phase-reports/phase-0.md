@@ -52,8 +52,8 @@ exits 1 on mismatch with the build-time value). `opa test` 24/24, Regal 0 violat
 
 ## Security findings and accepted exceptions
 
-- Internal 7-dimension adversarial review (122 agents): 57 findings -> 29 confirmed,
-  15 plausible, 5 critic. All dispositioned and fixed (commits `6527f74`, `c6581bf`,
+- Internal 7-dimension adversarial review (122 agents): 57 findings -> 29 confirmed (2/2 verifiers), 15 plausible (1/2), 13 refuted; plus
+  5 extra completeness-critic findings. All 49 non-refuted dispositioned and fixed (commits `6527f74`, `c6581bf`,
   `c1940e7`, `c11b602`, `cbfac96`), each fix set approved by an independent verifier.
 - Accepted exception (owner-approved 2026-11-15, expires 2027-02-15): osv-scanner ignores
   GO-2026-6905, GO-2026-6225, GO-2026-5932 in build-tool modules only (`tools/**/osv-scanner.toml`).
