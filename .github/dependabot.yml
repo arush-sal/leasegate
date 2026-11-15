@@ -1,0 +1,24 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: {interval: weekly}
+    cooldown: {default-days: 7}
+    groups:
+      actions: {patterns: ["*"]}
+  - package-ecosystem: gomod
+    directories: [/, /docs, /tools, /tools/goreleaser, /tools/golangci-lint, /tools/osv-scanner]
+    schedule: {interval: weekly}
+    cooldown: {default-days: 7}
+    groups:
+      go-modules: {patterns: ["*"]}
+  - package-ecosystem: npm
+    directory: /apps/web
+    schedule: {interval: weekly}
+    cooldown: {default-days: 7}
+    groups:
+      npm: {patterns: ["*"]}
+  - package-ecosystem: docker
+    directory: /deploy/docker
+    schedule: {interval: weekly}
+    cooldown: {default-days: 7}
