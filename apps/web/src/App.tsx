@@ -7,7 +7,11 @@ type Session = { state: "loading" } | { state: "out" } | { state: "in"; me: Me }
 
 export default function App() {
   const [session, setSession] = useState<Session>({ state: "loading" });
-  const [requests, setRequests] = useState<LeaseRequest[]>([]);
+  // null = still loading, so "No requests." is never shown before the list arrives.
+  const [requests, setRequests] = useState<LeaseRequest[] | null>(null);
+  const [listError, setListError] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
+  const [logoutError, setLogoutError] = useState(false);
 
   useEffect(() => {
     let live = true;
@@ -16,7 +20,14 @@ export default function App() {
         if (!live) return;
         if (!me) return setSession({ state: "out" });
         setSession({ state: "in", me });
-        setRequests(await listRequests());
+        try {
+          const items = await listRequests();
+          if (!live) return;
+          if (items === null) return setSession({ state: "out" }); // session expired
+          setRequests(items);
+        } catch {
+          if (live) setListError(true);
+        }
       })
       .catch((e) => live && setSession({ state: "error", msg: e instanceof Error ? e.message : "request failed" }));
     return () => {
@@ -26,9 +37,17 @@ export default function App() {
 
   const signOut = useCallback(async () => {
     if (session.state !== "in") return;
-    await logout(session.me.csrf_token);
-    setRequests([]);
-    setSession({ state: "out" });
+    setSigningOut(true);
+    setLogoutError(false);
+    try {
+      await logout(session.me.csrf_token);
+      setRequests(null);
+      setSession({ state: "out" });
+    } catch {
+      setLogoutError(true); // stay signed in: the server session may still be live
+    } finally {
+      setSigningOut(false);
+    }
   }, [session]);
 
   return (
@@ -39,12 +58,17 @@ export default function App() {
           <div className="flex items-center gap-3 text-sm">
             <span>{session.me.email}</span>
             <span className="text-neutral-600">{session.me.roles.join(", ")}</span>
-            <Button variant="outline" onClick={() => void signOut()}>
-              Log out
+            <Button variant="outline" disabled={signingOut} onClick={() => void signOut()}>
+              {signingOut ? "Logging out..." : "Log out"}
             </Button>
           </div>
         )}
       </header>
+      {logoutError && (
+        <p className="mt-4" role="alert">
+          Log out failed. You are still signed in; try again.
+        </p>
+      )}
       <p className="text-neutral-600">Time-bound access. Verified control.</p>
       {session.state === "loading" && <p className="mt-6">Loading...</p>}
       {session.state === "error" && (
@@ -62,7 +86,11 @@ export default function App() {
       {session.state === "in" && (
         <section className="mt-6" aria-label="Requests">
           <h2 className="text-lg font-medium">Requests</h2>
-          {requests.length === 0 ? (
+          {listError ? (
+            <p role="alert">Could not load requests.</p>
+          ) : requests === null ? (
+            <p className="text-neutral-600">Loading requests...</p>
+          ) : requests.length === 0 ? (
             <p className="text-neutral-600">No requests.</p>
           ) : (
             <ul className="divide-y divide-neutral-200 rounded-lg border border-neutral-200">

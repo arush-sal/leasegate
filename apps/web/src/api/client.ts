@@ -19,8 +19,9 @@ export async function getMe(): Promise<Me | null> {
   return me;
 }
 
-export async function listRequests(): Promise<LeaseRequest[]> {
+export async function listRequests(): Promise<LeaseRequest[] | null> {
   const res = await get("/api/v1/requests");
+  if (res.status === 401) return null;
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const body = (await res.json()) as components["schemas"]["RequestPage"];
   return body.items;

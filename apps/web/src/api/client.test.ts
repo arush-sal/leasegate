@@ -39,3 +39,8 @@ it("listRequests returns the items of the request page", async () => {
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue(json(200, { items: [r] })));
   expect(await listRequests()).toEqual([r]);
 });
+
+it("listRequests returns null on 401", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => ({ ok: false, status: 401, json: async () => ({}) })));
+  expect(await listRequests()).toBeNull();
+});
