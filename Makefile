@@ -29,7 +29,7 @@ export PATH := $(CURDIR)/tools/goreleaser/bin:$(PATH)
 NVM := source $${NVM_DIR:-$$HOME/.nvm}/nvm.sh >/dev/null 2>&1 && nvm use >/dev/null 2>&1 || true;
 
 .PHONY: setup test test-embedded test-policy lint security build-web build-embedded build-standalone build \
-        build-chart snapshot docker-local sbom release-manifest dev test-integration test-e2e verify-release sandbox-check
+        build-chart snapshot docker-local sbom release-manifest release-proof dev test-integration test-e2e verify-release sandbox-check
 
 define not-implemented
 	@echo "make $@: not implemented in Phase 0" >&2; exit 1
@@ -99,6 +99,13 @@ snapshot: build-web
 sbom:
 	@shopt -s nullglob; for f in dist/*.tar.gz dist/*.zip dist/chart/*.tgz; do \
 		[ -f "$$f.spdx.json" ] || syft scan "$$f" --output spdx-json="$$f.spdx.json"; done; ls dist/*.spdx.json dist/chart/*.spdx.json 2>/dev/null || true
+
+# Full local release proof. Order matters: snapshot runs --clean and wipes dist/, so chart and SBOMs come after it.
+release-proof:
+	$(MAKE) snapshot
+	$(MAKE) build-chart
+	$(MAKE) sbom
+	$(MAKE) release-manifest
 
 release-manifest:
 	scripts/release-manifest.sh
