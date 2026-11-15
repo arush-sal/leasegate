@@ -126,8 +126,9 @@ func TestGitHubRequestApproveActiveExpireRevoked(t *testing.T) {
 		jobstest.Eventually(t, 20*time.Second, what, ok)
 	}
 
-	// Invitation: INVITED and never ACTIVE until accepted and verified, then
-	// ACTIVE -> expiry -> collaborator removed -> REVOKED.
+	// Invitation: INVITED and never ACTIVE while pending. Accepted, nothing
+	// attributes the collaborator to our invitation (Codex P4 H5): held
+	// AMBIGUOUS_OWNERSHIP for review, never ACTIVE, nothing removed.
 	g := approve(collab(partner, sdk, "read", 3))
 	e.WaitState(g, domain.GrantInvited, 20*time.Second)
 	eventually("no invitation at GitHub", func() bool { return len(f.Snapshot().Repos[sdk].Invitations) == 1 })
@@ -139,10 +140,12 @@ func TestGitHubRequestApproveActiveExpireRevoked(t *testing.T) {
 	if !f.Accept(sdk, alice) {
 		t.Fatal("no invitation to accept")
 	}
-	e.WaitState(g, domain.GrantActive, 20*time.Second)
-	e.WaitState(g, domain.GrantRevoked, 30*time.Second)
-	if _, ok := f.Snapshot().Repos[sdk].Collabs[alice]; ok {
-		t.Fatal("collaborator not removed after REVOKED")
+	eventually("accepted invitation not held for review", func() bool {
+		s, r := e.State(g)
+		return s == string(domain.GrantInvited) && r == string(domain.ReasonAmbiguousOwnership)
+	})
+	if e.Count(`SELECT count(*) FROM grants WHERE id = $1 AND activated_at IS NULL`, g) != 1 || f.Snapshot().Repos[sdk].Collabs[alice] != "read" {
+		t.Fatal("unattributed acceptance activated or collaborator removed")
 	}
 	e.VerifyChain("grant", g)
 

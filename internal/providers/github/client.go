@@ -690,8 +690,22 @@ func (c *Client) AddTeamMember(ctx context.Context, org, id, user int64) error {
 	if err != nil {
 		return err
 	}
-	_, _, err = g.Teams.AddTeamMembershipByID(ctx, org, id, u, gh.AddTeamMembershipRequest{Role: new("member")})
-	return classify("AddTeamMembership", err)
+	m, _, err := g.Teams.AddTeamMembershipByID(ctx, org, id, u, gh.AddTeamMembershipRequest{Role: new("member")})
+	if err != nil {
+		return classify("AddTeamMembership", err)
+	}
+	// The adapter checked an active org membership just before; a membership
+	// lost in between makes GitHub invite the user to the org (Codex P4 H6).
+	// The returned state shows it: take the team membership back at once and
+	// refuse permanently, so an administrator is alerted and cancels the org
+	// invitation. The read-then-PUT window itself cannot be closed through
+	// the REST API.
+	if m.GetState() != "active" {
+		_, rerr := g.Teams.RemoveTeamMembershipByID(ctx, org, id, u)
+		return errors.Join(fmt.Errorf("github: team %d membership for user %d is %q (an org invitation may be pending): %w",
+			id, user, m.GetState(), ErrOrgMembership), classify("RemoveTeamMembership", rerr))
+	}
+	return nil
 }
 
 // RemoveTeamMember implements API.

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -45,6 +46,9 @@ type githubReview struct {
 	Warnings           []githubWarning        `json:"warnings"`
 	RequiresAck        bool                   `json:"requires_ack"`
 	Digest             string                 `json:"digest"`
+	// TeamScopeDigest (existing team only) is what the approval records: the
+	// worker refuses any mutation once the live team scope differs (Codex P4 H1).
+	TeamScopeDigest string `json:"-"`
 }
 type githubResource struct{ ids, meta map[string]string }
 type githubEvidence struct {
@@ -182,6 +186,10 @@ func buildGitHubReview(f githubEvidence, ent domain.Entitlement) (githubReview, 
 		if team.meta[github.MetaIDPSynced] != "false" {
 			return zero, outOfScope("team is IdP synced or its sync status is unknown")
 		}
+		if team.meta[github.MetaBrokerCreated] == "true" || strings.HasPrefix(rv.TeamSlug, github.TempTeamSlugPrefix) {
+			return zero, outOfScope("team is a broker temporary team; request temporary team access instead")
+		}
+		rv.TeamScopeDigest = github.TeamScopeDigest(team.meta[github.MetaComputedRepos])
 		var computed []struct {
 			RepoID     int64  `json:"repo_id"`
 			Permission string `json:"permission"`

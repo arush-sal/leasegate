@@ -13,18 +13,23 @@ import (
 
 const gitHubApplyOperation = `-- name: GitHubApplyOperation :one
 SELECT EXISTS (SELECT 1 FROM provider_operations o JOIN grants g ON g.id = o.grant_id
-  WHERE o.id = $1 AND o.kind = 'APPLY' AND g.provider = 'github' AND starts_with(o.edge_key, $2::text))
+  JOIN provider_assignments a ON a.created_by_operation_id = o.id
+  WHERE o.id = $1 AND o.kind = 'APPLY' AND g.provider = 'github' AND starts_with(o.edge_key, $2::text)
+    AND a.post_state->>'team_id' = $3::text)
 `
 
 type GitHubApplyOperationParams struct {
 	ID     uuid.UUID
 	Prefix string
+	TeamID string
 }
 
 // The operation is one of our GitHub APPLY operations on a member edge of
-// the temp team (prefix = github.TempTeamPrefix): a team naming it is ours.
+// the temp team (prefix = github.TempTeamPrefix) whose verified assignment
+// recorded the immutable team id: only that team naming it is ours (Codex
+// P4 H4; a recreated slug with a copied marker has another id).
 func (q *Queries) GitHubApplyOperation(ctx context.Context, arg GitHubApplyOperationParams) (bool, error) {
-	row := q.db.QueryRow(ctx, gitHubApplyOperation, arg.ID, arg.Prefix)
+	row := q.db.QueryRow(ctx, gitHubApplyOperation, arg.ID, arg.Prefix, arg.TeamID)
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err

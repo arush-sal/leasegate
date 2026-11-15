@@ -35,25 +35,38 @@ invitations carry no idempotency or creation token.
    access is ALREADY_HAS_ACCESS (OBSERVED, never removable).
 5. **Invitation evidence (ADR-0014).** A 201 records INVITED with the invitation id. In `invited`,
    `verifyApply` and rollback adoption the worker passes the recorded id in `op.Precondition.Invitation`; the
-   adapter attributes a pending invitation with that id to the op, and, once it is gone, a direct collaborator
-   with exactly the invited permission and no other open invitation. Without the recorded id nothing is
-   attributed (SEC-003). Expiry cancels the invitation (DELETE, only an open invitation of the key's user on the
-   key's repo); an acceptance racing the cancellation is adopted and revoked through the owned path (T-14).
-   Residual risk, PENDING-SANDBOX: between two polls an external actor deletes our invitation and adds the same
-   user directly at the same permission.
+   adapter attributes a pending invitation with that id to the op. Once the invitation is gone GitHub offers no
+   attributable acceptance evidence (an administrator may have cancelled it and added the user directly), so a
+   collaborator then present is never attributed (Codex P4 H5): the grant is held AMBIGUOUS_OWNERSHIP for admin
+   review, never ACTIVE and never removed automatically. Without the recorded id nothing is attributed
+   (SEC-003). Past its stored deadline an invitation is never recorded accepted; the reconciler rolls it back
+   (Codex P4 M1). Expiry cancels the invitation (DELETE, only an open invitation of the key's user on the key's
+   repo); an acceptance racing the cancellation is held for review, not removed (T-14). Backlog: attributable
+   acceptance evidence (e.g. org audit log `repository_invitation.accept`) to make outside-collaborator grants
+   ACTIVE automatically.
 6. **Org membership and policy.** Team and temp team writes need a live `state=active` org membership read
-   immediately before the PUT (else `ErrOrgMembership`, a permanent refusal before any write). A direct
+   immediately before the PUT (else `ErrOrgMembership`, a permanent refusal before any write). The PUT's
+   returned membership state must be `active`; otherwise (membership lost after the read: GitHub has invited
+   the user to the org) the team membership is removed at once and the write refused `ErrOrgMembership`, which
+   alerts an administrator to cancel the org invitation (Codex P4 H6). Residual risk: the read-then-PUT window
+   cannot be closed through the REST API; EMU orgs (no invitations) or disabling team writes close it. A direct
    collaborator who is not a member needs the org's `allow_outside_collaborators`. A GitHub 403/422 (org
    policy) is permanent. Each of these blocks the grant EXTERNAL_PREREQUISITE and emits a
    `github.admin_action_required` outbox alert (GH-020/021, T-20/T-21).
 7. **Teams.** An IdP-synced team (team-sync group mappings or external groups; any non-404 failure reading
    them fails closed as synced) is never mutated (T-19). An existing team's repositories are never changed; its
-   computed scope (including ancestor teams) is recorded with the verified edge, and the worker requires it to
-   reach every requested repo at an allowed permission. Membership is removed only while its role is still
-   `member`.
+   computed scope (including ancestor teams) is bound by the approval (its digest in the approval's review
+   digest column) and recorded with the verified edge; the worker requires the complete live scope to equal the
+   approved one before any write, else SCOPE_CONFLICT and a new approval (Codex P4 H1), and to reach every
+   requested repo at an allowed permission. A broker temp team is never requested or written as an ordinary
+   team (H7). Membership is removed only while its role is still `member`.
 8. **Temporary teams.** One shared team per (repo, permission), slug `leasegate-tmp-<repo>-<perm>`, created
    secret and root with `leasegate:operation-id=<op>` in its description; the worker trusts a present team only
-   when that op is one of its own GitHub APPLY operations on the team's member edges. The repo is added at
+   when that op is one of its own GitHub APPLY operations on the team's member edges and that op's verified
+   assignment recorded the team's immutable id (a slug recreated with a copied marker is not ours; Apply and
+   cleanup are handed that id; Codex P4 H4). A temp team that is IdP synced, or whose discovered team resource
+   is tag protected or explicitly EXCLUDED by an administrator, is never written, revoked or deleted: an exclusion
+   overrides broker ownership (H2/H3). The repo is added at
    exactly the key permission, only on such a team. Writes and cleanup are serialized by a per-team advisory
    lock. After REVOKED (never gating it) the team is deleted only with no other live grant or assignment, fresh
    unprotected org/repo evidence, creator evidence, no member, no child team and no other repository; delete is

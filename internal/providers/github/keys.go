@@ -83,7 +83,7 @@ func TeamKey(org, team int64) string { return OrgKey(org) + "/team/" + id(team) 
 // TempTeamSlug is the deterministic slug (and name) of the broker's temporary
 // team for repo at perm. Every grant for the same repo and permission shares
 // it; it is deleted only when no grant needs it (GH-015).
-func TempTeamSlug(repo int64, perm string) string { return "leasegate-tmp-" + id(repo) + "-" + perm }
+func TempTeamSlug(repo int64, perm string) string { return TempTeamSlugPrefix + id(repo) + "-" + perm }
 
 // Key is the canonical edge key:
 //

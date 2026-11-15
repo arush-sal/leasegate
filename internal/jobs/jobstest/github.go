@@ -68,12 +68,25 @@ func (e *Env) GitHubGrant(edge string, ent domain.Entitlement, dur time.Duration
 	secs := int64(dur / time.Second)
 	scope := domain.Scope{Provider: domain.ProviderGitHub, EdgeKey: edge, Entitlement: ent, BeneficiaryID: e.User}
 	var g db.Grant
-	if err := e.Store.InTx(context.Background(), func(ctx context.Context, _ pgx.Tx, q *db.Queries) error {
+	if err := e.Store.InTx(context.Background(), func(ctx context.Context, tx pgx.Tx, q *db.Queries) error {
 		req, err := q.InsertRequest(ctx, db.InsertRequestParams{RequesterID: e.User, BeneficiaryID: e.User, SourceChannel: "web",
 			Provider: "github", EdgeKey: edge, Entitlement: b, ScopeHash: domain.ApprovedDiffHash(scope, 0), DurationSeconds: secs,
 			Reason: "test", Status: string(domain.RequestApproved), RequiredApprovers: []string{}})
 		if err != nil {
 			return err
+		}
+		// An existing-team approval binds the discovered team scope (as the API does).
+		if ge, err := github.ParseEdgeKey(edge); err == nil && ge.Kind == github.EdgeTeamMember {
+			var computed string
+			if err := tx.QueryRow(ctx, `SELECT metadata->>'computed_repos' FROM resources WHERE key = $1`,
+				github.TeamKey(ge.Org, ge.Team)).Scan(&computed); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO approvals (request_id, approver_id, decision, request_version, approved_duration_seconds,
+				policy_revision, iam_review_digest, broader_scope_acknowledged) VALUES ($1, $2, 'APPROVE', 1, $3, 'test', $4, true)`,
+				req.ID, e.Admin, secs, github.TeamScopeDigest(computed)); err != nil {
+				return err
+			}
 		}
 		g, err = q.InsertGrant(ctx, db.InsertGrantParams{RequestID: req.ID, Provider: "github", EdgeKey: edge, Entitlement: b,
 			ApprovedDurationSeconds: secs, ApprovedDiffHash: domain.ApprovedDiffHash(scope, secs)})

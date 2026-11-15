@@ -169,8 +169,11 @@ func TestGitHubCollaboratorLifecycle(t *testing.T) {
 	x.VerifyChain("grant", g.ID)
 }
 
-// T-13 / GH-009: an outside collaborator's invitation is never access; the
-// grant is ACTIVE only once accepted and verified, with the clock starting then.
+// T-13 / GH-009: an outside collaborator's invitation is never access. Once
+// accepted GitHub shows no evidence attributing the collaborator to our
+// invitation (an admin may have cancelled it and added the user, Codex P4
+// H5): the grant is held AMBIGUOUS_OWNERSHIP for review, never ACTIVE, never
+// owned and nothing is removed.
 func TestGitHubInvitationNotActiveUntilAccepted(t *testing.T) {
 	x := newGH(t, "olga", ghCfg, nil)
 	g := x.GitHubGrant(x.collab(x.olga), collabEnt("read"), time.Hour)
@@ -187,19 +190,47 @@ func TestGitHubInvitationNotActiveUntilAccepted(t *testing.T) {
 	if !x.f.Accept(x.repo, x.olga) {
 		t.Fatal("no invitation")
 	}
-	x.provision(g)
-	x.want(g, domain.GrantActive, "*")
-	if n := x.Count(`SELECT count(*) FROM provider_assignments WHERE edge_key = $1 AND broker_created AND state = 'PRESENT_VERIFIED'`,
-		x.collab(x.olga)); n != 1 {
+	var cancel *river.JobCancelError
+	if err := x.w.Provision(context.Background(), g.ID); !errors.As(err, &cancel) {
+		t.Fatalf("provision after acceptance: %v, want held", err)
+	}
+	x.want(g, domain.GrantInvited, string(domain.ReasonAmbiguousOwnership))
+	if n := x.Count(`SELECT count(*) FROM provider_assignments WHERE edge_key = $1 AND broker_created`, x.collab(x.olga)); n != 0 {
 		t.Fatalf("%d owned assignments", n)
 	}
-	x.expire(g)
-	x.want(g, domain.GrantRevoked, "*")
+	if n := x.Count(`SELECT count(*) FROM grants WHERE id = $1 AND activated_at IS NULL`, g.ID); n != 1 {
+		t.Fatal("unattributed acceptance activated")
+	}
+	if x.f.Snapshot().Repos[x.repo].Collabs[x.olga] != "read" {
+		t.Fatal("collaborator removed")
+	}
+}
+
+// Codex P4 M1: an invitation accepted after its deadline is never recorded
+// accepted, whatever the worker order: it waits for the expiry rollback.
+func TestGitHubInvitationAcceptedPastDeadline(t *testing.T) {
+	x := newGH(t, "olga", ghCfg, nil)
+	g := x.GitHubGrant(x.collab(x.olga), collabEnt("read"), time.Hour)
+	x.provisionUntil(g, domain.GrantInvited)
+	if _, err := x.Pool.Exec(context.Background(), `UPDATE invites SET deadline = now() - interval '1 minute' WHERE grant_id = $1`,
+		g.ID); err != nil {
+		t.Fatal(err)
+	}
+	x.f.Accept(x.repo, x.olga)
+	var snooze *river.JobSnoozeError
+	if err := x.w.Provision(context.Background(), g.ID); !errors.As(err, &snooze) {
+		t.Fatalf("provision past the deadline: %v, want snooze", err)
+	}
+	x.want(g, domain.GrantInvited, string(domain.ReasonInvitationPending))
+	if n := x.Count(`SELECT count(*) FROM invites WHERE grant_id = $1 AND state = 'PENDING'`, g.ID); n != 1 {
+		t.Fatal("expired invitation recorded accepted")
+	}
 }
 
 // T-13/T-14: an invitation unaccepted by its deadline is cancelled at
-// GitHub; one accepted after the deadline is rolled back through the owned
-// path, and neither grant was ever ACTIVE.
+// GitHub. One accepted after the deadline cannot be attributed to our
+// invitation (Codex P4 H5): the rollback is held for review and the
+// collaborator is never removed. Neither grant was ever ACTIVE.
 func TestGitHubInvitationDeadline(t *testing.T) {
 	for _, accepted := range []bool{false, true} {
 		t.Run(fmt.Sprintf("accepted=%t", accepted), func(t *testing.T) {
@@ -214,11 +245,21 @@ func TestGitHubInvitationDeadline(t *testing.T) {
 				x.f.Accept(x.repo, x.olga)
 			}
 			x.reconcile()
-			x.revoke(g, jobs.RevokeRollback)
-			x.want(g, domain.GrantRevoked, string(domain.ReasonExpired))
+			if accepted {
+				var cancel *river.JobCancelError
+				if err := x.w.Revoke(context.Background(), g.ID, jobs.RevokeRollback); !errors.As(err, &cancel) {
+					t.Fatalf("rollback of an unattributed acceptance: %v, want held", err)
+				}
+				if st, _ := x.State(g.ID); st == string(domain.GrantRevoked) {
+					t.Fatal("unattributed collaborator rolled back")
+				}
+			} else {
+				x.revoke(g, jobs.RevokeRollback)
+				x.want(g, domain.GrantRevoked, string(domain.ReasonExpired))
+			}
 			s := x.f.Snapshot()
-			if len(s.Repos[x.repo].Invitations) != 0 || s.Repos[x.repo].Collabs[x.olga] != "" {
-				t.Fatalf("left at GitHub: invitations %v collabs %v", s.Repos[x.repo].Invitations, s.Repos[x.repo].Collabs)
+			if want := map[bool]string{true: "read"}[accepted]; len(s.Repos[x.repo].Invitations) != 0 || s.Repos[x.repo].Collabs[x.olga] != want {
+				t.Fatalf("at GitHub: invitations %v collabs %v", s.Repos[x.repo].Invitations, s.Repos[x.repo].Collabs)
 			}
 			if n := x.Count(`SELECT count(*) FROM grants WHERE id = $1 AND activated_at IS NULL`, g.ID); n != 1 {
 				t.Fatal("grant was activated")
@@ -336,6 +377,74 @@ func TestGitHubIdPSyncedTeam(t *testing.T) {
 	x.want(g, domain.GrantBlocked, string(domain.ReasonOwnershipUnknown))
 	if w := x.f.Snapshot().Writes; len(w) != 0 {
 		t.Fatalf("writes %v", w)
+	}
+}
+
+// Codex P4 H1: the approval binds the team's complete computed scope; a
+// repository the team gains afterwards blocks provisioning.
+func TestGitHubTeamScopeChangedAfterApproval(t *testing.T) {
+	var team, infra int64
+	x := newGH(t, "alice", ghCfg, func(x *ghEnv) {
+		team = x.f.AddTeam(x.org, "devs", 0)
+		infra = x.f.AddRepo(x.org, "infra", nil, nil)
+		x.f.Mutate(func(s *ghfake.State) { s.Teams[team].Repos[x.repo] = "read" })
+	})
+	g := x.GitHubGrant(github.Edge{Kind: github.EdgeTeamMember, Org: x.org, Team: team, User: x.alice}.Key(),
+		domain.Entitlement{Kind: github.KindTeamMember, Permission: github.PermMember,
+			GitHub: &domain.GitHubEntitlement{Repos: []string{github.RepoKey(x.org, x.repo)}}}, time.Hour)
+	x.f.Mutate(func(s *ghfake.State) { s.Teams[team].Repos[infra] = "admin" })
+	x.provision(g)
+	x.want(g, domain.GrantBlocked, string(domain.ReasonScopeConflict))
+	if w := x.f.Snapshot().Writes; len(w) != 0 {
+		t.Fatalf("writes %v", w)
+	}
+}
+
+// Codex P4 H7: a broker temp team requested as an ordinary team is refused.
+func TestGitHubBrokerTeamAsOrdinaryTeam(t *testing.T) {
+	var team int64
+	x := newGH(t, "alice", ghCfg, func(x *ghEnv) {
+		team = x.f.AddTeam(x.org, github.TempTeamSlug(x.repo, "read"), 0)
+		x.f.Mutate(func(s *ghfake.State) {
+			s.Teams[team].Description = github.BrokerMarker + "00000000-0000-4000-8000-000000000001"
+			s.Teams[team].Repos[x.repo] = "read"
+		})
+	})
+	g := x.GitHubGrant(github.Edge{Kind: github.EdgeTeamMember, Org: x.org, Team: team, User: x.alice}.Key(),
+		domain.Entitlement{Kind: github.KindTeamMember, Permission: github.PermMember,
+			GitHub: &domain.GitHubEntitlement{Repos: []string{github.RepoKey(x.org, x.repo)}}}, time.Hour)
+	n0 := x.f.WritesCount()
+	x.provision(g)
+	x.want(g, domain.GrantBlocked, string(domain.ReasonScopeConflict))
+	if x.f.WritesCount() != n0 {
+		t.Fatal("broker team written through the ordinary path")
+	}
+}
+
+// Codex P4 H2: an admin EXCLUDED broker temp team is never mutated: no new
+// member, no membership revocation, no deletion.
+func TestGitHubTempTeamExcluded(t *testing.T) {
+	x := newGH(t, "alice", ghCfg, nil)
+	edge := github.Edge{Kind: github.EdgeTempTeamMember, Org: x.org, Repo: x.repo, Permission: "write", User: x.alice}
+	g := x.GitHubGrant(edge.Key(), tempEnt("write"), time.Hour)
+	x.provision(g)
+	x.want(g, domain.GrantActive, "")
+	x.Rediscover(x.w)
+	var team int64
+	for id := range x.f.Snapshot().Teams {
+		team = id
+	}
+	x.Select(github.TeamKey(x.org, team), "EXCLUDED")
+	n0 := x.f.WritesCount()
+	g2 := x.GitHubGrant(edge.Key(), tempEnt("write"), time.Hour)
+	x.provision(g2)
+	x.want(g2, domain.GrantBlocked, string(domain.ReasonOwnershipUnknown))
+	var cancel *river.JobCancelError
+	if err := x.w.Revoke(context.Background(), g.ID, jobs.RevokeSurrender); !errors.As(err, &cancel) {
+		t.Fatalf("revoke on an excluded team: %v, want held", err)
+	}
+	if x.f.WritesCount() != n0 || x.f.Snapshot().Teams[team] == nil {
+		t.Fatal("excluded temp team mutated")
 	}
 }
 

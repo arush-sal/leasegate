@@ -498,6 +498,10 @@ func (s *server) decideRequest(w http.ResponseWriter, r *http.Request, p session
 		if iam != nil {
 			ap.IamReviewDigest, ap.BroaderScopeAcknowledged = &iam.Review.Digest, iam.Acknowledged
 		}
+		if githubRV != nil && githubRV.TeamScopeDigest != "" {
+			// The review digest column binds the approved team scope for the worker.
+			ap.IamReviewDigest, ap.BroaderScopeAcknowledged = &githubRV.TeamScopeDigest, githubRV.RequiresAck
+		}
 		if action == policy.ActionApprovalReject {
 			patch.StatusReason, ap.RejectionReason = &b.Reason, &b.Reason
 		} else {

@@ -206,9 +206,11 @@ func TestInvitationAcceptanceEvidence(t *testing.T) {
 	if !x.f.Accept(x.repo, x.outside) {
 		t.Fatal("no invitation to accept")
 	}
+	// Codex P4 H5: once the invitation is gone nothing attributes the
+	// collaborator to it (an admin may have cancelled it and added the user).
 	v = must(x.p.VerifyApply(ctx(), op))
-	if !v.Present || !v.MatchesExpected || v.Observed.CreatedByOperation != op.ID {
-		t.Fatalf("accepted readback %+v", v)
+	if !v.Present || !v.MatchesExpected || v.Observed.CreatedByOperation != uuid.Nil {
+		t.Fatalf("accepted readback attributed: %+v", v)
 	}
 	// Another op (or an edge at a different permission) is never attributed.
 	other := op
@@ -347,6 +349,7 @@ func TestTempTeamLifecycle(t *testing.T) {
 	if v := must(x.p.VerifyApply(ctx(), opA)); !v.Present || !v.MatchesExpected {
 		t.Fatalf("verify %+v", v)
 	}
+	opB.Precondition = must(x.p.Inspect(ctx(), opB.Target)) // the worker's recheck readback
 	if r := must(x.p.Apply(ctx(), opB)); r.Outcome != providers.OutcomeApplied {
 		t.Fatalf("second member %+v", r)
 	}
@@ -362,14 +365,14 @@ func TestTempTeamLifecycle(t *testing.T) {
 	// An external member or another repository keeps the team.
 	carol := x.f.AddUser("carol", x.org)
 	x.f.Mutate(func(s *ghfake.State) { s.Teams[tm.ID].Members[carol] = "member" })
-	if del, why := must2(t)(x.p.CleanupTempTeam(ctx(), opA.Target, opA.ID)); del || why != github.RetainExternal {
+	if del, why := must2(t)(x.p.CleanupTempTeam(ctx(), opA.Target, opA.ID, tm.ID)); del || why != github.RetainExternal {
 		t.Fatalf("cleanup with external member: %t %q", del, why)
 	}
 	x.f.Mutate(func(s *ghfake.State) {
 		delete(s.Teams[tm.ID].Members, carol)
 		s.Teams[tm.ID].Repos[x.f.AddRepoLocked(s, x.org)] = "read"
 	})
-	if del, why := must2(t)(x.p.CleanupTempTeam(ctx(), opA.Target, opA.ID)); del || why != github.RetainExternal {
+	if del, why := must2(t)(x.p.CleanupTempTeam(ctx(), opA.Target, opA.ID, tm.ID)); del || why != github.RetainExternal {
 		t.Fatalf("cleanup with another repo: %t %q", del, why)
 	}
 	diffs := must(x.p.Reconcile(ctx(), providers.Scope{Provider: domain.ProviderGitHub, ScopeKey: github.OrgKey(x.org)}))
@@ -383,14 +386,109 @@ func TestTempTeamLifecycle(t *testing.T) {
 			}
 		}
 	})
-	if del, why := must2(t)(x.p.CleanupTempTeam(ctx(), opA.Target, opB.ID)); del || why != github.RetainEvidence {
+	if del, why := must2(t)(x.p.CleanupTempTeam(ctx(), opA.Target, opB.ID, tm.ID)); del || why != github.RetainEvidence {
 		t.Fatalf("cleanup by a non-creator op: %t %q", del, why)
 	}
-	if del, why := must2(t)(x.p.CleanupTempTeam(ctx(), opA.Target, opA.ID)); !del || why != "" {
+	if del, why := must2(t)(x.p.CleanupTempTeam(ctx(), opA.Target, opA.ID, tm.ID)); !del || why != "" {
 		t.Fatalf("cleanup: %t %q", del, why)
 	}
 	if n := len(x.f.Snapshot().Teams); n != 0 {
 		t.Fatalf("%d teams left", n)
+	}
+}
+
+// Codex P4 H4: a team recreated under the slug with a copied marker is not
+// the one recorded: never reused, never deleted.
+func TestTempTeamReplacedNotReused(t *testing.T) {
+	x := newEnv(t)
+	ea := github.Edge{Kind: github.EdgeTempTeamMember, Org: x.org, Repo: x.repo, Permission: "read", User: x.alice}
+	eb := ea
+	eb.User = x.bob
+	opA, opB := x.op(ea, tempEnt("read")), x.op(eb, tempEnt("read"))
+	must(x.p.Apply(ctx(), opA))
+	old := must(x.c.TeamBySlug(ctx(), x.org, github.TempTeamSlug(x.repo, "read")))
+	opB.Precondition = must(x.p.Inspect(ctx(), opB.Target))
+	x.f.Mutate(func(s *ghfake.State) { delete(s.Teams, old.ID) })
+	nt := x.f.AddTeam(x.org, old.Slug, 0)
+	x.f.Mutate(func(s *ghfake.State) { s.Teams[nt].Description = old.Description; s.Teams[nt].Repos[x.repo] = "read" })
+	n0 := x.f.WritesCount()
+	if _, err := x.p.Apply(ctx(), opB); !errors.Is(err, providers.ErrPermanent) {
+		t.Fatalf("apply on a replaced team: %v", err)
+	}
+	if del, why := must2(t)(x.p.CleanupTempTeam(ctx(), opA.Target, opA.ID, old.ID)); del || why != github.RetainEvidence {
+		t.Fatalf("cleanup of a replaced team: %t %q", del, why)
+	}
+	if x.f.WritesCount() != n0 {
+		t.Fatal("replaced team written")
+	}
+}
+
+// Codex P4 H3: a temp team that became IdP synced is never mutated.
+func TestTempTeamIDPSyncedNeverMutated(t *testing.T) {
+	x := newEnv(t)
+	ea := github.Edge{Kind: github.EdgeTempTeamMember, Org: x.org, Repo: x.repo, Permission: "read", User: x.alice}
+	eb := ea
+	eb.User = x.bob
+	opA, opB := x.op(ea, tempEnt("read")), x.op(eb, tempEnt("read"))
+	must(x.p.Apply(ctx(), opA))
+	tm := must(x.c.TeamBySlug(ctx(), x.org, github.TempTeamSlug(x.repo, "read")))
+	x.f.Mutate(func(s *ghfake.State) { s.Teams[tm.ID].Synced = true })
+	o := must(x.p.Inspect(ctx(), opA.Target))
+	if o.Attributes[github.AttrIDPSynced] != "true" {
+		t.Fatalf("synced attr %+v", o.Attributes)
+	}
+	if v := must(x.p.VerifyApply(ctx(), opA)); v.MatchesExpected {
+		t.Fatal("synced temp team verified")
+	}
+	n0 := x.f.WritesCount()
+	opB.Precondition = must(x.p.Inspect(ctx(), opB.Target))
+	if _, err := x.p.Apply(ctx(), opB); !errors.Is(err, providers.ErrPermanent) {
+		t.Fatalf("apply: %v", err)
+	}
+	rev := opA
+	rev.Kind = providers.OpRevoke
+	if _, err := x.p.Revoke(ctx(), rev); !errors.Is(err, providers.ErrPermanent) {
+		t.Fatalf("revoke: %v", err)
+	}
+	x.f.Mutate(func(s *ghfake.State) { delete(s.Teams[tm.ID].Members, x.alice) })
+	if del, why := must2(t)(x.p.CleanupTempTeam(ctx(), opA.Target, opA.ID, tm.ID)); del || why != github.RetainSynced {
+		t.Fatalf("cleanup: %t %q", del, why)
+	}
+	if x.f.WritesCount() != n0 {
+		t.Fatal("synced temp team written")
+	}
+}
+
+// Codex P4 H7: a broker temp team is never written as an ordinary team.
+func TestBrokerTeamNotAnOrdinaryTeam(t *testing.T) {
+	x := newEnv(t)
+	ea := github.Edge{Kind: github.EdgeTempTeamMember, Org: x.org, Repo: x.repo, Permission: "read", User: x.alice}
+	must(x.p.Apply(ctx(), x.op(ea, tempEnt("read"))))
+	tm := must(x.c.TeamBySlug(ctx(), x.org, github.TempTeamSlug(x.repo, "read")))
+	e := github.Edge{Kind: github.EdgeTeamMember, Org: x.org, Team: tm.ID, User: x.bob}
+	if o := must(x.p.Inspect(ctx(), x.op(e, domain.Entitlement{}).Target)); o.Attributes[github.AttrBrokerTeam] != "true" {
+		t.Fatalf("broker attr %+v", o.Attributes)
+	}
+	n0 := x.f.WritesCount()
+	if _, err := x.p.Apply(ctx(), x.op(e, teamEnt(github.RepoKey(x.org, x.repo)))); !errors.Is(err, providers.ErrPermanent) {
+		t.Fatalf("apply: %v", err)
+	}
+	if x.f.WritesCount() != n0 {
+		t.Fatal("broker team written as an ordinary team")
+	}
+}
+
+// Codex P4 H6: a membership PUT that GitHub answers pending (the org
+// membership was lost after the check) is taken back and refused.
+func TestAddTeamMemberPendingTakenBack(t *testing.T) {
+	x := newEnv(t)
+	tm := x.f.AddTeam(x.org, "devs", 0)
+	err := x.c.AddTeamMember(ctx(), x.org, tm, x.outside)
+	if !github.IsOrgMembershipError(err) || !errors.Is(err, providers.ErrPermanent) {
+		t.Fatalf("pending membership: %v", err)
+	}
+	if m := x.f.Snapshot().Teams[tm].Members[x.outside]; m != "" {
+		t.Fatalf("pending team membership kept: %q", m)
 	}
 }
 

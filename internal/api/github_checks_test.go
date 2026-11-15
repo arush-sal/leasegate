@@ -54,6 +54,16 @@ func TestGitHubTeamReview(t *testing.T) {
 	if err != nil || rv.Digest != again.Digest {
 		t.Fatal("unstable digest")
 	}
+	// Codex P4 H1: the approval binds the complete discovered team scope.
+	if rv.TeamScopeDigest != github.TeamScopeDigest(f.resources["github/1/team/3"].meta[github.MetaComputedRepos]) {
+		t.Fatalf("team scope digest %q", rv.TeamScopeDigest)
+	}
+	// Codex P4 H7: a broker temp team is never requested as an ordinary team.
+	f.resources["github/1/team/3"].meta[github.MetaBrokerCreated] = "true"
+	if _, err := buildGitHubReview(f, ent); err == nil {
+		t.Fatal("broker temp team accepted as an ordinary team")
+	}
+	f.resources["github/1/team/3"].meta[github.MetaBrokerCreated] = "false"
 	f.resources["github/1/team/3"].meta[github.MetaIDPSynced] = "true"
 	if _, err := buildGitHubReview(f, ent); err == nil {
 		t.Fatal("IdP synced team accepted")

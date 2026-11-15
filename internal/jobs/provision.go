@@ -141,7 +141,7 @@ func (w *Worker) preflight(ctx context.Context, g db.Grant) error {
 		}
 	}
 	if t.Provider == domain.ProviderGitHub {
-		if reason, err := w.githubCheck(ctx, w.q(), t, ent, obs); err != nil || reason != "" {
+		if reason, err := w.githubCheck(ctx, w.q(), req, t, ent, obs); err != nil || reason != "" {
 			if err != nil {
 				return err
 			}
@@ -536,6 +536,9 @@ func (w *Worker) apply(ctx context.Context, g db.Grant) error {
 				return err
 			}
 		}
+		if t.Provider == domain.ProviderGitHub {
+			op.Precondition = obs // the recheck's readback: Apply writes only to the temp team proven ours (Codex P4 H4)
+		}
 		if res, err = p.Apply(ctx, op); err != nil {
 			if errors.Is(err, ErrPermanent) {
 				// A failed call may still have written (an invitation issued
@@ -639,6 +642,14 @@ func (w *Worker) invited(ctx context.Context, g db.Grant) error {
 	op, err := withInvitation(ctx, q, g, opRow, w.operation(opRow, providers.OpApply, t, ent, g))
 	if err != nil {
 		return err
+	}
+	// Past its deadline an invitation is expired whatever GitHub shows: the
+	// reconciler rolls it back; acceptance is never recorded (Codex P4 M1).
+	if i, err := q.GrantInvite(ctx, g.ID); err != nil || !w.now().Before(i.Deadline) {
+		if err != nil {
+			return err
+		}
+		return river.JobSnooze(w.verifyPoll())
 	}
 	v, err := p.VerifyApply(ctx, op)
 	if err != nil {

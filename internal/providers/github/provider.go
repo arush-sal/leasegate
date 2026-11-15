@@ -30,7 +30,11 @@ const (
 	AttrTeamRepoPermission = "team_repo_permission" // temp team's permission on the key repo ("" none)
 	AttrTeamExtra          = "team_extra"           // temp team has other repos or child teams: "true"
 	AttrTeamMembers        = "team_members"         // temp team member count
+	AttrBrokerTeam         = "broker_team"          // existing team: "true" when it is a broker temp team (never requested as one)
 )
+
+// TempTeamSlugPrefix starts every broker temp team slug (TempTeamSlug).
+const TempTeamSlugPrefix = "leasegate-tmp-"
 
 // BrokerMarker prefixes the operation id in a broker temporary team's
 // description (creation evidence, GH-008).
@@ -91,7 +95,7 @@ type state struct {
 
 // BrokerOperation is the operation id in a broker temp team description ("" none).
 func BrokerOperation(t *Team) string {
-	if t == nil || !strings.HasPrefix(t.Slug, "leasegate-tmp-") {
+	if t == nil || !strings.HasPrefix(t.Slug, TempTeamSlugPrefix) {
 		return ""
 	}
 	_, after, ok := strings.Cut(t.Description, BrokerMarker)
@@ -250,6 +254,9 @@ func (p *Provider) readTemp(ctx context.Context, st *state) error {
 	}
 	st.team, st.teamOp = t, BrokerOperation(t)
 	st.brokerTeam = st.teamOp != "" && t.ParentID == 0
+	if st.synced, err = p.api.TeamIDPSynced(ctx, e.Org, t.ID); err != nil { // Codex P4 H3
+		return err
+	}
 	if st.teamRepos, err = p.api.TeamRepos(ctx, e.Org, t.ID); err != nil {
 		return err
 	}
@@ -289,6 +296,13 @@ func jsonString(v any) string {
 	return string(b)
 }
 
+// TeamScopeDigest binds an existing team's complete computed scope (the
+// canonical TeamReposJSON of discovery or a live readback): the approval
+// records it and every mutation requires the live scope to match (Codex P4 H1).
+func TeamScopeDigest(teamReposJSON string) string {
+	return fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(teamReposJSON)))
+}
+
 // TeamReposJSON is the canonical computed-repos JSON (MetaComputedRepos).
 func TeamReposJSON(rs []TeamRepo) string {
 	type tr struct {
@@ -318,9 +332,11 @@ func (st state) observed(t providers.Target) providers.ObservedState {
 	case EdgeTeamMember:
 		o.Attributes[AttrIDPSynced] = strconv.FormatBool(st.synced)
 		o.Attributes[AttrTeamRepos] = TeamReposJSON(st.teamRepos)
+		o.Attributes[AttrBrokerTeam] = strconv.FormatBool(st.team != nil && strings.HasPrefix(st.team.Slug, TempTeamSlugPrefix))
 	case EdgeTempTeamMember:
 		if st.team != nil {
 			o.Attributes[AttrTeamID] = id(st.team.ID)
+			o.Attributes[AttrIDPSynced] = strconv.FormatBool(st.synced)
 			o.Attributes[AttrTeamOperation] = st.teamOp
 			o.Attributes[AttrTeamRepoPermission] = st.teamPerm
 			o.Attributes[AttrTeamExtra] = strconv.FormatBool(st.extra())
@@ -350,7 +366,7 @@ func (st state) matches(perm string) bool {
 	case EdgeTeamMember:
 		return st.present && st.role == PermMember && st.mstate == "active" && !st.synced
 	}
-	return st.present && st.role == PermMember && st.mstate == "active" && st.brokerTeam && st.teamPerm == st.edge.Permission
+	return st.present && st.role == PermMember && st.mstate == "active" && st.brokerTeam && !st.synced && st.teamPerm == st.edge.Permission
 }
 
 // Inspect implements providers.Provider.
@@ -457,6 +473,8 @@ func (p *Provider) Apply(ctx context.Context, op providers.Operation) (providers
 		switch {
 		case st.synced:
 			return providers.OperationResult{}, perm("team %d is IdP synced: never mutated (GH-019)", e.Team)
+		case strings.HasPrefix(st.team.Slug, TempTeamSlugPrefix):
+			return providers.OperationResult{}, perm("team %d is a broker temp team: request it as a temp team (Codex P4 H7)", e.Team)
 		case st.present:
 			return noop, nil
 		}
@@ -475,6 +493,14 @@ func (p *Provider) Apply(ctx context.Context, op providers.Operation) (providers
 		return providers.OperationResult{}, err
 	}
 	team := st.team
+	// The worker passes the readback of its recheck as op.Precondition: the
+	// team it proved ours (by immutable id) must be the one written to now.
+	if want := op.Precondition.Attributes[AttrTeamID]; (team == nil && want != "") || (team != nil && id(team.ID) != want) {
+		return providers.OperationResult{}, perm("temp team for repo %d at %s changed since the recheck", e.Repo, e.Permission)
+	}
+	if team != nil && st.synced {
+		return providers.OperationResult{}, perm("temp team %s is IdP synced: never mutated", team.Slug)
+	}
 	if team == nil {
 		t, err := p.api.CreateTeam(ctx, e.Org, TempTeamSlug(e.Repo, e.Permission),
 			"LeaseGate temporary team; managed by LeaseGate, do not edit. "+BrokerMarker+op.ID.String())
@@ -499,9 +525,10 @@ func (p *Provider) Apply(ctx context.Context, op providers.Operation) (providers
 
 // VerifyApply implements providers.Provider. For an invited collaborator the
 // worker passes the recorded invitation id in op.Precondition.Invitation
-// (ADR-0019): while that invitation is open it is attributed to op; once it
-// is gone, a direct collaborator with exactly the invited permission and no
-// other open invitation is attributed to op (the edge from accepting it).
+// (ADR-0019): while that invitation is open it is attributed to op. Once it
+// is gone GitHub offers no attributable acceptance evidence: a collaborator
+// then present may be an administrator's independent add, so it is never
+// attributed (the worker holds it AMBIGUOUS for review; Codex P4 H5).
 func (p *Provider) VerifyApply(ctx context.Context, op providers.Operation) (providers.Verification, error) {
 	e, err := p.checkOp(op)
 	if err != nil {
@@ -513,12 +540,8 @@ func (p *Provider) VerifyApply(ctx context.Context, op providers.Operation) (pro
 	}
 	o := st.observed(op.Target)
 	if inv := op.Precondition.Invitation; inv != "" && e.Kind == EdgeCollaborator && op.ID != uuid.Nil {
-		open := slices.ContainsFunc(st.invites, func(i Invitation) bool { return id(i.ID) == inv })
-		switch {
-		case open:
+		if slices.ContainsFunc(st.invites, func(i Invitation) bool { return id(i.ID) == inv }) {
 			o.Invitation, o.CreatedByOperation = inv, op.ID
-		case len(st.invites) == 0 && st.present && st.role == op.Entitlement.Permission:
-			o.CreatedByOperation = op.ID
 		}
 	}
 	return providers.Verification{Present: o.Present, MatchesExpected: st.matches(op.Entitlement.Permission), Observed: o}, nil
@@ -554,8 +577,8 @@ func (p *Provider) Revoke(ctx context.Context, op providers.Operation) (provider
 		}
 		err = p.api.RemoveTeamMember(ctx, e.Org, e.Team, e.User)
 	default:
-		if !st.brokerTeam || st.role != PermMember {
-			return providers.OperationResult{}, perm("temp team %s lacks broker evidence or the role changed", st.team.Slug)
+		if !st.brokerTeam || st.synced || st.role != PermMember {
+			return providers.OperationResult{}, perm("temp team %s lacks broker evidence, is IdP synced or the role changed", st.team.Slug)
 		}
 		err = p.api.RemoveTeamMember(ctx, e.Org, st.team.ID, e.User)
 	}
@@ -610,14 +633,16 @@ func TempTeamPrefix(e Edge) string {
 const (
 	RetainEvidence = "broker evidence missing or not the creator operation"
 	RetainExternal = "members, child teams or other repositories present"
+	RetainSynced   = "team is IdP synced"
 )
 
-// CleanupTempTeam deletes the target's temp team only when it carries
-// broker evidence naming creatorOp (the caller proved it is one of its own
-// APPLY operations), is a root team without child teams or members and
-// reaches no repository but the key's. deleted is true once readback shows
+// CleanupTempTeam deletes the target's temp team only when it is team
+// teamID (the immutable id the caller bound to creatorOp), carries broker
+// evidence naming creatorOp (the caller proved it is one of its own APPLY
+// operations), is not IdP synced, is a root team without child teams or
+// members and reaches no repository but the key's. deleted is true once readback shows
 // no team; otherwise retained names why.
-func (p *Provider) CleanupTempTeam(ctx context.Context, t providers.Target, creatorOp uuid.UUID) (deleted bool, retained string, err error) {
+func (p *Provider) CleanupTempTeam(ctx context.Context, t providers.Target, creatorOp uuid.UUID, teamID int64) (deleted bool, retained string, err error) {
 	st, err := p.read(ctx, t)
 	switch {
 	case err != nil:
@@ -626,8 +651,10 @@ func (p *Provider) CleanupTempTeam(ctx context.Context, t providers.Target, crea
 		return false, "", perm("%s is not a temp team edge", t.EdgeKey)
 	case st.team == nil:
 		return true, "", nil
-	case !st.brokerTeam || st.teamOp != creatorOp.String():
+	case !st.brokerTeam || st.teamOp != creatorOp.String() || st.team.ID != teamID:
 		return false, RetainEvidence, nil
+	case st.synced:
+		return false, RetainSynced, nil
 	case st.members > 0 || st.present || st.extra():
 		return false, RetainExternal, nil
 	}
@@ -662,7 +689,7 @@ func (p *Provider) TempTeamMembers(ctx context.Context, org int64) (map[string][
 
 // tempEdge parses a broker temp team (evidence and slug) into its edge shape (User 0).
 func tempEdge(org int64, t Team) (Edge, bool) {
-	rest, ok := strings.CutPrefix(t.Slug, "leasegate-tmp-")
+	rest, ok := strings.CutPrefix(t.Slug, TempTeamSlugPrefix)
 	if !ok || BrokerOperation(&t) == "" {
 		return Edge{}, false
 	}

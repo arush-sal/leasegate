@@ -112,9 +112,12 @@ func (w *Worker) githubPrepare(ctx context.Context, q *db.Queries, req db.Reques
 //   - team paths need an active org member; a direct collaborator who is not
 //     one needs allow_outside_collaborators (T-20, GH-017/018);
 //   - an open invitation we did not record blocks a collaborator write;
-//   - an existing team must reach every requested repo at an allowed
-//     permission; a present temp team must be ours, exact and repo-only.
-func (w *Worker) githubCheck(ctx context.Context, q *db.Queries, t providers.Target, ent domain.Entitlement,
+//   - an existing team must not be a broker temp team, must reach every
+//     requested repo at an allowed permission, and its complete live
+//     computed scope must be the one the approval bound (Codex P4 H1);
+//   - a present temp team must be ours by its immutable id, exact,
+//     repo-only, not IdP synced and not excluded by an admin (H2/H3/H4).
+func (w *Worker) githubCheck(ctx context.Context, q *db.Queries, req db.Request, t providers.Target, ent domain.Entitlement,
 	obs providers.ObservedState) (domain.ReasonCode, error) {
 	e, err := github.ParseEdgeKey(t.EdgeKey)
 	if err != nil || github.CheckEntitlement(e, ent) != nil {
@@ -155,6 +158,18 @@ func (w *Worker) githubCheck(ctx context.Context, q *db.Queries, t providers.Tar
 		if obs.Attributes[github.AttrIDPSynced] != "false" {
 			return domain.ReasonOwnershipUnknown, nil
 		}
+		if obs.Attributes[github.AttrBrokerTeam] != "false" {
+			return domain.ReasonScopeConflict, nil // a broker temp team is only requested as one (H7)
+		}
+		a, err := q.GetApprovalByRequest(ctx, req.ID)
+		switch {
+		case noRows(err):
+			return domain.ReasonScopeConflict, nil
+		case err != nil:
+			return "", err
+		case a.Decision != "APPROVE" || a.IamReviewDigest == nil || *a.IamReviewDigest != github.TeamScopeDigest(obs.Attributes[github.AttrTeamRepos]):
+			return domain.ReasonScopeConflict, nil // the team's scope changed since approval: a new approval is needed
+		}
 		var reach []repoReach
 		if json.Unmarshal([]byte(obs.Attributes[github.AttrTeamRepos]), &reach) != nil {
 			return domain.ReasonScopeConflict, nil
@@ -181,14 +196,8 @@ func (w *Worker) githubCheck(ctx context.Context, q *db.Queries, t providers.Tar
 				(obs.Attributes[github.AttrTeamRepoPermission] != "" && obs.Attributes[github.AttrTeamRepoPermission] != e.Permission) {
 				return domain.ReasonScopeConflict, nil
 			}
-			ours := false
-			if id, err := uuid.Parse(obs.Attributes[github.AttrTeamOperation]); err == nil {
-				if ours, err = q.GitHubApplyOperation(ctx, db.GitHubApplyOperationParams{ID: id, Prefix: github.TempTeamPrefix(e)}); err != nil {
-					return "", err
-				}
-			}
-			if !ours {
-				return domain.ReasonOwnershipUnknown, nil // a squatted or foreign team
+			if denied, err := githubTempTeamDenied(ctx, q, e, obs); denied != nil || err != nil {
+				return guardReason(denied), err
 			}
 		}
 	}
@@ -241,10 +250,49 @@ func (w *Worker) githubBeforeApply(ctx context.Context, q *db.Queries, t provide
 	if reason, err := githubMapped(ctx, q, req, t, principal); reason != "" || err != nil {
 		return reason, err
 	}
-	return w.githubCheck(ctx, q, t, ent, obs)
+	return w.githubCheck(ctx, q, req, t, ent, obs)
 }
 
-// githubFreshProtected is the revocation-side fresh protect-tag check on obs.
+// githubTempTeamDenied refuses any mutation of a present temp team (obs)
+// that is IdP synced, explicitly EXCLUDED or tag protected as a discovered
+// team resource (an exclusion overrides broker ownership), or that is not
+// the team one of our APPLY operations created: its immutable id must be the
+// team id recorded on that operation's verified assignment (Codex P4 H2/H3/H4).
+func githubTempTeamDenied(ctx context.Context, q *db.Queries, e github.Edge, obs providers.ObservedState) (error, error) {
+	team := obs.Attributes[github.AttrTeamID]
+	n, err := strconv.ParseInt(team, 10, 64)
+	if err != nil {
+		return fmt.Errorf("%w: temp team id %q", guard.ErrOwnershipUnknown, team), nil
+	}
+	if obs.Attributes[github.AttrIDPSynced] != "false" {
+		return fmt.Errorf("%w: temp team %s is IdP synced", guard.ErrOwnershipUnknown, team), nil
+	}
+	key := github.TeamKey(e.Org, n)
+	ev, err := q.OwnershipEvidence(ctx, key)
+	switch {
+	case err != nil && !noRows(err):
+		return nil, err
+	case err == nil && ev.TagProtected:
+		return fmt.Errorf("%w: %q", guard.ErrProtectedTerraform, key), nil
+	case err == nil && ev.AdminSelection != nil && *ev.AdminSelection != "MANAGEABLE":
+		return fmt.Errorf("%w: %q is %s by an administrator", guard.ErrOwnershipUnknown, key, *ev.AdminSelection), nil
+	}
+	op, err := uuid.Parse(obs.Attributes[github.AttrTeamOperation])
+	if err != nil {
+		return fmt.Errorf("%w: temp team %s has no broker evidence", guard.ErrOwnershipUnknown, team), nil
+	}
+	ours, err := q.GitHubApplyOperation(ctx, db.GitHubApplyOperationParams{ID: op, Prefix: github.TempTeamPrefix(e), TeamID: team})
+	switch {
+	case err != nil:
+		return nil, err
+	case !ours:
+		return fmt.Errorf("%w: temp team %s is not the team operation %s created", guard.ErrOwnershipUnknown, team, op), nil
+	}
+	return nil, nil
+}
+
+// githubFreshProtected is the revocation-side fresh protect-tag check on
+// obs, plus githubTempTeamDenied for a present temp team.
 func githubFreshProtected(ctx context.Context, q *db.Queries, edgeKey string, obs providers.ObservedState) (denied, err error) {
 	e, err := github.ParseEdgeKey(edgeKey)
 	if err != nil {
@@ -258,6 +306,8 @@ func githubFreshProtected(ctx context.Context, q *db.Queries, edgeKey string, ob
 		return nil, err
 	case githubTagged(row, obs):
 		return fmt.Errorf("%w: repository of %q carries the protect tag at GitHub", guard.ErrProtectedTerraform, edgeKey), nil
+	case e.Kind == github.EdgeTempTeamMember && obs.Attributes[github.AttrTeamID] != "":
+		return githubTempTeamDenied(ctx, q, e, obs)
 	}
 	return nil, nil
 }
@@ -290,7 +340,7 @@ func withInvitation(ctx context.Context, q *db.Queries, g db.Grant, opRow db.Pro
 
 // tempTeamCleaner is the github adapter's temp team cleanup.
 type tempTeamCleaner interface {
-	CleanupTempTeam(ctx context.Context, t providers.Target, creatorOp uuid.UUID) (bool, string, error)
+	CleanupTempTeam(ctx context.Context, t providers.Target, creatorOp uuid.UUID, teamID int64) (bool, string, error)
 }
 
 // githubCleanup runs after a grant reached REVOKED: it deletes the temp team
@@ -357,16 +407,15 @@ func (w *Worker) githubCleanupTeam(ctx context.Context, g db.Grant, c tempTeamCl
 		return err == nil, "", err
 	}
 	if denied, err := githubFreshProtected(ctx, q, g.EdgeKey, obs); denied != nil || err != nil {
+		if err == nil && errors.Is(denied, guard.ErrOwnershipUnknown) {
+			return false, github.RetainEvidence + ": " + denied.Error(), nil
+		}
 		return false, "", errors.Join(denied, err)
 	}
-	id, err := uuid.Parse(obs.Attributes[github.AttrTeamOperation])
-	if err != nil {
-		return false, github.RetainEvidence, nil
-	}
-	if ours, err := q.GitHubApplyOperation(ctx, db.GitHubApplyOperationParams{ID: id, Prefix: prefix}); err != nil || !ours {
-		return false, github.RetainEvidence, err
-	}
-	return c.CleanupTempTeam(ctx, t, id)
+	// githubFreshProtected proved the team is the one this op created (by id).
+	id, _ := uuid.Parse(obs.Attributes[github.AttrTeamOperation])
+	team, _ := strconv.ParseInt(obs.Attributes[github.AttrTeamID], 10, 64)
+	return c.CleanupTempTeam(ctx, t, id, team)
 }
 
 // tempTeamLister is the github adapter's temp team member listing.
