@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 200 200" role="img" aria-label="LeaseGate logo">
+  <rect width="200" height="200" rx="36" fill="#0f2742"/>
+  <path d="M52 156V84a48 48 0 0 1 96 0v72" fill="none" stroke="#e8f1fb" stroke-width="14" stroke-linecap="round"/>
+  <circle cx="100" cy="112" r="34" fill="none" stroke="#3fb6a8" stroke-width="14"/>
+  <path d="M100 112V92M100 112l14 10" stroke="#3fb6a8" stroke-width="10" stroke-linecap="round"/>
+</svg>
