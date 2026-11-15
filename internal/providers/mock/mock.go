@@ -36,7 +36,7 @@ type state struct {
 	Calls     map[string]int                  `json:"calls"`
 	Lag       int                             `json:"readback_lag"`
 	Invite    bool                            `json:"invite"`
-	Delay     map[string]time.Duration        `json:"delay"` // sleep after the mutation (crash window)
+	Delay     map[string]int64                `json:"delay_ns"` // sleep after the mutation (crash window)
 }
 
 // Provider is the mock adapter. Safe for concurrent use within a process;
@@ -105,7 +105,7 @@ func (p *Provider) load() (state, error) {
 		s.Calls = map[string]int{}
 	}
 	if s.Delay == nil {
-		s.Delay = map[string]time.Duration{}
+		s.Delay = map[string]int64{}
 	}
 	return s, nil
 }
@@ -212,7 +212,7 @@ func (p *Provider) Apply(_ context.Context, op providers.Operation) (r providers
 	var delay time.Duration
 	err = p.do("Apply", func(s *state) error {
 		e := edgeOf(s, op.Target.EdgeKey)
-		delay = s.Delay["Apply"]
+		delay = time.Duration(s.Delay["Apply"])
 		switch {
 		case e.Present:
 			r.Outcome = providers.OutcomeNoopAlreadyPresent
@@ -264,7 +264,7 @@ func (p *Provider) Revoke(_ context.Context, op providers.Operation) (r provider
 	var delay time.Duration
 	err = p.do("Revoke", func(s *state) error {
 		e := edgeOf(s, op.Target.EdgeKey)
-		delay = s.Delay["Revoke"]
+		delay = time.Duration(s.Delay["Revoke"])
 		r.Outcome = providers.OutcomeApplied
 		if !e.Present && e.Invitation == "" {
 			r.Outcome = providers.OutcomeNoopAlreadyPresent
@@ -353,4 +353,6 @@ func (p *Provider) AddResource(scopeKey string, r providers.Resource) {
 
 // Delay makes method kind ("Apply" or "Revoke") sleep d after mutating (a
 // crash window for kill tests); persisted, so it reaches a worker process.
-func (p *Provider) Delay(kind string, d time.Duration) { p.set(func(s *state) { s.Delay[kind] = d }) }
+func (p *Provider) Delay(kind string, d time.Duration) {
+	p.set(func(s *state) { s.Delay[kind] = int64(d) })
+}

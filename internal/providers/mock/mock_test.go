@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -110,6 +111,7 @@ func TestFileStateSharedAcrossInstances(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "mock.json")
 	a := mock.New(path)
+	a.Delay("Revoke", time.Millisecond) // persisted with the rest of the state
 	a.AddResource("s", providers.Resource{Key: "mock/s/repo/r", Kind: "resource", Tags: map[string]string{"t": "v"}})
 	if _, err := a.Apply(ctx, op(providers.OpApply, "e5")); err != nil {
 		t.Fatal(err)
