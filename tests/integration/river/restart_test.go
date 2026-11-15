@@ -45,7 +45,7 @@ func freeAddr(t *testing.T) string {
 func TestWorkerProcessKilledMidJob(t *testing.T) {
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "leasegate")
-	build := exec.Command("go", "build", "-o", bin, "github.com/arush-sal/leasegate/cmd/leasegate")
+	build := exec.Command("go", "build", "-o", bin, "github.com/arush-sal/leasegate/cmd/leasegate") //nolint:gosec // G204: temp path
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
 	}

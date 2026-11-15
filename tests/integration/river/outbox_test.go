@@ -3,6 +3,7 @@
 package riverit
 
 import (
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -37,7 +38,7 @@ func TestTwoDispatchersDeliverOnce(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			d := &jobs.Dispatcher{Store: e.Store, Owner: "d" + string(rune('a'+i)), Batch: 3}
+			d := &jobs.Dispatcher{Store: e.Store, Owner: fmt.Sprintf("d%d", i), Batch: 3}
 			for {
 				n, err := d.DispatchOnce(ctx)
 				if err != nil {
