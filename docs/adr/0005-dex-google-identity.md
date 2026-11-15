@@ -60,7 +60,11 @@ Never key identity on email.
   list matching is exact after that, so Unicode look-alikes (U+212A Kelvin sign, U+017F long s) never
   fold onto an allowlisted address or a group lookup key.
 - `Complete` rejects an `AuthRequest` with an empty `State`, `Nonce` or `Verifier` before any network call.
-- Privileges are re-evaluated at decision time, not only at login.
+- Privileges are re-evaluated at decision time, not only at login: `policy.Authorizer.Authorize`
+  denies emergency and admin actions with `ErrRoleStale` unless `Actor.GroupsVerifiedAt` is
+  non-zero, not in the future and at most `MaxRoleAge` old (default 5 min); requester actions do
+  not check it. Re-running the group lookup to refresh `GroupsVerifiedAt` belongs to the session
+  layer, which Phase 0 does not implement.
 
 ## Session design (not implemented in Phase 0)
 

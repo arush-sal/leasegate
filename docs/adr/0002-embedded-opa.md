@@ -25,7 +25,12 @@
    entrypoint, and `policy_revision` = bundle digest. Rego cannot set `policy_revision`.
 5. OPA allow is necessary, never sufficient. `internal/guard` does not import OPA and
    enforces, with an allow-all policy (spec 7.5 acceptance in `TestAllowAllPolicyStillBlocked`):
-   - TF-001 and evidence freshness; any store read error (evidence or edge) is `ErrOwnershipUnknown`;
+   - TF-001 and evidence freshness; any store read error (evidence, edge or parents) is `ErrOwnershipUnknown`;
+   - canonical scope: `Store.EdgeParents` (server-side) is the source of an edge's parent
+     resource keys. Evidence is checked for the union of those parents, the caller's
+     `resource_keys` and the edge key; an edge with no parents is `ErrOwnershipUnknown`, and
+     caller `resource_keys` that differ from the parents as a set (omitted or extra key) are
+     `ErrScopeMismatch`. Policy input `resource.resource_keys` is the canonical set;
    - grants and emergency grants only onto an `ABSENT` edge. A write onto any existing edge
      (`OBSERVED` or `BROKER_OWNED`) is a provider upsert (GH-011/H5b, EKS K6b: the association
      key has no scope, so an incompatible scope is the same edge) and fails with `ErrEdgeExists`;
@@ -33,17 +38,21 @@
      `duration_seconds` (`0 < s <= MaxInt64/1e9`) before converting, so a large negative value
      cannot wrap to a small positive `time.Duration`;
    - emergency and admin revoke require `Operation.Admin` (set by `Authorize` from the
-     server-built `Actor.Roles`, never from policy output) and a non-blank reason;
+     server-built `Actor.Roles`, never from policy output) and a non-blank reason. `Authorize`
+     denies both with `ErrRoleStale` (and clears `Operation.Admin`) unless
+     `Actor.GroupsVerifiedAt` is non-zero, not in the future and at most
+     `Authorizer.MaxRoleAge` old (default `DefaultMaxRoleAge` = 5 min); `request.create` does not check it;
    - admin revoke requires a proven broker-owned removable edge.
    `policy.Authorizer.Authorize` reads the ownership store once, feeds that snapshot to both
-   the policy input and the guard, and returns `errors.Join(guardErr, policyErr)`.
+   the policy input and the guard, and returns `errors.Join(roleErr, guardErr, policyErr)`.
+   A nil `*Authorizer` denies with `DENY_POLICY_ERROR`.
    The Rego mirrors these as defence in depth: `lib.edge_absent` in request and emergency;
    emergency is capped at `min({3600, data.limits.emergency_max_seconds})` (data can lower the
    cap, never raise it), limited to `allowed_github_permissions` (no GitHub `admin`) and to
    providers with a configured limit, and returns that ceiling in `constraints`.
 6. Owned expiry during an OPA outage uses `guard.Guard.AuthorizeOwnedRevocation`, which does
-   not touch OPA and needs no admin or reason, but still requires fresh `CONFIRMED_NON_TF`
-   evidence and a broker-created, removable edge. It is not an allow-all policy path.
+   not touch OPA and needs no admin or reason, but still requires the canonical-scope match,
+   fresh `CONFIRMED_NON_TF` evidence and a broker-created, removable edge. It is not an allow-all policy path.
 
 ## Bundle digest algorithm
 
@@ -84,7 +93,8 @@ decisions in our own audit log. Revisit `v1/sdk` only if remote bundle distribut
 - Spec 7.3 lists `policy_revision` inside the decision. Here the Rego output contract excludes
   it; Go sets it from the verified digest so a policy cannot claim a revision.
 - Spec 7.3 sample `resource` uses provider IDs (`org_id`, `repo_id`). The spike uses canonical
-  resource/edge keys from `docs/terraform-ownership.md` section 3, which the guard looks up.
+  resource/edge keys from `docs/terraform-ownership.md` section 3, which the guard looks up;
+  the parent keys are taken from the store, not the request.
   The input also carries `reason` and `context.decision_id`.
 - Data under `policies/data/` mounts at `data.data.*` (OPA loader maps directories to paths).
 - Regal does not read JSON data files; `.regal/config.yaml` declares `data.data.*` and
@@ -101,7 +111,8 @@ Account/org/cluster allowlists, exact-approved-diff check, live provider re-read
 catalog-driven resource resolution, schema validation of `policies/data` at load (hence the
 hard-coded caps above), entrypoints for approval/provision/extension/configuration, bundle
 signing. Also deferred to Phase 1: a reuse/extension path onto a `BROKER_OWNED` edge with an
-exact-attribute match (until then it is refused like any existing edge); admin-role freshness
-against `groups_verified_at` (Phase 0 trusts the server-built `Actor`); a Go-side check of the
+exact-attribute match (until then it is refused like any existing edge); refreshing
+`groups_verified_at` per session (the session layer is not built, so Phase 0 only checks the
+value it is given); a Go-side check of the
 requested entitlement against the decision's `constraints` (enforced in Rego only today);
 emergency catalog templates (spec line 186, Phase 5).

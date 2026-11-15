@@ -15,13 +15,15 @@ import (
 var now = time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)
 
 const (
-	repo = "github/1234/repo/5678"
-	edge = "github/1234/repo/5678/collab/42"
+	repo  = "github/1234/repo/5678"
+	edge  = "github/1234/repo/5678/collab/42"
+	other = "github/1234/repo/9999" // fresh CONFIRMED_NON_TF, not a parent of edge
 )
 
 type memStore struct {
 	evidence map[string]guard.Evidence
 	edges    map[string]guard.Edge
+	parents  map[string][]string
 }
 
 func (s memStore) TerraformEvidence(_ context.Context, k string) (guard.Evidence, bool, error) {
@@ -34,14 +36,22 @@ func (s memStore) Edge(_ context.Context, k string) (guard.Edge, bool, error) {
 	return e, ok, nil
 }
 
+func (s memStore) EdgeParents(_ context.Context, k string) ([]string, bool, error) {
+	p, ok := s.parents[k]
+	return p, ok, nil
+}
+
 func ev(st guard.TerraformStatus, age time.Duration) guard.Evidence {
 	return guard.Evidence{Status: st, VerifiedAt: now.Add(-age), Digest: "sha256:e"}
 }
 
 func safeStore() memStore {
 	return memStore{
-		evidence: map[string]guard.Evidence{repo: ev(guard.ConfirmedNonTerraform, time.Hour), edge: ev(guard.ConfirmedNonTerraform, time.Hour)},
-		edges:    map[string]guard.Edge{},
+		evidence: map[string]guard.Evidence{
+			repo: ev(guard.ConfirmedNonTerraform, time.Hour), other: ev(guard.ConfirmedNonTerraform, time.Hour), edge: ev(guard.ConfirmedNonTerraform, time.Hour),
+		},
+		edges:   map[string]guard.Edge{},
+		parents: map[string][]string{edge: {repo}},
 	}
 }
 
@@ -99,6 +109,11 @@ func eksAssociate() policy.Request {
 
 func withReq(r policy.Request, f func(*policy.Request)) policy.Request { f(&r); return r }
 
+func withActor(a policy.Actor, verified time.Time) policy.Actor {
+	a.GroupsVerifiedAt = verified
+	return a
+}
+
 // TestAllowAllPolicyStillBlocked is the spec 7.5 adversarial acceptance:
 // with a deliberately allow-all policy, the Go guards still deny a Terraform
 // target, a preexisting GitHub membership and an EKS association with an
@@ -150,6 +165,7 @@ func TestAllowAllPolicyStillBlocked(t *testing.T) {
 				for _, k := range append(eksAssociate().ResourceKeys, eksAssoc) {
 					s.evidence[k] = ev(guard.ConfirmedNonTerraform, time.Hour)
 				}
+				s.parents[eksAssoc] = eksAssociate().ResourceKeys
 				s.edges[eksAssoc] = guard.Edge{} // existing namespace-scoped association
 			},
 		},
@@ -172,6 +188,35 @@ func TestAllowAllPolicyStillBlocked(t *testing.T) {
 		{name: "overflowing duration", actor: requester, req: withReq(githubRead(), func(r *policy.Request) { r.DurationSeconds = 1 << 62 }), want: policy.ErrInvalidRequest},
 		{name: "duration above policy ceiling", actor: requester, req: func() policy.Request { r := githubRead(); r.DurationSeconds = 86401; return r }(), want: policy.ErrDurationExceedsPolicy},
 		{name: "unknown action", actor: admin, req: func() policy.Request { r := githubRead(); r.Action = "grant.everything"; return r }(), want: policy.ErrInvalidRequest},
+		// Codex finding 1: caller-chosen resource_keys cannot dodge a protected parent.
+		{
+			name: "protected parent omitted from resource_keys", actor: requester, want: guard.ErrScopeMismatch,
+			req:    withReq(githubRead(), func(r *policy.Request) { r.ResourceKeys = []string{other} }),
+			mutate: func(s memStore) { s.evidence[repo] = ev(guard.ProtectedTerraform, time.Hour) },
+		},
+		{
+			name: "protected parent omitted is still checked for Terraform", actor: requester, want: guard.ErrProtectedTerraform,
+			req:    withReq(githubRead(), func(r *policy.Request) { r.ResourceKeys = []string{other} }),
+			mutate: func(s memStore) { s.evidence[repo] = ev(guard.ProtectedTerraform, time.Hour) },
+		},
+		{
+			name: "extra unrelated resource key", actor: requester, want: guard.ErrScopeMismatch,
+			req: withReq(githubRead(), func(r *policy.Request) { r.ResourceKeys = []string{repo, other} }),
+		},
+		{
+			name: "unknown edge (no canonical parents, evidence fresh)", actor: requester, req: githubRead(), want: guard.ErrOwnershipUnknown,
+			mutate: func(s memStore) { delete(s.parents, edge) },
+		},
+		// Codex finding 3: privileged actions need a fresh group verification.
+		{name: "emergency with zero groups_verified_at", actor: withActor(admin, time.Time{}), req: emergency(3600), want: policy.ErrRoleStale},
+		{name: "emergency with stale groups_verified_at", actor: withActor(admin, now.Add(-policy.DefaultMaxRoleAge-time.Second)), req: emergency(3600), want: policy.ErrRoleStale},
+		{name: "emergency with future groups_verified_at", actor: withActor(admin, now.Add(time.Minute)), req: emergency(3600), want: policy.ErrRoleStale},
+		{name: "emergency at max role age allowed", actor: withActor(admin, now.Add(-policy.DefaultMaxRoleAge)), req: emergency(3600)},
+		{
+			name: "admin revoke with stale groups_verified_at", actor: withActor(admin, now.Add(-time.Hour)), req: revoke(), want: policy.ErrRoleStale,
+			mutate: func(s memStore) { s.edges[edge] = guard.Edge{BrokerCreated: true, Removable: true} },
+		},
+		{name: "requester unaffected by stale groups_verified_at", actor: withActor(requester, time.Time{}), req: githubRead()},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -260,16 +305,46 @@ func TestTamperedClaimsIgnored(t *testing.T) {
 
 	// echo policy reports exactly what input it was given.
 	echo := load(t, bundle(`decision := {"allow": true, "requires_approval": false, "required_approvers": [], "max_duration_seconds": 86400, "constraints": {},
-	"reasons": [input.ownership.terraform, input.ownership.provider_edge, input.actor.google_sub, concat(",", input.actor.roles)]}`))
+	"reasons": [input.ownership.terraform, input.ownership.provider_edge, input.actor.google_sub, concat(",", input.actor.roles), concat(",", input.resource.resource_keys)]}`))
 	s := safeStore()
 	s.evidence[repo] = ev(guard.ProtectedTerraform, time.Hour)
 	d, err := authorizer(t, echo, s).Authorize(context.Background(), requester, githubRead())
 	if !errors.Is(err, guard.ErrProtectedTerraform) {
 		t.Fatalf("err = %v", err)
 	}
-	want := []string{"PROTECTED_TF", "ABSENT", "sub-requester-1", "requester"}
+	want := []string{"PROTECTED_TF", "ABSENT", "sub-requester-1", "requester", repo}
 	if strings.Join(d.Reasons, "|") != strings.Join(want, "|") {
 		t.Fatalf("policy saw %v, want trusted %v", d.Reasons, want)
+	}
+
+	// Caller-supplied resource_keys never reach policy input; the canonical parents do.
+	d, err = authorizer(t, echo, s).Authorize(context.Background(), requester, withReq(githubRead(), func(r *policy.Request) { r.ResourceKeys = []string{other} }))
+	if !errors.Is(err, guard.ErrScopeMismatch) || !errors.Is(err, guard.ErrProtectedTerraform) {
+		t.Fatalf("err = %v", err)
+	}
+	if strings.Join(d.Reasons, "|") != strings.Join(want, "|") {
+		t.Fatalf("policy saw %v, want trusted %v", d.Reasons, want)
+	}
+}
+
+// Codex finding 3: the max role age is configurable through the Authorizer.
+func TestMaxRoleAgeConfigurable(t *testing.T) {
+	a := authorizer(t, load(t, bundle(allowAll)), safeStore())
+	a.MaxRoleAge = time.Minute
+	if _, err := a.Authorize(context.Background(), withActor(admin, now.Add(-2*time.Minute)), emergency(3600)); !errors.Is(err, policy.ErrRoleStale) {
+		t.Fatalf("err = %v, want ErrRoleStale", err)
+	}
+	if _, err := a.Authorize(context.Background(), withActor(admin, now.Add(-time.Minute)), emergency(3600)); err != nil {
+		t.Fatalf("fresh admin denied: %v", err)
+	}
+}
+
+// Codex finding 7: a nil Authorizer denies instead of panicking.
+func TestNilAuthorizerDenies(t *testing.T) {
+	var a *policy.Authorizer
+	d, err := a.Authorize(context.Background(), admin, githubRead())
+	if !errors.Is(err, policy.ErrPolicyError) || d.Allow || d.Code != policy.CodePolicyError {
+		t.Fatalf("nil authorizer: %+v, %v", d, err)
 	}
 }
 

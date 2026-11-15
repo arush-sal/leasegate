@@ -52,6 +52,7 @@ var (
 	ErrInvalidOperation   = errors.New("guard: invalid operation")
 	ErrEdgeExists         = errors.New("guard: target edge already exists; a write would modify it")
 	ErrAdminRequired      = errors.New("guard: server-verified admin role required")
+	ErrScopeMismatch      = errors.New("guard: resource keys do not match the edge's canonical parents")
 )
 
 // Evidence is one Terraform ownership record for a canonical key.
@@ -68,15 +69,19 @@ type Edge struct {
 }
 
 // Store is the server-side ownership registry. ok=false means no record.
+// EdgeParents returns the canonical parent resource keys of an edge key
+// (docs/terraform-ownership.md section 3), known even before the edge exists;
+// ok=false means the edge is unknown.
 type Store interface {
 	TerraformEvidence(ctx context.Context, key string) (e Evidence, ok bool, err error)
 	Edge(ctx context.Context, edgeKey string) (e Edge, ok bool, err error)
+	EdgeParents(ctx context.Context, edgeKey string) (keys []string, ok bool, err error)
 }
 
 // Operation is a proposed provider mutation. It carries keys only; ownership
 // is never accepted from the caller (T-31).
 type Operation struct {
-	ResourceKeys []string // parent resource keys of the edge
+	ResourceKeys []string // caller's parent keys; must equal Store.EdgeParents as a set
 	EdgeKey      string
 	Destructive  bool // admin revoke via Check; owned expiry via AuthorizeOwnedRevocation
 	Emergency    bool
@@ -88,6 +93,7 @@ type Operation struct {
 // Snapshot is the trusted ownership view the guard used. Callers feed it to
 // policy input so OPA and the guard see the same facts.
 type Snapshot struct {
+	ResourceKeys   []string        // sorted canonical parents from the Store; nil if unknown
 	Terraform      TerraformStatus // worst status over all keys; stale reads as UNKNOWN
 	Edge           EdgeState
 	EvidenceDigest string // sha256 over sorted "key status digest" lines
@@ -117,6 +123,10 @@ func New(store Store, ttl time.Duration, now func() time.Time) (*Guard, error) {
 // Check runs every hard guard for op. A nil error is the only allow. The
 // returned Snapshot is filled as far as the store could be read.
 //
+// Terraform evidence is checked for the union of the Store's canonical parents,
+// op.ResourceKeys and op.EdgeKey; supplied keys that differ from the canonical
+// parents are ErrScopeMismatch, and an edge without parents is ErrOwnershipUnknown.
+//
 // Grants (Destructive false) are only allowed onto an absent edge: any write
 // onto an existing edge is a provider upsert (GH-011, EKS K6b) and is refused.
 // Emergency grants and destructive ops need op.Admin and a non-blank reason;
@@ -143,10 +153,25 @@ func (g *Guard) check(ctx context.Context, op Operation, expiry bool) (Snapshot,
 		return snap, fmt.Errorf("%w: edge key and resource keys required", ErrInvalidOperation)
 	}
 
-	keys := slices.Sorted(slices.Values(append(slices.Clone(op.ResourceKeys), op.EdgeKey)))
-	keys = slices.Compact(keys)
+	// Parents come from the Store, never the caller (Codex finding 1).
+	parents, ok, err := g.store.EdgeParents(ctx, op.EdgeKey)
+	var scopeErr error
+	switch {
+	case err != nil:
+		parents, scopeErr = nil, fmt.Errorf("%w: parents of %q: %w", ErrOwnershipUnknown, op.EdgeKey, err)
+	case !ok || len(parents) == 0 || slices.Contains(parents, ""):
+		parents, scopeErr = nil, fmt.Errorf("%w: no canonical parent keys for %q", ErrOwnershipUnknown, op.EdgeKey)
+	default:
+		snap.ResourceKeys = sortedSet(parents)
+		if !slices.Equal(snap.ResourceKeys, sortedSet(op.ResourceKeys)) {
+			scopeErr = fmt.Errorf("%w: got %q, %q has %q", ErrScopeMismatch, op.ResourceKeys, op.EdgeKey, snap.ResourceKeys)
+		}
+	}
+
+	keys := sortedSet(slices.Concat(parents, op.ResourceKeys, []string{op.EdgeKey}))
 	var tfErr error
 	snap.Terraform, snap.EvidenceDigest, tfErr = g.terraform(ctx, keys)
+	tfErr = errors.Join(tfErr, scopeErr)
 
 	edgeRec, ok, err := g.store.Edge(ctx, op.EdgeKey)
 	switch {
@@ -182,6 +207,8 @@ func (g *Guard) check(ctx context.Context, op Operation, expiry bool) (Snapshot,
 	}
 	return snap, nil
 }
+
+func sortedSet(s []string) []string { return slices.Compact(slices.Sorted(slices.Values(s))) }
 
 // terraform classifies every key and returns the worst status, an evidence
 // digest, and the most severe error (protected > unknown > stale).

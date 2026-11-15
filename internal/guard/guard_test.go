@@ -3,6 +3,7 @@ package guard_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -13,8 +14,10 @@ import (
 var now = time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)
 
 const (
-	repo = "github/1234/repo/5678"
-	edge = "github/1234/repo/5678/collab/42"
+	repo  = "github/1234/repo/5678"
+	edge  = "github/1234/repo/5678/collab/42"
+	other = "github/1234/repo/9999" // fresh CONFIRMED_NON_TF, unrelated to edge
+	team  = "github/1234/team/9"
 )
 
 // fakeStore is the server-side ownership registry used by tests.
@@ -22,8 +25,9 @@ type fakeStore struct {
 	mu       sync.Mutex
 	evidence map[string]guard.Evidence
 	edges    map[string]guard.Edge
+	parents  map[string][]string
 	tfErr    error // fails TerraformEvidence reads only
-	edgeErr  error // fails Edge reads only
+	edgeErr  error // fails Edge and EdgeParents reads only
 }
 
 func (s *fakeStore) TerraformEvidence(_ context.Context, key string) (guard.Evidence, bool, error) {
@@ -46,15 +50,29 @@ func (s *fakeStore) Edge(_ context.Context, key string) (guard.Edge, bool, error
 	return e, ok, nil
 }
 
+func (s *fakeStore) EdgeParents(_ context.Context, key string) ([]string, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.edgeErr != nil {
+		return nil, false, s.edgeErr
+	}
+	p, ok := s.parents[key]
+	return p, ok, nil
+}
+
 func fresh(status guard.TerraformStatus) guard.Evidence {
 	return guard.Evidence{Status: status, VerifiedAt: now.Add(-time.Hour), Digest: "sha256:abc"}
 }
 
-// store returns a store where repo and edge are fresh CONFIRMED_NON_TF and the edge does not exist yet.
+// store returns a store where repo, other and edge are fresh CONFIRMED_NON_TF,
+// repo is the edge's only canonical parent, and the edge does not exist yet.
 func store() *fakeStore {
 	return &fakeStore{
-		evidence: map[string]guard.Evidence{repo: fresh(guard.ConfirmedNonTerraform), edge: fresh(guard.ConfirmedNonTerraform)},
-		edges:    map[string]guard.Edge{},
+		evidence: map[string]guard.Evidence{
+			repo: fresh(guard.ConfirmedNonTerraform), other: fresh(guard.ConfirmedNonTerraform), edge: fresh(guard.ConfirmedNonTerraform),
+		},
+		edges:   map[string]guard.Edge{},
+		parents: map[string][]string{edge: {repo}},
 	}
 }
 
@@ -236,6 +254,43 @@ func TestCheck(t *testing.T) {
 			op: adminRevoke, want: guard.ErrUnsafeRevocation, wantTF: guard.ConfirmedNonTerraform, wantEdg: guard.EdgeBrokerOwned,
 		},
 		{name: "admin revoke of unknown edge", op: adminRevoke, want: guard.ErrUnsafeRevocation, wantTF: guard.ConfirmedNonTerraform, wantEdg: guard.EdgeAbsent},
+		// Codex finding 1: parents come from the Store, never from the caller.
+		{
+			name:   "protected canonical parent omitted from resource keys",
+			mutate: func(s *fakeStore) { s.evidence[repo] = fresh(guard.ProtectedTerraform) },
+			op:     with(grant(), func(op *guard.Operation) { op.ResourceKeys = []string{other} }),
+			want:   guard.ErrScopeMismatch, wantTF: guard.ProtectedTerraform,
+		},
+		{
+			name:   "protected canonical parent omitted is also reported as protected",
+			mutate: func(s *fakeStore) { s.evidence[repo] = fresh(guard.ProtectedTerraform) },
+			op:     with(grant(), func(op *guard.Operation) { op.ResourceKeys = []string{other} }),
+			want:   guard.ErrProtectedTerraform, wantTF: guard.ProtectedTerraform,
+		},
+		{
+			name: "one of two canonical parents omitted",
+			mutate: func(s *fakeStore) {
+				s.parents[edge] = []string{repo, team}
+				s.evidence[team] = fresh(guard.ConfirmedNonTerraform)
+			},
+			op: grant, want: guard.ErrScopeMismatch, wantTF: guard.ConfirmedNonTerraform,
+		},
+		{
+			name: "extra unrelated resource key", op: with(grant(), func(op *guard.Operation) { op.ResourceKeys = []string{repo, other} }),
+			want: guard.ErrScopeMismatch, wantTF: guard.ConfirmedNonTerraform,
+		},
+		{
+			name: "unknown edge (no canonical parents)", mutate: func(s *fakeStore) { delete(s.parents, edge) },
+			op: grant, want: guard.ErrOwnershipUnknown, wantTF: guard.ConfirmedNonTerraform,
+		},
+		{
+			name: "empty canonical parent list", mutate: func(s *fakeStore) { s.parents[edge] = nil },
+			op: grant, want: guard.ErrOwnershipUnknown, wantTF: guard.ConfirmedNonTerraform,
+		},
+		{
+			name: "duplicate supplied keys still match canonical set", op: with(grant(), func(op *guard.Operation) { op.ResourceKeys = []string{repo, repo} }),
+			wantTF: guard.ConfirmedNonTerraform, wantEdg: guard.EdgeAbsent,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -253,19 +308,31 @@ func TestCheck(t *testing.T) {
 			if tt.wantEdg != "" && snap.Edge != tt.wantEdg {
 				t.Errorf("snapshot edge = %q, want %q", snap.Edge, tt.wantEdg)
 			}
+			if err == nil && !slices.Equal(snap.ResourceKeys, []string{repo}) {
+				t.Errorf("snapshot resource keys = %q, want canonical [%s]", snap.ResourceKeys, repo)
+			}
 		})
 	}
 }
 
 func TestSnapshotDigestDeterministic(t *testing.T) {
-	g := newGuard(t, store())
+	s := store()
+	s.parents[edge] = []string{team, repo}
+	s.evidence[team] = fresh(guard.ConfirmedNonTerraform)
+	g := newGuard(t, s)
 	op := grant()
-	op.ResourceKeys = []string{repo, "github/1234/team/9"}
-	a, _ := g.Check(context.Background(), op)
-	op.ResourceKeys = []string{"github/1234/team/9", repo}
-	b, _ := g.Check(context.Background(), op)
+	op.ResourceKeys = []string{repo, team}
+	a, errA := g.Check(context.Background(), op)
+	op.ResourceKeys = []string{team, repo}
+	b, errB := g.Check(context.Background(), op)
+	if errA != nil || errB != nil {
+		t.Fatalf("errs = %v, %v", errA, errB)
+	}
 	if a.EvidenceDigest == "" || a.EvidenceDigest != b.EvidenceDigest {
 		t.Fatalf("digest not order independent: %q vs %q", a.EvidenceDigest, b.EvidenceDigest)
+	}
+	if !slices.Equal(a.ResourceKeys, []string{repo, team}) {
+		t.Fatalf("snapshot resource keys = %q, want sorted canonical parents", a.ResourceKeys)
 	}
 }
 
@@ -313,9 +380,13 @@ func TestAuthorizeOwnedRevocation(t *testing.T) {
 	tests := []struct {
 		name   string
 		mutate func(*fakeStore)
+		keys   []string // defaults to [repo]
 		want   error
 	}{
 		{name: "broker-owned edge revocable without admin or reason"},
+		{name: "protected parent omitted", mutate: func(s *fakeStore) { s.evidence[repo] = fresh(guard.ProtectedTerraform) }, keys: []string{other}, want: guard.ErrProtectedTerraform},
+		{name: "unrelated parent supplied", keys: []string{other}, want: guard.ErrScopeMismatch},
+		{name: "unknown edge held", mutate: func(s *fakeStore) { delete(s.parents, edge) }, want: guard.ErrOwnershipUnknown},
 		{name: "preexisting edge kept", mutate: func(s *fakeStore) { s.edges[edge] = guard.Edge{Removable: true} }, want: guard.ErrUnsafeRevocation},
 		{name: "edge store error held", mutate: func(s *fakeStore) { s.edgeErr = errors.New("db down") }, want: guard.ErrOwnershipUnknown},
 		{name: "TF adopted edge held", mutate: func(s *fakeStore) { s.evidence[edge] = fresh(guard.ProtectedTerraform) }, want: guard.ErrProtectedTerraform},
@@ -330,7 +401,11 @@ func TestAuthorizeOwnedRevocation(t *testing.T) {
 			if tt.mutate != nil {
 				tt.mutate(s)
 			}
-			err := newGuard(t, s).AuthorizeOwnedRevocation(context.Background(), []string{repo}, edge)
+			keys := tt.keys
+			if keys == nil {
+				keys = []string{repo}
+			}
+			err := newGuard(t, s).AuthorizeOwnedRevocation(context.Background(), keys, edge)
 			if !errors.Is(err, tt.want) || (tt.want == nil) != (err == nil) {
 				t.Fatalf("err = %v, want %v", err, tt.want)
 			}
