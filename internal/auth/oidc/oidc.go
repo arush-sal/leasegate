@@ -33,6 +33,7 @@ type Config struct {
 
 // Client starts authorization-code flows and verifies ID tokens for one issuer.
 type Client struct {
+	issuer   string
 	oauth    oauth2.Config
 	verifier *gooidc.IDTokenVerifier
 }
@@ -66,6 +67,7 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 		scopes = []string{"email", "profile", "federated:id"} // Dex emits federated_claims only with federated:id
 	}
 	return &Client{
+		issuer: cfg.Issuer,
 		oauth: oauth2.Config{
 			ClientID: cfg.ClientID, ClientSecret: cfg.ClientSecret, RedirectURL: cfg.RedirectURL,
 			Endpoint: p.Endpoint(), Scopes: append([]string{gooidc.ScopeOpenID}, scopes...),
@@ -74,6 +76,9 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 		verifier: p.Verifier(&gooidc.Config{ClientID: cfg.ClientID}),
 	}, nil
 }
+
+// Issuer is the configured issuer; with a subject it is the immutable identity key.
+func (c *Client) Issuer() string { return c.issuer }
 
 // AuthStart generates fresh state, nonce and PKCE verifier and returns the
 // authorization request to redirect the user to.

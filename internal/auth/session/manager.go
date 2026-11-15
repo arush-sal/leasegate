@@ -1,0 +1,372 @@
+// Package session is LeaseGate's server-side session manager (ADR-0010).
+//
+// Login is OIDC code flow against Dex. A random pre-login cookie keys a
+// single-use auth_requests row (state, nonce, PKCE verifier); the callback
+// deletes that row, verifies the identity, applies the allow policy and only
+// then mints a brand new session token (never the pre-login one). Only SHA-256
+// hashes of tokens are stored. The CSRF token is HMAC(session token), so it can
+// be re-derived for the UI without being stored in clear.
+package session
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/arush-sal/leasegate/internal/auth/oidc"
+	authpolicy "github.com/arush-sal/leasegate/internal/auth/policy"
+	"github.com/arush-sal/leasegate/internal/domain"
+	"github.com/arush-sal/leasegate/internal/storage/postgres"
+	"github.com/arush-sal/leasegate/internal/storage/postgres/db"
+)
+
+// Config is config.Config.Session (an identical anonymous struct type).
+type Config = struct {
+	IdleTTL, AbsoluteTTL time.Duration
+	InsecureDevCookies   bool // dev + loopback PublicURL only
+}
+
+const authRequestTTL = 10 * time.Minute
+
+// CookieName and LoginCookieName name the session and pre-login cookies. __Host- needs Secure, so the
+// dev-only insecure mode drops the prefix with it.
+// CookieName is the session cookie name.
+func CookieName(insecureDev bool) string { return cookieName("leasegate_session", insecureDev) }
+
+// LoginCookieName is the pre-login cookie name.
+func LoginCookieName(insecureDev bool) string { return cookieName("leasegate_login", insecureDev) }
+
+func cookieName(n string, insecureDev bool) string {
+	if insecureDev {
+		return n
+	}
+	return "__Host-" + n
+}
+
+type authenticator interface {
+	Issuer() string
+	AuthStart() (oidc.AuthRequest, error)
+	Complete(ctx context.Context, ar oidc.AuthRequest, gotState, code string) (*oidc.Identity, error)
+}
+
+// Manager issues, validates and revokes sessions.
+type Manager struct {
+	st     *postgres.Store
+	oc     authenticator
+	pol    *authpolicy.Policy
+	cfg    Config
+	public *url.URL
+	now    func() time.Time
+}
+
+// NewManager builds a Manager. now defaults to time.Now.
+func NewManager(st *postgres.Store, oc *oidc.Client, pol *authpolicy.Policy, cfg Config, public *url.URL, now func() time.Time) *Manager {
+	return newManager(st, oc, pol, cfg, public, now)
+}
+
+func newManager(st *postgres.Store, oc authenticator, pol *authpolicy.Policy, cfg Config, public *url.URL, now func() time.Time) *Manager {
+	if now == nil {
+		now = time.Now
+	}
+	return &Manager{st: st, oc: oc, pol: pol, cfg: cfg, public: public, now: now}
+}
+
+// Routes registers GET /auth/login, GET /auth/callback and POST /auth/logout.
+func (m *Manager) Routes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /auth/login", m.login)
+	mux.HandleFunc("GET /auth/callback", m.callback)
+	mux.Handle("POST /auth/logout", m.RequireSession(m.RequireCSRF(http.HandlerFunc(m.logout))))
+}
+
+func hash(s string) []byte { h := sha256.Sum256([]byte(s)); return h[:] }
+
+func randToken() (string, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(b), nil
+}
+
+// csrfFor derives the CSRF token from the session token.
+func csrfFor(sessionToken string) string {
+	mac := hmac.New(sha256.New, []byte(sessionToken))
+	mac.Write([]byte("leasegate-csrf-v1"))
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+func writeErr(w http.ResponseWriter, status int, code domain.ErrorCode, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]string{"code": string(code), "message": msg})
+}
+
+func (m *Manager) setCookie(w http.ResponseWriter, name, val string, maxAge int) {
+	//nolint:gosec // Secure is false only in config-validated dev loopback mode.
+	http.SetCookie(w, &http.Cookie{Name: name, Value: val, Path: "/", MaxAge: maxAge, HttpOnly: true,
+		Secure: !m.cfg.InsecureDevCookies, SameSite: http.SameSiteLaxMode})
+}
+
+// safeReturnTo accepts only same-site absolute paths (no open redirect).
+func safeReturnTo(s string) string {
+	if !strings.HasPrefix(s, "/") || strings.HasPrefix(s, "//") || strings.ContainsAny(s, "\\\r\n\t") {
+		return "/"
+	}
+	return s
+}
+
+func (m *Manager) login(w http.ResponseWriter, r *http.Request) {
+	ar, err := m.oc.AuthStart()
+	tok, err2 := randToken()
+	if err != nil || err2 != nil {
+		writeErr(w, http.StatusInternalServerError, domain.ErrCodeInvalidRequest, "login unavailable")
+		return
+	}
+	now := m.now()
+	q := db.New(m.st.Pool)
+	_ = q.DeleteExpiredAuthRequests(r.Context(), now) // housekeeping; failure is harmless
+	if err := q.CreateAuthRequest(r.Context(), db.CreateAuthRequestParams{TokenHash: hash(tok), State: ar.State, Nonce: ar.Nonce,
+		Verifier: ar.Verifier, ReturnTo: safeReturnTo(r.URL.Query().Get("return_to")), ExpiresAt: now.Add(authRequestTTL)}); err != nil {
+		slog.Error("auth request insert", "err", err)
+		writeErr(w, http.StatusInternalServerError, domain.ErrCodeInvalidRequest, "login unavailable")
+		return
+	}
+	m.setCookie(w, LoginCookieName(m.cfg.InsecureDevCookies), tok, int(authRequestTTL/time.Second))
+	http.Redirect(w, r, ar.URL, http.StatusFound)
+}
+
+func (m *Manager) callback(w http.ResponseWriter, r *http.Request) {
+	lc, err := r.Cookie(LoginCookieName(m.cfg.InsecureDevCookies))
+	if err != nil || lc.Value == "" {
+		writeErr(w, http.StatusBadRequest, domain.ErrCodeInvalidRequest, "login not started or already used")
+		return
+	}
+	m.setCookie(w, LoginCookieName(m.cfg.InsecureDevCookies), "", -1)
+	q := db.New(m.st.Pool)
+	// Deleting on read makes the callback single-use, even when later checks fail.
+	row, err := q.ConsumeAuthRequest(r.Context(), db.ConsumeAuthRequestParams{TokenHash: hash(lc.Value), Now: m.now()})
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, domain.ErrCodeInvalidRequest, "login not started or already used")
+		return
+	}
+	qv := r.URL.Query()
+	id, err := m.oc.Complete(r.Context(), oidc.AuthRequest{State: row.State, Nonce: row.Nonce, Verifier: row.Verifier}, qv.Get("state"), qv.Get("code"))
+	if err != nil {
+		slog.Warn("oidc login failed", "err", err)
+		writeErr(w, http.StatusBadRequest, domain.ErrCodeInvalidRequest, "login failed")
+		return
+	}
+	d := m.pol.Evaluate(r.Context(), id)
+	if !d.Allowed {
+		slog.Warn("login denied", "email", id.Email, "reason", d.Reason)
+		writeErr(w, http.StatusForbidden, domain.ErrCodeNotAuthorized, "not permitted to use LeaseGate")
+		return
+	}
+	ident, err := q.UpsertIdentity(r.Context(), db.UpsertIdentityParams{Issuer: m.oc.Issuer(), Subject: id.Subject,
+		UpstreamSubject: nonEmpty(id.UpstreamSubject), ConnectorID: id.Connector, Email: id.Email, VerifiedDomain: nonEmpty(id.HostedDomain)})
+	if err != nil {
+		slog.Error("identity upsert", "err", err)
+		writeErr(w, http.StatusInternalServerError, domain.ErrCodeInvalidRequest, "login unavailable")
+		return
+	}
+	if ident.Status != "active" {
+		writeErr(w, http.StatusForbidden, domain.ErrCodeNotAuthorized, "identity disabled")
+		return
+	}
+	tok, _, err := m.Issue(r.Context(), q, ident.ID, d)
+	if err != nil {
+		slog.Error("session issue", "err", err)
+		writeErr(w, http.StatusInternalServerError, domain.ErrCodeInvalidRequest, "login unavailable")
+		return
+	}
+	m.setCookie(w, CookieName(m.cfg.InsecureDevCookies), tok, int(m.cfg.AbsoluteTTL/time.Second))
+	http.Redirect(w, r, row.ReturnTo, http.StatusFound)
+}
+
+func nonEmpty(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
+func rolesFor(d authpolicy.Decision) []domain.Role {
+	var r []domain.Role
+	if d.Requester {
+		r = append(r, domain.RoleRequester)
+	}
+	for _, x := range []struct {
+		on bool
+		r  domain.Role
+	}{{d.Approver, domain.RoleApprover}, {d.Admin, domain.RoleAdmin}, {d.Auditor, domain.RoleAuditor}, {d.SelfApprover, domain.RoleSelfApprover}} {
+		if x.on {
+			r = append(r, x.r)
+		}
+	}
+	return r
+}
+
+func roleStrings(r []domain.Role) []string {
+	out := make([]string, len(r))
+	for i, x := range r {
+		out[i] = string(x)
+	}
+	return out
+}
+
+// Issue creates a session for identityID with the roles of d and returns the
+// raw session token (cookie value) and CSRF token. Tokens are random and new
+// on every call; only their hashes are stored.
+func (m *Manager) Issue(ctx context.Context, q *db.Queries, identityID uuid.UUID, d authpolicy.Decision) (cookie, csrf string, err error) {
+	if cookie, err = randToken(); err != nil {
+		return "", "", err
+	}
+	csrf = csrfFor(cookie)
+	now := m.now()
+	abs := now.Add(m.cfg.AbsoluteTTL)
+	groups := d.Groups
+	if groups == nil {
+		groups = []string{}
+	}
+	_, err = q.CreateSession(ctx, db.CreateSessionParams{TokenHash: hash(cookie), CsrfHash: hash(csrf), IdentityID: identityID,
+		Roles: roleStrings(rolesFor(d)), Groups: groups, GroupsVerifiedAt: &now,
+		IdleExpiresAt: earlier(now.Add(m.cfg.IdleTTL), abs), AbsoluteExpiresAt: abs, Now: now})
+	return cookie, csrf, err
+}
+
+type csrfCtxKey struct{}
+
+var csrfKey csrfCtxKey
+
+func earlier(a, b time.Time) time.Time {
+	if b.Before(a) {
+		return b
+	}
+	return a
+}
+
+// CSRFToken returns the CSRF token of the request's session ("" without one).
+func (m *Manager) CSRFToken(ctx context.Context) string {
+	s, _ := ctx.Value(csrfKey).(string)
+	return s
+}
+
+// RequireSession authenticates the request or answers 401 NOT_AUTHORIZED. A
+// session whose group data is older than the policy cache TTL is re-evaluated
+// first: lost privileges are dropped (and persisted), and a user who no longer
+// passes the allow policy loses the session.
+func (m *Manager) RequireSession(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		deny := func() { writeErr(w, http.StatusUnauthorized, domain.ErrCodeNotAuthorized, "authentication required") }
+		c, err := r.Cookie(CookieName(m.cfg.InsecureDevCookies))
+		if err != nil || c.Value == "" {
+			deny()
+			return
+		}
+		ctx, q, now := r.Context(), db.New(m.st.Pool), m.now()
+		s, err := q.GetSessionByTokenHash(ctx, hash(c.Value))
+		if errors.Is(err, pgx.ErrNoRows) {
+			deny()
+			return
+		} else if err != nil {
+			slog.Error("session lookup", "err", err)
+			writeErr(w, http.StatusInternalServerError, domain.ErrCodeInvalidRequest, "session lookup failed")
+			return
+		}
+		if s.RevokedAt != nil || !now.Before(s.IdleExpiresAt) || !now.Before(s.AbsoluteExpiresAt) || s.IdentityStatus != "active" {
+			deny()
+			return
+		}
+		roles, groups, verified := s.Roles, s.Groups, s.GroupsVerifiedAt
+		if verified == nil || now.Sub(*verified) > m.pol.CacheTTL() {
+			d := m.pol.Evaluate(ctx, &oidc.Identity{Subject: s.Subject, Email: s.Email, Connector: s.ConnectorID,
+				HostedDomain: deref(s.VerifiedDomain), UpstreamSubject: deref(s.UpstreamSubject)})
+			if !d.Allowed {
+				_ = q.RevokeSession(ctx, db.RevokeSessionParams{Now: now, ID: s.ID})
+				deny()
+				return
+			}
+			roles, groups, verified = roleStrings(rolesFor(d)), append([]string{}, d.Groups...), &now
+			if err := q.UpdateSessionRoles(ctx, db.UpdateSessionRolesParams{ID: s.ID, Roles: roles, Groups: groups, GroupsVerifiedAt: verified}); err != nil {
+				slog.Error("session role refresh", "err", err)
+				writeErr(w, http.StatusInternalServerError, domain.ErrCodeInvalidRequest, "session refresh failed")
+				return
+			}
+		}
+		if err := q.TouchSession(ctx, db.TouchSessionParams{ID: s.ID, Now: now, IdleExpiresAt: now.Add(m.cfg.IdleTTL)}); err != nil {
+			slog.Error("session touch", "err", err)
+		}
+		p := Principal{SessionID: s.ID, IdentityID: s.IdentityID, Issuer: s.Issuer, Subject: s.Subject, Email: s.Email, Groups: groups}
+		for _, x := range roles {
+			if slices.Contains(domain.Roles, domain.Role(x)) {
+				p.Roles = append(p.Roles, domain.Role(x))
+			}
+		}
+		if verified != nil {
+			p.GroupsVerifiedAt = *verified
+		}
+		ctx = context.WithValue(WithPrincipal(ctx, p), csrfKey, csrfFor(c.Value))
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+func deref(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
+// RequireCSRF must sit inside RequireSession. Unsafe methods need a same-origin
+// request (http.CrossOriginProtection) and X-CSRF-Token equal to the session's token.
+func (m *Manager) RequireCSRF(next http.Handler) http.Handler {
+	cop := http.NewCrossOriginProtection()
+	if m.public != nil {
+		_ = cop.AddTrustedOrigin(m.public.Scheme + "://" + m.public.Host)
+	}
+	cop.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeErr(w, http.StatusForbidden, domain.ErrCodeNotAuthorized, "cross-origin request rejected")
+	}))
+	return cop.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet, http.MethodHead, http.MethodOptions:
+			next.ServeHTTP(w, r)
+			return
+		}
+		want := m.CSRFToken(r.Context())
+		got := r.Header.Get("X-CSRF-Token")
+		if want == "" || got == "" || subtle.ConstantTimeCompare([]byte(got), []byte(want)) != 1 {
+			writeErr(w, http.StatusForbidden, domain.ErrCodeNotAuthorized, "missing or invalid CSRF token")
+			return
+		}
+		next.ServeHTTP(w, r)
+	}))
+}
+
+func (m *Manager) logout(w http.ResponseWriter, r *http.Request) {
+	p, ok := FromContext(r.Context())
+	if !ok {
+		writeErr(w, http.StatusUnauthorized, domain.ErrCodeNotAuthorized, "authentication required")
+		return
+	}
+	if err := db.New(m.st.Pool).RevokeSession(r.Context(), db.RevokeSessionParams{Now: m.now(), ID: p.SessionID}); err != nil {
+		writeErr(w, http.StatusInternalServerError, domain.ErrCodeInvalidRequest, "logout failed")
+		return
+	}
+	m.setCookie(w, CookieName(m.cfg.InsecureDevCookies), "", -1)
+	w.WriteHeader(http.StatusNoContent)
+}
