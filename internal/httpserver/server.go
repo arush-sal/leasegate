@@ -1,4 +1,5 @@
-// Package httpserver is the minimal Phase 0 HTTP surface: version, health and the optional SPA.
+// Package httpserver is the public HTTP surface shared by every binary: security headers, the
+// probes, the optional SPA, and the mount points for the API (/api/) and auth (/auth/) handlers.
 package httpserver
 
 import (
@@ -12,13 +13,20 @@ import (
 	"time"
 )
 
-// Config carries build identity and the optional UI assets (nil in headless builds).
+// Config carries build identity, the optional UI assets (nil in headless builds) and the backend handlers.
 type Config struct {
 	Version, Commit, UIMode string
 	UI                      fs.FS
 	// StaticOnly (leasegate-web) mounts only the probe endpoints; /api and /auth fail with the reserved 404.
 	StaticOnly bool
+	// API serves /api/ (internal/api, authenticated); Auth serves /auth/ (session manager). Nil = reserved 404.
+	API, Auth http.Handler
+	// Ready replaces the default always-ok readiness probe (observability.Health.Ready).
+	Ready http.Handler
 }
+
+// PublicRoutes are the only unauthenticated routes (OpenAPI `security: []`).
+func PublicRoutes() []string { return []string{"GET /health/live", "GET /health/ready"} }
 
 // NewServer returns an http.Server with the timeouts shared by every LeaseGate binary.
 func NewServer(addr string, h http.Handler) *http.Server {
@@ -50,25 +58,27 @@ func isReserved(p string) bool {
 	return false
 }
 
-type versionInfo struct {
-	Version string `json:"version"`
-	Commit  string `json:"commit"`
-	UI      string `json:"ui"`
-}
-
 // New returns the handler tree. API and health responses do not depend on Config.UI.
+// /api/v1/version moved into the API (authenticated); /metrics is never mounted here.
 func New(c Config) http.Handler {
 	mux := http.NewServeMux()
 	if !c.StaticOnly {
-		mux.HandleFunc("GET /api/v1/version", func(w http.ResponseWriter, _ *http.Request) {
-			writeJSON(w, http.StatusOK, versionInfo{c.Version, c.Commit, c.UIMode})
-		})
+		if c.API != nil {
+			mux.Handle("/api/", c.API)
+		}
+		if c.Auth != nil {
+			mux.Handle("/auth/", c.Auth)
+		}
 	}
-	ok := func(w http.ResponseWriter, _ *http.Request) {
+	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
+	ready := http.Handler(ok)
+	if c.Ready != nil {
+		ready = c.Ready
 	}
-	mux.HandleFunc("GET /health/live", ok)
-	mux.HandleFunc("GET /health/ready", ok) // ponytail: no dependencies yet; wire DB/Dex checks in Phase 1
+	mux.Handle("GET /health/live", ok)
+	mux.Handle("GET /health/ready", ready)
 
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -96,7 +106,7 @@ func New(c Config) http.Handler {
 
 func notFound(w http.ResponseWriter, p string) {
 	if p == "/api" || strings.HasPrefix(p, "/api/") || p == "/auth" || strings.HasPrefix(p, "/auth/") {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "NOT_FOUND"})
+		writeJSON(w, http.StatusNotFound, map[string]string{"code": "NOT_FOUND", "message": "not found"})
 		return
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")

@@ -26,15 +26,19 @@ func get(h http.Handler, method, path string) *httptest.ResponseRecorder {
 
 func body(r *httptest.ResponseRecorder) string { b, _ := io.ReadAll(r.Body); return string(b) }
 
-// Parity: API and health bodies are byte-identical in every build mode. The version
-// endpoint legitimately reports the mode, so it is compared with that value fixed.
+// fakeAPI stands in for internal/api: it answers every /api path with a fixed body.
+var fakeAPI = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusUnauthorized, map[string]string{"code": "NOT_AUTHORIZED", "path": r.URL.Path})
+})
+
+// Parity: API and health bodies are byte-identical in every build mode.
 func TestParityAPIAndHealth(t *testing.T) {
-	h := New(Config{Version: "v", Commit: "c", UIMode: "X"})
+	h := New(Config{Version: "v", Commit: "c", UIMode: "X", API: fakeAPI})
 	for path, want := range map[string]string{
-		"/api/v1/version": `{"version":"v","commit":"c","ui":"X"}` + "\n",
+		"/api/v1/version": `{"code":"NOT_AUTHORIZED","path":"/api/v1/version"}` + "\n",
 		"/health/live":    `{"status":"ok"}` + "\n",
 		"/health/ready":   `{"status":"ok"}` + "\n",
-		"/api/v1/nope":    `{"error":"NOT_FOUND"}` + "\n",
+		"/api/v1/nope":    `{"code":"NOT_AUTHORIZED","path":"/api/v1/nope"}` + "\n",
 	} {
 		if got := body(get(h, "GET", path)); got != want {
 			t.Errorf("%s = %q, want %q", path, got, want)
@@ -43,7 +47,7 @@ func TestParityAPIAndHealth(t *testing.T) {
 	// UI-on vs UI-off: distinct handlers in every build mode (fixture), plus the real webui FS.
 	ui, _ := webui.FS()
 	for name, fsys := range map[string]fs.FS{"fixture": fixture, "webui": ui} {
-		uiH := New(Config{Version: "v", Commit: "c", UIMode: "X", UI: fsys})
+		uiH := New(Config{Version: "v", Commit: "c", UIMode: "X", UI: fsys, API: fakeAPI})
 		for _, p := range []string{"/api/v1/version", "/health/live", "/health/ready", "/api/v1/nope"} {
 			a, b := get(uiH, "GET", p), get(h, "GET", p)
 			if body(a) != body(b) || a.Code != b.Code || a.Header().Get("Content-Type") != b.Header().Get("Content-Type") ||
@@ -187,5 +191,40 @@ func TestNewServerTimeouts(t *testing.T) {
 	s := NewServer(":0", http.NotFoundHandler())
 	if s.ReadHeaderTimeout == 0 || s.ReadTimeout == 0 || s.WriteTimeout == 0 || s.IdleTimeout == 0 {
 		t.Errorf("timeouts unset: %+v", s)
+	}
+}
+
+// Without an API handler every /api path is the reserved JSON 404 (deny by default);
+// the body follows the OpenAPI Error schema.
+func TestNoAPIHandlerIsReserved404(t *testing.T) {
+	h := New(Config{Version: "v", UI: fixture})
+	for _, p := range []string{"/api/v1/version", "/api/v1/requests", "/auth/login"} {
+		r := get(h, "GET", p)
+		if r.Code != 404 || body(r) != `{"code":"NOT_FOUND","message":"not found"}`+"\n" {
+			t.Errorf("%s = %d %q", p, r.Code, body(r))
+		}
+	}
+}
+
+func TestMountsAuthAndReady(t *testing.T) {
+	auth := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
+	ready := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) })
+	h := New(Config{Auth: auth, Ready: ready, API: fakeAPI})
+	if r := get(h, "GET", "/auth/login"); r.Code != http.StatusTeapot {
+		t.Errorf("/auth/login = %d", r.Code)
+	}
+	if r := get(h, "GET", "/health/ready"); r.Code != http.StatusServiceUnavailable {
+		t.Errorf("/health/ready = %d", r.Code)
+	}
+	// StaticOnly never mounts them.
+	s := New(Config{Auth: auth, API: fakeAPI, StaticOnly: true})
+	if r := get(s, "GET", "/auth/login"); r.Code != 404 {
+		t.Errorf("static-only /auth = %d", r.Code)
+	}
+	if r := get(s, "GET", "/api/v1/me"); r.Code != 404 {
+		t.Errorf("static-only /api = %d", r.Code)
+	}
+	if r := get(h, "GET", "/metrics"); r.Code != 404 {
+		t.Errorf("/metrics on public mux = %d", r.Code)
 	}
 }
