@@ -3,6 +3,7 @@ package jobs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -11,15 +12,16 @@ import (
 
 	"github.com/arush-sal/leasegate/internal/audit"
 	"github.com/arush-sal/leasegate/internal/domain"
+	"github.com/arush-sal/leasegate/internal/providers"
 	"github.com/arush-sal/leasegate/internal/storage/postgres"
 	"github.com/arush-sal/leasegate/internal/storage/postgres/db"
 )
 
 // ReconcileResult counts what one reconcile pass did.
 type ReconcileResult struct {
-	Overdue, AtRisk                  []uuid.UUID
-	Expired, Revokes, Recovered      int
-	InvitesExpired, DeadLettersSaved int64
+	Overdue, AtRisk                    []uuid.UUID
+	Expired, Revokes, Recovered, Drift int
+	InvitesExpired, DeadLettersSaved   int64
 }
 
 // holdReasons mark grants that need a human: reconcile never re-enqueues
@@ -50,7 +52,8 @@ SELECT id, kind, args, coalesce(to_jsonb(errors), '[]'::jsonb), finalized_at FRO
 ON CONFLICT (river_job_id) DO NOTHING`
 
 // Reconcile runs one pass in spec 8.3 order: overdue detector, expired owned
-// grants, in-flight operations, pending invites, then the dead-letter sweep.
+// grants, in-flight operations, pending invites, the dead-letter sweep, then
+// the read-only provider drift scan.
 // Every step runs even if an earlier one failed; errors are joined.
 func (w *Worker) Reconcile(ctx context.Context, c *river.Client[pgx.Tx]) (ReconcileResult, error) {
 	var r ReconcileResult
@@ -67,6 +70,8 @@ func (w *Worker) Reconcile(ctx context.Context, c *river.Client[pgx.Tx]) (Reconc
 	r.InvitesExpired, err = w.expireInvites(ctx, c)
 	errs = append(errs, err)
 	r.DeadLettersSaved, err = w.ArchiveDiscarded(ctx)
+	errs = append(errs, err)
+	r.Drift, err = w.ProviderDrift(ctx)
 	errs = append(errs, err)
 	return r, errors.Join(errs...)
 }
@@ -264,4 +269,49 @@ func (w *Worker) ArchiveDiscarded(ctx context.Context) (int64, error) {
 // replay (the API filters them), this deletes them.
 func (w *Worker) SweepIdempotencyKeys(ctx context.Context) (int64, error) {
 	return w.q().SweepExpiredIdempotencyKeys(ctx, w.now())
+}
+
+// ProviderDrift records each provider's read-only Reconcile findings (spec
+// 9.5: broker-owned objects changed out of band) as OPEN drift events for
+// manual review, once per (edge, kind) while one is open. It never writes to
+// a provider and never restores or deletes anything. Scopes fail
+// independently; it returns the number of new events.
+func (w *Worker) ProviderDrift(ctx context.Context) (int, error) {
+	scopes, err := w.q().ApprovedScopes(ctx)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	var errs []error
+	for _, s := range scopes {
+		p := w.Providers[domain.ProviderKind(s.Provider)]
+		if p == nil {
+			continue
+		}
+		diffs, err := p.Reconcile(ctx, providers.Scope{Provider: domain.ProviderKind(s.Provider), ScopeKey: s.ScopeKey})
+		if err != nil {
+			errs = append(errs, fmt.Errorf("reconcile %s/%s: %w", s.Provider, s.ScopeKey, err))
+			continue
+		}
+		err = w.Store.InTx(ctx, func(ctx context.Context, _ pgx.Tx, q *db.Queries) error {
+			for _, d := range diffs {
+				open, err := q.OpenDriftExists(ctx, db.OpenDriftExistsParams{Provider: s.Provider, EdgeKey: d.EdgeKey, Kind: d.Kind})
+				if err != nil || open {
+					if err != nil {
+						return err
+					}
+					continue
+				}
+				if err := q.InsertDriftEvent(ctx, db.InsertDriftEventParams{Provider: s.Provider, EdgeKey: d.EdgeKey, Kind: d.Kind,
+					Expected: jsonb(d.Expected.Attributes), Observed: jsonb(d.Observed.Attributes)}); err != nil {
+					return err
+				}
+				n++
+				w.log().Error("provider drift; manual review required", "provider", s.Provider, "key", d.EdgeKey, "kind", d.Kind)
+			}
+			return nil
+		})
+		errs = append(errs, err)
+	}
+	return n, errors.Join(errs...)
 }

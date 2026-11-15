@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"maps"
 
 	"github.com/jackc/pgx/v5"
 
@@ -15,7 +16,8 @@ import (
 
 // Discover refreshes every approved scope (ADR-0012): it upserts discovered
 // resources and edges and, for each non-edge resource, the tag observation
-// (tag_protected, tag_evidence, observed_at). It never writes
+// (tag_protected, tag_evidence, observed_at), and stores the provider's
+// review metadata (resources.metadata, plus "scope"). It never writes
 // admin_selection. A resource that stops being discovered keeps its old
 // observed_at, so the guard TTL turns it stale and every mutation on it fails
 // closed. Scopes fail independently; errors are joined.
@@ -52,8 +54,13 @@ func (w *Worker) discoverScope(ctx context.Context, s db.ApprovedProviderScope) 
 			if parents == nil {
 				parents = []string{}
 			}
+			meta := maps.Clone(r.Metadata)
+			if meta == nil {
+				meta = map[string]string{}
+			}
+			meta["scope"] = s.ScopeKey
 			row, err := q.UpsertResource(ctx, db.UpsertResourceParams{Provider: s.Provider, Key: r.Key, Kind: r.Kind,
-				ParentKeys: parents, ProviderIds: jsonb(r.ProviderIDs), Metadata: jsonb(map[string]string{"scope": s.ScopeKey})})
+				ParentKeys: parents, ProviderIds: jsonb(r.ProviderIDs), Metadata: jsonb(meta)})
 			if err != nil {
 				return fmt.Errorf("%s: %w", r.Key, err)
 			}

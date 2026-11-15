@@ -114,6 +114,28 @@ linked into the `./cmd/... ./internal/... ./policies/... ./migrations/...` set, 
 | `github.com/munnerz/goautoneg` | v0.0.0-20191010083416-a7dc8b61c822 | BSD-3-Clause | linked (promhttp) | Notice + license text | Yes | OK | Low | None |
 | `golang.org/x/time` | v0.16.0 | BSD-3-Clause | required in go.mod, not yet imported (W1 rate limiter) | Notice when linked | Yes | OK | Low | Re-run inventory when imported |
 
+Phase 2 workstream A additions (2026-11-15; licenses read from the module cache LICENSE/NOTICE files):
+the AWS SDK for Go v2 (`service/iam`, `config` and their dependencies), linked through `internal/providers/awsiam`
+and `cmd/leasegate` (worker). `service/sts` is linked only as a dependency of the default credential chain.
+
+| Component | Version | License (SPDX) | Distributed as | Obligations | BSL now | GPLv3 at CD | Risk | Action |
+|---|---|---|---|---|---|---|---|---|
+| `github.com/aws/aws-sdk-go-v2` | v1.48.0 | Apache-2.0 (+ BSD-3-Clause vendored `internal/sync/singleflight`) | linked (AWS IAM adapter, worker) | Notice + license text + **NOTICE file** | Yes | OK | Low | Preserve NOTICE |
+| `github.com/aws/aws-sdk-go-v2/config` | v1.33.18 | Apache-2.0 | linked (AWS IAM adapter, worker) | Notice + license text | Yes | OK | Low | None |
+| `github.com/aws/aws-sdk-go-v2/credentials` | v1.21.0 | Apache-2.0 | linked (AWS IAM adapter, worker) | Notice + license text | Yes | OK | Low | None |
+| `github.com/aws/aws-sdk-go-v2/feature/ec2/imds` | v1.20.9 | Apache-2.0 | linked (AWS IAM adapter, worker) | Notice + license text | Yes | OK | Low | None |
+| `github.com/aws/aws-sdk-go-v2/internal/configsources` | v1.5.12 | Apache-2.0 | linked (AWS IAM adapter, worker) | Notice + license text | Yes | OK | Low | None |
+| `github.com/aws/aws-sdk-go-v2/internal/endpoints/v2` | v2.8.12 | Apache-2.0 | linked (AWS IAM adapter, worker) | Notice + license text | Yes | OK | Low | None |
+| `github.com/aws/aws-sdk-go-v2/internal/v4a` | v1.5.12 | Apache-2.0 | linked (AWS IAM adapter, worker) | Notice + license text | Yes | OK | Low | None |
+| `github.com/aws/aws-sdk-go-v2/service/iam` | v1.66.0 | Apache-2.0 | linked (AWS IAM adapter, worker) | Notice + license text | Yes | OK | Low | None |
+| `github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding` | v1.13.25 | Apache-2.0 | linked (AWS IAM adapter, worker) | Notice + license text | Yes | OK | Low | None |
+| `github.com/aws/aws-sdk-go-v2/service/internal/presigned-url` | v1.14.12 | Apache-2.0 | linked (AWS IAM adapter, worker) | Notice + license text | Yes | OK | Low | None |
+| `github.com/aws/aws-sdk-go-v2/service/signin` | v1.13.1 | Apache-2.0 | linked (AWS IAM adapter, worker) | Notice + license text | Yes | OK | Low | None |
+| `github.com/aws/aws-sdk-go-v2/service/sso` | v1.39.5 | Apache-2.0 | linked (AWS IAM adapter, worker) | Notice + license text | Yes | OK | Low | None |
+| `github.com/aws/aws-sdk-go-v2/service/ssooidc` | v1.44.5 | Apache-2.0 | linked (AWS IAM adapter, worker) | Notice + license text | Yes | OK | Low | None |
+| `github.com/aws/aws-sdk-go-v2/service/sts` | v1.52.0 | Apache-2.0 | linked (AWS IAM adapter, worker) | Notice + license text | Yes | OK | Low | None |
+| `github.com/aws/smithy-go` | v1.28.9 | Apache-2.0 (+ BSD-3-Clause vendored `internal/sync/singleflight`, `stdlib` json) | linked (AWS IAM adapter, worker) | Notice + license text + **NOTICE file** | Yes | OK | Low | Preserve NOTICE |
+
 `golang.org/x/oauth2/google` (W2 directory client) is a package of the already-listed `golang.org/x/oauth2`
 module; importing it will add `cloud.google.com/go/compute/metadata` (Apache-2.0) to the linked set: re-run
 the inventory then. No copyleft or unknown licence was added in Phase 1 Step F.

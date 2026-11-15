@@ -5,18 +5,24 @@
 // proof of least privilege: anything it cannot decide is UNVERIFIED_SCOPE and
 // needs explicit approver acknowledgment. It imports no AWS SDK.
 //
-// Phase 2 contract: the signatures below are frozen for workstreams A (owner,
-// implements), B (API/policy) and C (UI via OpenAPI). The stub fails closed.
+// The signatures are the frozen Phase 2 contract for workstreams A (owner),
+// B (API/policy) and C (UI via OpenAPI).
 package iampolicy
 
 import (
 	"context"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
 )
 
 // AnalyzerVersion is part of every Analysis digest: a new analyzer invalidates
 // earlier acknowledgments instead of silently reusing them.
-const AnalyzerVersion = "0-stub"
+const AnalyzerVersion = "1"
 
 // MaxDocumentChars is the AWS customer managed policy limit (non-whitespace characters).
 const MaxDocumentChars = 6144
@@ -24,7 +30,6 @@ const MaxDocumentChars = 6144
 // Errors.
 var (
 	ErrInvalidDocument = errors.New("iampolicy: invalid policy document")
-	ErrNotImplemented  = errors.New("iampolicy: not implemented")
 )
 
 // Statement is one parsed statement; single-string forms are normalized to slices.
@@ -51,8 +56,15 @@ type Document struct {
 // Principal/NotPrincipal, Effect Allow|Deny, Action xor NotAction, Resource xor
 // NotResource. Errors wrap ErrInvalidDocument.
 func Parse(doc string) (Document, error) {
-	_ = doc // stub
-	return Document{}, ErrNotImplemented
+	stmts, canonical, err := parse(doc, false)
+	if err != nil {
+		return Document{}, err
+	}
+	d := Document{Version: version, Canonical: canonical, Hash: hashOf(canonical)}
+	for _, r := range stmts {
+		d.Statements = append(d.Statements, r.Statement)
+	}
+	return d, nil
 }
 
 // WarningCode classifies an analysis finding.
@@ -107,9 +119,122 @@ type Analysis struct {
 
 // Analyze summarizes d and flags broader or uncertain scope.
 func Analyze(d Document, req *Requested) Analysis {
-	_ = req // stub
-	return Analysis{AnalyzerVersion: AnalyzerVersion, DocumentHash: d.Hash, RequiresAck: true,
-		Warnings: []Warning{{Code: WarnUnverifiedScope, Statement: -1, Detail: "analyzer not implemented"}}}
+	a := Analysis{AnalyzerVersion: AnalyzerVersion, DocumentHash: d.Hash, Services: []ServiceSummary{}, Resources: []string{},
+		Warnings: []Warning{}}
+	if len(d.Statements) == 0 {
+		a.Warnings = append(a.Warnings, Warning{Code: WarnUnverifiedScope, Statement: -1, Detail: "no parsed policy statements"})
+	}
+	services := map[string]*ServiceSummary{}
+	for i, s := range d.Statements {
+		warn := func(c WarningCode, format string, args ...any) {
+			a.Warnings = append(a.Warnings, Warning{Code: c, Statement: i, Detail: fmt.Sprintf(format, args...)})
+		}
+		if s.Effect != "Allow" {
+			warn(WarnDenyStatement, "explicit deny (advisory; never widens access)")
+			continue
+		}
+		for _, act := range s.Actions {
+			act = strings.ToLower(act)
+			svc, _, ok := strings.Cut(act, ":")
+			if !ok {
+				svc = "*"
+			}
+			if services[svc] == nil {
+				services[svc] = &ServiceSummary{Service: svc}
+			}
+			services[svc].Actions = append(services[svc].Actions, act)
+			services[svc].Wildcard = services[svc].Wildcard || wild(act)
+		}
+		a.Resources = append(a.Resources, s.Resources...)
+		if len(s.NotActions) > 0 {
+			warn(WarnNotAction, "NotAction allows every action except %v", s.NotActions)
+		}
+		if len(s.NotResources) > 0 {
+			warn(WarnNotResource, "NotResource allows every resource except %v", s.NotResources)
+		}
+		if w := slices.IndexFunc(s.Actions, wild); w >= 0 {
+			warn(WarnWildcardAction, "action %q has a wildcard", s.Actions[w])
+		}
+		if w := slices.IndexFunc(s.Resources, wild); w >= 0 {
+			warn(WarnWildcardResource, "resource %q has a wildcard", s.Resources[w])
+		}
+		if s.HasConditions {
+			warn(WarnConditionUnverified, "conditions are not evaluated by static analysis")
+		}
+		if req != nil {
+			if what := broader(s, req); what != "" {
+				warn(WarnBroaderThanRequested, "%s not within the requested scope", what)
+			}
+		}
+		if e := escalation(s); e != "" {
+			warn(WarnPrivilegeEscalation, "allows %s", e)
+		}
+	}
+	for _, k := range slices.Sorted(maps.Keys(services)) {
+		sv := services[k]
+		slices.Sort(sv.Actions)
+		sv.Actions = slices.Compact(sv.Actions)
+		a.Services = append(a.Services, *sv)
+	}
+	slices.Sort(a.Resources)
+	a.Resources = slices.Compact(a.Resources)
+	for _, w := range a.Warnings {
+		a.RequiresAck = a.RequiresAck || w.Code != WarnDenyStatement
+	}
+	a.Digest = digest(a)
+	return a
+}
+
+// privilegeEscalation are actions that let a principal widen its own access
+// (lower case). Not exhaustive: the analysis is advisory (spec 9.2.3).
+var privilegeEscalation = []string{"iam:attachuserpolicy", "iam:attachgrouppolicy", "iam:attachrolepolicy",
+	"iam:putuserpolicy", "iam:putgrouppolicy", "iam:putrolepolicy", "iam:createpolicyversion", "iam:setdefaultpolicyversion",
+	"iam:passrole", "iam:createaccesskey", "iam:createloginprofile", "iam:updateloginprofile", "iam:addusertogroup",
+	"iam:updateassumerolepolicy", "iam:putuserpermissionsboundary", "iam:deleteuserpermissionsboundary",
+	"iam:putrolepermissionsboundary", "iam:deleterolepermissionsboundary"}
+
+func coveredBy(patterns []string, s string) bool {
+	return slices.ContainsFunc(patterns, func(p string) bool { return covers(strings.ToLower(p), s) })
+}
+
+func escalation(s Statement) string {
+	for _, e := range privilegeEscalation {
+		if (len(s.Actions) > 0 && coveredBy(s.Actions, e)) || (len(s.NotActions) > 0 && !coveredBy(s.NotActions, e)) {
+			return e
+		}
+	}
+	return ""
+}
+
+// broader names the first part of s not provably within req ("" when all is).
+func broader(s Statement, req *Requested) string {
+	switch {
+	case len(s.NotActions) > 0:
+		return "NotAction"
+	case len(s.NotResources) > 0:
+		return "NotResource"
+	}
+	for _, act := range s.Actions {
+		if !coveredBy(req.Actions, strings.ToLower(act)) {
+			return fmt.Sprintf("action %q", act)
+		}
+	}
+	for _, r := range s.Resources {
+		if !slices.ContainsFunc(req.Resources, func(q string) bool { return covers(q, r) }) {
+			return fmt.Sprintf("resource %q", r)
+		}
+	}
+	return ""
+}
+
+// digest is "sha256:<hex>" over v's deterministic JSON; callers clear their
+// own Digest field first.
+func digest(v any) string {
+	b, err := json.Marshal(v, json.Deterministic(true))
+	if err != nil {
+		panic(fmt.Sprintf("iampolicy: digest: %v", err)) // plain data types: cannot fail
+	}
+	return hashOf(string(b))
 }
 
 // SimulationResult is one advisory simulator answer (SimulateCustomPolicy).
@@ -128,8 +253,35 @@ type Simulator interface {
 // fails, SIMULATOR_DENIED for summarized actions the simulator denies. It
 // never clears a.RequiresAck and is not part of a.Digest.
 func Simulate(ctx context.Context, s Simulator, d Document, a Analysis) []Warning {
-	_, _, _, _ = ctx, s, d, a // stub
-	return []Warning{{Code: WarnSimulatorUnavailable, Statement: -1, Detail: "simulator not implemented"}}
+	var actions []string
+	for _, sv := range a.Services {
+		for _, act := range sv.Actions {
+			if !wild(act) {
+				actions = append(actions, act)
+			}
+		}
+	}
+	unavailable := func(why string) []Warning {
+		return []Warning{{Code: WarnSimulatorUnavailable, Statement: -1, Detail: why}}
+	}
+	switch {
+	case s == nil:
+		return unavailable("no simulator configured")
+	case len(actions) == 0:
+		return unavailable("no concrete actions to simulate")
+	}
+	res, err := s.SimulateCustomPolicy(ctx, d.Canonical, actions, a.Resources)
+	if err != nil {
+		return unavailable(err.Error())
+	}
+	var out []Warning
+	for _, r := range res {
+		if r.Decision != "allowed" {
+			out = append(out, Warning{Code: WarnSimulatorDenied, Statement: -1,
+				Detail: fmt.Sprintf("%s on %s: %s", r.Action, r.Resource, r.Decision)})
+		}
+	}
+	return out
 }
 
 // TrustVerdict is the read-only role trust outcome (spec 4.4, matrix I7). The
@@ -162,8 +314,84 @@ type Trust struct {
 // principalARN/principalUniqueID in accountID. Trust stores principal IDs, so
 // both forms are matched (matrix A5).
 func AnalyzeTrust(trustDoc, accountID, principalARN, principalUniqueID string) (Trust, error) {
-	_, _, _, _ = trustDoc, accountID, principalARN, principalUniqueID // stub
-	return Trust{Verdict: TrustUnverified, Detail: "trust analysis not implemented"}, ErrNotImplemented
+	stmts, _, err := parse(trustDoc, true)
+	if err != nil {
+		return Trust{Verdict: TrustUnverified, Detail: "trust policy not parsable"}, err
+	}
+	root := "arn:aws:iam::" + accountID + ":root"
+	var names, delegates, conditional, local, external bool
+	for i, s := range stmts {
+		switch {
+		case s.Effect != "Allow":
+			return Trust{Verdict: TrustUnverified, Detail: fmt.Sprintf("statement %d: explicit deny is not evaluated", i)}, nil
+		case len(s.notPrincipal) > 0:
+			return Trust{Verdict: TrustUnverified, Detail: fmt.Sprintf("statement %d: NotPrincipal is not evaluated", i)}, nil
+		case len(s.NotActions) > 0:
+			return Trust{Verdict: TrustUnverified, Detail: fmt.Sprintf("statement %d: NotAction is not evaluated", i)}, nil
+		}
+		aws, other, err := principals(s.principal)
+		if err != nil {
+			return Trust{Verdict: TrustUnverified, Detail: fmt.Sprintf("statement %d: %v", i, err)}, fmt.Errorf("%w: %w", ErrInvalidDocument, err)
+		}
+		assume := coveredBy(s.Actions, "sts:assumerole")
+		external = external || other
+		for _, p := range aws {
+			// Unique IDs (AIDA..., AROA...) carry no account; counted as local.
+			sameAcct := p == accountID || strings.HasPrefix(p, "arn:aws:iam::"+accountID+":") || !strings.Contains(p, ":")
+			admits := false
+			switch {
+			case !assume:
+				local, external = local || sameAcct, external || !sameAcct
+			case p == "*":
+				return Trust{Verdict: TrustUnverified, Detail: fmt.Sprintf("statement %d: wildcard principal", i)}, nil
+			case p == principalARN || p == principalUniqueID:
+				admits, names = true, names || !s.HasConditions
+			case p == root || p == accountID:
+				admits, delegates = true, delegates || !s.HasConditions
+			case sameAcct:
+				local = true
+			default:
+				external = true
+			}
+			conditional = conditional || (admits && s.HasConditions)
+		}
+	}
+	switch {
+	case names:
+		return Trust{Verdict: TrustNamesPrincipal, Detail: "trust names the principal directly: access exists without any identity policy"}, nil
+	case conditional:
+		return Trust{Verdict: TrustUnverified, Detail: "trust admits the principal only under conditions that are not evaluated"}, nil
+	case delegates:
+		return Trust{Verdict: TrustDelegatesToAccount, Detail: "trust delegates to the account: an identity policy allowing sts:AssumeRole is required"}, nil
+	case external && !local:
+		return Trust{Verdict: TrustOutOfScope, Detail: "trust admits only other accounts, services or federated principals"}, nil
+	}
+	return Trust{Verdict: TrustRejects, Detail: "no trust statement admits the principal"}, nil
+}
+
+// principals splits a trust Principal into its AWS entries and whether it has
+// any other principal type (Service, Federated, CanonicalUser).
+func principals(v jsontext.Value) (aws []string, other bool, err error) {
+	if v.Kind() == '"' {
+		l, err := stringList("Principal", v)
+		return l, false, err
+	}
+	var m map[string]jsontext.Value
+	if err := json.Unmarshal(v, &m); err != nil || len(m) == 0 {
+		return nil, false, errors.New("element Principal must be \"*\" or a non-empty object")
+	}
+	for k, pv := range m {
+		l, err := stringList("Principal."+k, pv)
+		if err != nil {
+			return nil, false, err
+		}
+		if k == "AWS" {
+			aws = l
+		} else {
+			other = true
+		}
+	}
+	return aws, other, nil
 }
 
 // Change is one exact provider change a grant makes, shown to the approver.

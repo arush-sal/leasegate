@@ -101,8 +101,18 @@ func (w *Worker) preflight(ctx context.Context, g db.Grant) error {
 	switch {
 	case errors.Is(err, errNoProvider):
 		return w.block(ctx, g, domain.ReasonProviderUnavailable, nil, nil)
+	case errors.Is(err, ErrPermanent):
+		return w.block(ctx, g, domain.ReasonExternalPrerequisite, nil, nil)
 	case err != nil:
 		return err
+	}
+	if t.Provider == domain.ProviderAWS {
+		if reason, err := w.awsPrepare(ctx, w.q(), req, t); err != nil || reason != "" {
+			if err != nil {
+				return err
+			}
+			return w.block(ctx, g, reason, nil, nil)
+		}
 	}
 	obs, err := p.Inspect(ctx, t)
 	if err != nil {
@@ -168,10 +178,21 @@ func (w *Worker) preflight(ctx context.Context, g db.Grant) error {
 		return w.block(ctx, g, domain.ReasonScopeConflict, ptr(denyRecord("DENY", "DENY", snap, gerr, "SCOPE_CONFLICT")), nil)
 	}
 
+	var iamCtx *policy.IAMContext
+	if t.Provider == domain.ProviderAWS {
+		var reason domain.ReasonCode
+		if iamCtx, reason, err = w.awsReview(ctx, w.q(), p, t, ent, req); err != nil {
+			return err
+		}
+		if reason != "" {
+			return w.block(ctx, g, reason, ptr(denyRecord("DENY", "PASS", snap, nil, string(reason), "IAM_REVIEW_MISMATCH")), nil)
+		}
+	}
+
 	rec, aerr := w.authorize(ctx, Provision{GrantID: g.ID, RequestID: req.ID, RequesterID: req.RequesterID,
 		BeneficiaryID: req.BeneficiaryID, Provider: t.Provider, EdgeKey: g.EdgeKey, ResourceKeys: t.ResourceKeys,
 		Entitlement: ent, DurationSeconds: g.ApprovedDurationSeconds, Emergency: g.Emergency, Reason: req.Reason,
-		Share: share, Snapshot: snap})
+		Share: share, Snapshot: snap, IAM: iamCtx})
 	if aerr != nil {
 		return w.block(ctx, g, policyReason(aerr), &rec, nil)
 	}

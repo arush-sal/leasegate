@@ -366,6 +366,11 @@ func (w *Worker) target(ctx context.Context, q *db.Queries, g db.Grant) (provide
 	}
 	t := providers.Target{Provider: domain.ProviderKind(g.Provider), EdgeKey: g.EdgeKey, ResourceKeys: parents,
 		PrincipalID: req.BeneficiaryID.String()}
+	if t.Provider == domain.ProviderAWS {
+		if err := awsTarget(ctx, q, req, &t); err != nil {
+			return nil, t, req, ent, err
+		}
+	}
 	p := w.Providers[t.Provider]
 	if p == nil {
 		return nil, t, req, ent, fmt.Errorf("%w: %s", errNoProvider, g.Provider)

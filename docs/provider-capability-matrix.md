@@ -42,6 +42,13 @@ and must be re-read verbatim during sandbox prep (marked `(paraphrase?)`).
 | I12 | Invalidate existing role sessions | `PutRolePolicy` `AWSRevokeOlderSessions` (deny with `aws:TokenIssueTime`) [A8] | n/a | n/a | Write to the role; affects every session holder | n/a | n/a | OUT-OF-SCOPE (IAM-005) | GATE-002 | T-08 |
 | I13 | Credentials (access keys, login profile), inline user policies | `CreateAccessKey`, `CreateLoginProfile`, `PutUserPolicy` | n/a | Inline policies read-only for effective-scope review | n/a | n/a | n/a | OUT-OF-SCOPE | - | - |
 
+Phase 2 implementation status (2026-11-15, ADR-0015): I1-I5, I7, I9 and I11 are implemented in
+`internal/providers/awsiam` and verified only against an in-memory fake and, optionally, LocalStack 4.14
+(`make test-aws-local`); no real AWS call was made. Every row stays `SUPPORTED-PENDING-SANDBOX` until
+GATE-001/GATE-002 pass. I6, I8, I12 and I13 have no code path (the adapter's client interface lacks those
+calls). I10 (broker-created roles) is deferred. Behavior chosen where docs are silent: I2/I4 read back
+before writing and never call the write on an existing edge; I3/I5 treat `NoSuchEntity` as already absent.
+
 STS residual exposure (I7, I10): docs describe revocation only via an explicit deny on the
 role [A8]; they do not state that removing `sts:AssumeRole` or deleting a role ends live
 sessions (NOT FOUND IN DOCS). Proposed display: "assignment removed (verified); sessions
