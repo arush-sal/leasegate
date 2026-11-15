@@ -34,7 +34,7 @@ NVM := { [ ! -s "$${NVM_DIR:-$$HOME/.nvm}/nvm.sh" ] || { . "$${NVM_DIR:-$$HOME/.
 	|| { echo "node $$(node --version 2>&1) != v$$(tr -d '[:space:]' < .nvmrc) (.nvmrc); run nvm install/use" >&2; exit 1; };
 
 .PHONY: setup generate check-generated test test-embedded test-policy test-migrations test-integration test-dex test-e2e \
-        lint lint-openapi lint-workflows security build-web build-embedded build-standalone build build-chart snapshot \
+        lint lint-openapi lint-workflows security license-inventory build-web build-embedded build-standalone build build-chart snapshot \
         docker-local sbom release-manifest release-proof release dev docs verify-release sandbox-check
 
 define not-implemented
@@ -115,6 +115,10 @@ security:
 	# Exceptions for them live in tools/**/osv-scanner.toml (owner-approved, time-limited).
 	$(OSV) scan source --no-call-analysis=go -L tools/go.mod \
 		-L tools/goreleaser/go.mod -L tools/golangci-lint/go.mod -L tools/osv-scanner/go.mod -L docs/go.mod
+
+# Evidence only (not a compliance pass); output lands in .license-out/ (git-ignored).
+license-inventory:
+	$(call script,scripts/license-inventory.sh)
 
 build-web:
 	$(NVM) cd apps/web && npm ci && npm run build:embedded && npm run build:standalone

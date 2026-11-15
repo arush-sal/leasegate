@@ -33,3 +33,18 @@ GitHub-owned actions in use (no entry needed): `actions/checkout`, `actions/setu
 Everything else is installed by pinned version with checksum verification (Hugo in `docs.yml`) or comes from the runner
 image (Docker, Helm). Helm and Docker login are plain shell steps; no `azure/setup-helm`, `docker/*` or OPA/Regal actions.
 Adding a third-party action means adding its pattern here (and any nested third-party action) in the same change.
+
+## Release signing
+
+`release.yml` `verify-tag` fails closed unless `.github/release-signing-keys.asc` (ASCII-armored GPG public keys of the
+release signers) exists and `git verify-tag` passes against a keyring containing only those keys. The tag must also be
+annotated and its commit an ancestor of `origin/master`. The owner must commit the key file before the first release;
+it is intentionally absent until then, so the workflow refuses to publish.
+
+The `build` job (read-only, runs `npm ci`) uploads the web bundles; `publish` (the only job with write tokens) downloads
+them and never runs npm. `actions/download-artifact` is GitHub-owned, so it needs no allow-list entry.
+
+## Logo
+
+The logo stays SVG (`.github/assets/logo.svg`, referenced by `README.md`). No pinned SVG-to-PNG converter is vendored
+(`go.mod` tool directives carry none), so no PNG variant is generated. Gap: social-preview PNG must be exported by hand.
