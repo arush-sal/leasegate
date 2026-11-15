@@ -1,6 +1,6 @@
 // Command leasegate-web serves the standalone Vite bundle (leasegate-web image). It reuses
-// internal/httpserver for headers, cache rules and SPA fallback; the ingress routes /api, /auth
-// and /health to the backend, so the API routes this handler also carries are never reached.
+// internal/httpserver for headers, cache rules and SPA fallback; it mounts only /health/* (StaticOnly), so a
+// misrouted /api or /auth request gets a JSON 404 instead of a plausible answer.
 package main
 
 import (
@@ -43,11 +43,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "leasegate-web: %v\n", err)
 		return 1
 	}
-	srv := &http.Server{
-		Addr:              *addr,
-		Handler:           httpserver.New(httpserver.Config{Version: version, Commit: commit, UIMode: "standalone-web", UI: os.DirFS(*dir)}),
-		ReadHeaderTimeout: 10 * time.Second,
-	}
+	srv := httpserver.NewServer(*addr, httpserver.New(httpserver.Config{Version: version, Commit: commit, UIMode: "standalone-web", UI: os.DirFS(*dir), StaticOnly: true}))
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	errc := make(chan error, 1)

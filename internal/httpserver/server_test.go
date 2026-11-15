@@ -2,8 +2,10 @@ package httpserver
 
 import (
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -38,13 +40,20 @@ func TestParityAPIAndHealth(t *testing.T) {
 			t.Errorf("%s = %q, want %q", path, got, want)
 		}
 	}
-	// Same through the real webui package, whichever tag is active.
+	// UI-on vs UI-off: distinct handlers in every build mode (fixture), plus the real webui FS.
 	ui, _ := webui.FS()
-	uiH := New(Config{Version: "v", Commit: "c", UIMode: "X", UI: ui})
-	for _, p := range []string{"/api/v1/version", "/health/live", "/health/ready", "/api/v1/nope"} {
-		if body(get(uiH, "GET", p)) != body(get(h, "GET", p)) {
-			t.Errorf("%s differs between UI and no-UI handlers", p)
+	for name, fsys := range map[string]fs.FS{"fixture": fixture, "webui": ui} {
+		uiH := New(Config{Version: "v", Commit: "c", UIMode: "X", UI: fsys})
+		for _, p := range []string{"/api/v1/version", "/health/live", "/health/ready", "/api/v1/nope"} {
+			a, b := get(uiH, "GET", p), get(h, "GET", p)
+			if body(a) != body(b) || a.Code != b.Code || a.Header().Get("Content-Type") != b.Header().Get("Content-Type") ||
+				a.Header().Get("Cache-Control") != b.Header().Get("Cache-Control") {
+				t.Errorf("%s (%s) differs between UI and no-UI handlers", p, name)
+			}
 		}
+	}
+	if body(get(New(Config{UI: fixture}), "GET", "/")) == body(get(New(Config{}), "GET", "/")) {
+		t.Error("fixture UI handler is indistinguishable from headless")
 	}
 }
 
@@ -120,5 +129,63 @@ func TestRealBuildMode(t *testing.T) {
 	}
 	if r := get(h, "GET", "/api/v1/unknown"); r.Code != 404 || strings.Contains(body(r), "root") {
 		t.Errorf("api shadowed: %d", r.Code)
+	}
+}
+
+// Non-canonical and encoded paths must never reach the SPA fallback for reserved prefixes.
+func TestReservedPrefixCanonicalization(t *testing.T) {
+	emb := New(Config{UI: fixture})
+	for _, p := range []string{
+		"/API/x", "/Api/v1/version", "/AUTH/login", "/Health/x", "/METRICS",
+		"/%2e%2e/api/v1/version", "/.%2e/api/x", "/x/..%2fapi/v1/version", "/%2E%2E/api", "/api%2Fx", "/api%2fx/y",
+		"/./api/x", "/x/../api/x",
+	} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest("GET", "/", nil)
+		u, err := url.ParseRequestURI(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.URL = u
+		emb.ServeHTTP(rec, req)
+		if rec.Code == 200 || strings.Contains(body(rec), "spa") {
+			t.Errorf("%s = %d %q, SPA shadowed reserved path", p, rec.Code, body(rec))
+		}
+	}
+	// Through a real server: the mux may redirect, but never answers 200 with the SPA.
+	srv := httptest.NewServer(emb)
+	defer srv.Close()
+	cl := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	for _, p := range []string{"/api/../x", "/API/x", "//api/x", "/%2e%2e/api", "/api%2Fx"} {
+		resp, err := cl.Get(srv.URL + p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		// /api/../x legitimately cleans to /x (SPA route); every other case must never serve the SPA.
+		if p != "/api/../x" && resp.StatusCode == 200 && strings.Contains(string(b), "spa") {
+			t.Errorf("%s served SPA", p)
+		}
+	}
+}
+
+func TestStaticOnlyHasNoAPI(t *testing.T) {
+	h := New(Config{Version: "v", UI: fixture, StaticOnly: true})
+	if r := get(h, "GET", "/api/v1/version"); r.Code != 404 || strings.Contains(body(r), `"version"`) {
+		t.Errorf("static-only answered API: %d %q", r.Code, body(r))
+	}
+	if r := get(h, "GET", "/health/ready"); r.Code != 200 {
+		t.Errorf("static-only health = %d", r.Code)
+	}
+	if r := get(h, "GET", "/"); r.Code != 200 || !strings.Contains(body(r), "spa") {
+		t.Errorf("static-only / = %d", r.Code)
+	}
+}
+
+func TestNewServerTimeouts(t *testing.T) {
+	s := NewServer(":0", http.NotFoundHandler())
+	if s.ReadHeaderTimeout == 0 || s.ReadTimeout == 0 || s.WriteTimeout == 0 || s.IdleTimeout == 0 {
+		t.Errorf("timeouts unset: %+v", s)
 	}
 }

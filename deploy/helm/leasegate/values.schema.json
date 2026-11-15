@@ -4,6 +4,7 @@
   "required": ["frontend", "image", "database", "dex"],
   "additionalProperties": false,
   "definitions": {
+    "digest": {"type": "string", "pattern": "^(sha256:[a-f0-9]{64})?$"},
     "image": {
       "type": "object",
       "additionalProperties": false,
@@ -26,7 +27,17 @@
       "additionalProperties": false,
       "properties": {"mode": {"enum": ["embedded", "standalone"]}}
     },
-    "image": {"$ref": "#/definitions/image"},
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "repository": {"type": "string", "minLength": 1},
+        "tag": {"type": "string"},
+        "embedded": {"type": "object", "additionalProperties": false, "properties": {"digest": {"$ref": "#/definitions/digest"}}},
+        "headless": {"type": "object", "additionalProperties": false, "properties": {"digest": {"$ref": "#/definitions/digest"}}},
+        "pullPolicy": {"enum": ["Always", "IfNotPresent", "Never"]}
+      }
+    },
     "web": {
       "type": "object",
       "properties": {
@@ -76,7 +87,8 @@
     },
     "networkPolicy": {
       "type": "object",
-      "properties": {"enabled": {"type": "boolean"}, "ingressFrom": {"type": "array"}, "egress": {"type": "array"}}
+      "properties": {"enabled": {"type": "boolean"}, "ingressFrom": {"type": "array"}, "egress": {"type": "array"},
+        "dns": {"type": "object", "additionalProperties": false, "properties": {"namespace": {"type": "string", "minLength": 1}, "podLabel": {"type": "string", "minLength": 1}}}}
     },
     "podAnnotations": {"type": "object"},
     "nodeSelector": {"type": "object"},

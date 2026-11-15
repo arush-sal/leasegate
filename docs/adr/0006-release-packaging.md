@@ -25,18 +25,22 @@ Status: Accepted (Phase 0 proof; nothing published or signed)
   `gcr.io/distroless/static-debian13:nonroot` pinned by index digest (no shell, no package manager, no GPL packages;
   an alpine/nginx base was rejected for busybox/apk GPL source-offer obligations). The web image runs
   `cmd/leasegate-web`, a stdlib server that reuses `internal/httpserver` (CSP, cache, SPA fallback), so there is no second
-  implementation of those rules. It also answers `/health/*` and `/api/v1/version` (ui=`standalone-web`); the Ingress never routes
-  `/api` or `/health` to it. Labels: `org.opencontainers.image.{revision,version,source,licenses,title}`, `io.leasegate.policy-digest`.
+  implementation of those rules. It answers only `/health/*` for probes (`StaticOnly`, ADR-0003); `/api` and `/auth` return the JSON 404. Labels: `org.opencontainers.image.{revision,version,source,licenses,title}`, `io.leasegate.policy-digest`.
 - **Signing**: three `signs` blocks (archive, checksum, sbom: cosign `sign-blob --bundle`) exist and are skipped by `--skip=sign`.
   Images and chart are signed by OCI digest in CI with `cosign sign`; GoReleaser v2 does not do that here.
 - **SBOMs**: `sboms` runs syft (SPDX JSON) on every archive through the PATH shim `tools/goreleaser/bin/syft`, which execs the syft
   pinned in `tools/go.mod`. Chart SBOM: `make sbom`. Image SBOMs are a CI step (buildx attestation / `syft scan`).
 - **release-manifest.json** is generated after GoReleaser (it needs checksums and the chart package) by
   `scripts/release-manifest.sh` and uploaded by the publish job; it cannot be a GoReleaser `extra_files` input of the same run.
-  The script fails if any binary `version` output, image label or goreleaser metadata disagrees on source SHA or policy digest.
+  The script fails if the worktree has modified or untracked files, `checksums.txt` does not verify (`sha256sum -c`), any binary or
+  amd64 image `version` output (parsed by `key=value`) disagrees with HEAD, the release version or `scripts/policy-digest.sh`, an image
+  label disagrees, the expected artifacts (3 archives/binaries sets, 6 images, 1 web archive, 1 chart) are missing, the web archive or
+  staged embed differs from the Vite output, or the chart `appVersion` differs from the release version (`make build-chart` stamps it
+  from `dist/metadata.json`). Make fails hard if `policy-digest.sh` or `git rev-parse` fail; `docker-local` is not implemented.
 - **Helm chart** `deploy/helm/leasegate` 0.1.0: `frontend.mode` embedded|standalone, separate api/worker Deployments,
-  `pre-install,pre-upgrade` migrate Job, web Deployment only in standalone, Ingress path split in standalone,
-  nonroot/readOnlyRootFilesystem/drop ALL, default-deny NetworkPolicy, `image.digest` overrides tag, secrets referenced only by name,
+  `pre-install,pre-upgrade` migrate Job with its own hook ServiceAccount (weight -10, since regular resources do not exist yet
+  during pre-install hooks), web Deployment only in standalone, Ingress path split in standalone,
+  nonroot/readOnlyRootFilesystem/drop ALL, default-deny NetworkPolicy, per-mode `image.embedded.digest` / `image.headless.digest` override tag, DNS egress limited to `kube-system` kube-dns, secrets referenced only by name,
   `values.schema.json`. Env variable names (`LEASEGATE_*`) are provisional until Phase 1 defines config.
   Intended publication (NOT executed in Phase 0): `helm push leasegate-0.1.0.tgz oci://ghcr.io/arush-sal/charts`.
 - No GitHub workflows in Phase 0.
@@ -46,6 +50,8 @@ Status: Accepted (Phase 0 proof; nothing published or signed)
 - `gcr.io/distroless/static-debian13:nonroot@sha256:aafe993665bf6200db38a02c11a9351e782a84b6a45e7f33b6695638c88e3931`
 
 ## Not proven in Phase 0
+
+A live `helm install` on a cluster (kind/k3d): hook ordering is covered by template assertions only (`scripts/chart-test.sh`).
 
 Cosign signing and attestation, registry push, multi-arch manifest lists (snapshot builds one image per platform, loaded locally),
 Trivy image scan, chart signing, and arm64 runtime execution.

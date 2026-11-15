@@ -18,12 +18,21 @@ packaging variants of one frontend, not two applications.
 - Headless/standalone: `go build` without the tag. `ui_headless.go` has no assets and compiles with no `dist` directory;
   `/` returns 404. The `dist-standalone` bundle is served by a separate static server
   (`ghcr.io/arush-sal/leasegate-web`, `leasegate-web_<version>.tar.gz`).
-- Both binaries share `internal/httpserver`. `/api/v1/*` and `/health/*` responses are identical in both modes (parity tests);
-  `GET /api/v1/version` additionally reports the compiled `ui` mode.
+- Both binaries share `internal/httpserver`. `/api/v1/*` and `/health/*` responses are identical in both modes (parity tests run
+  against a fixture UI in every build mode, so `make test` compares distinct handlers); `GET /api/v1/version` additionally reports
+  the compiled `ui` mode. The standalone static server (`leasegate-web`) sets `Config.StaticOnly`: it mounts only `/health/*`
+  and has no `/api/v1/version`, so a misrouted `/api` or `/auth` call gets the JSON 404 and never a plausible backend answer.
+- Reserved-prefix matching runs on the canonical path (decoded, `path.Clean`ed, lower-cased), so `/API/x`, `/api/../x`, `/%2e%2e/api`
+  and `/api%2Fx` never reach the SPA fallback.
+- Both servers set `ReadHeaderTimeout` 10s, `ReadTimeout` 30s, `WriteTimeout` 30s, `IdleTimeout` 120s (`httpserver.NewServer`).
 - Embedded SPA fallback serves `index.html` for extension-less unknown paths, but never for `/api`, `/auth`, `/health`,
   `/healthz` or `/metrics` (404 JSON for `/api`, `/auth`; plain 404 otherwise). Missing files with an extension 404.
 - Headers: CSP `default-src 'self'` with `frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`;
   `assets/*` are `immutable` one-year, `index.html` is `no-cache`.
+- HSTS (`Strict-Transport-Security`) is NOT emitted by Go: the pods speak plain HTTP behind the TLS-terminating Ingress, which is
+  the only place that knows the connection is HTTPS. Operators set it there (e.g. ingress-nginx
+  `nginx.ingress.kubernetes.io/hsts: "true"`, `hsts-max-age: "31536000"`, `hsts-include-subdomains: "true"`). Revisit if Go ever
+  terminates TLS itself.
 
 ## Same-origin API
 
@@ -45,5 +54,6 @@ because it would need cross-site cookies and CORS. CSRF defenses are added with 
 ## Consequences
 
 Standalone adds an operational dependency on correct proxy routing. The embedded build requires a staging step before
-`go build`; headless builds never do. CI must build and test both tag sets (`go test -race ./...` and `-tags embedded_ui`).
+`go build`; headless builds never do. CI must build and test both tag sets (`go test -race ./...` and `-tags embedded_ui`; Phase 0 has no CI workflow, so
+`make test` and `make test-embedded` are the local proof).
 Note: `go ./...` also descends into `apps/web/node_modules`; tooling should exclude it.

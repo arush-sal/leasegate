@@ -14,12 +14,14 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 app.kubernetes.io/component: {{ .component }}
 {{- end }}
 
-{{/* backend image: digest wins; otherwise <tag|appVersion>-<embedded|headless> */}}
+{{/* backend image: the per-mode digest (image.embedded.digest / image.headless.digest) wins; otherwise <tag|appVersion>-<embedded|headless> */}}
 {{- define "leasegate.image" -}}
-{{- if .Values.image.digest -}}
-{{ .Values.image.repository }}@{{ .Values.image.digest }}
+{{- $mode := ternary "embedded" "headless" (eq .Values.frontend.mode "embedded") -}}
+{{- $digest := (index .Values.image $mode).digest -}}
+{{- if $digest -}}
+{{ .Values.image.repository }}@{{ $digest }}
 {{- else -}}
-{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}-{{ ternary "embedded" "headless" (eq .Values.frontend.mode "embedded") }}
+{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}-{{ $mode }}
 {{- end -}}
 {{- end }}
 
@@ -71,11 +73,13 @@ capabilities:
 {{ ternary "/leasegate" "/leasegate-headless" (eq .Values.frontend.mode "embedded") }}
 {{- end }}
 
+{{/* ServiceAccount for api/worker/web. */}}
+{{- define "leasegate.sa" -}}{{ default (include "leasegate.name" .) .Values.serviceAccount.name }}{{- end }}
+
 {{- define "leasegate.common" -}}
 {{- with .Values.imagePullSecrets }}
 imagePullSecrets: {{ toYaml . | nindent 2 }}
 {{- end }}
-serviceAccountName: {{ default (include "leasegate.name" .) .Values.serviceAccount.name }}
 automountServiceAccountToken: false
 securityContext:
   {{- include "leasegate.podSecurity" . | nindent 2 }}

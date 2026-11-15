@@ -16,6 +16,7 @@ spec:
       annotations: {{ toYaml . | nindent 8 }}
       {{- end }}
     spec:
+      serviceAccountName: {{ include "leasegate.sa" . }}
       {{- include "leasegate.common" . | nindent 6 }}
       containers:
         - name: web

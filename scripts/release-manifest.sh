@@ -13,37 +13,66 @@ fail=0
 bad() { echo "MISMATCH: $*" >&2; fail=1; }
 
 [ "$(jq -r .commit $dist/metadata.json)" = "$sha" ] || bad "goreleaser metadata commit != HEAD $sha (rebuild snapshot after committing)"
-[ -z "$(git status --porcelain --untracked-files=no)" ] || bad "tracked files modified; manifest would not describe a commit"
+# Untracked and modified files both count (ignored files and dist/ do not): the build must be reproducible from $sha alone.
+[ -z "$(git status --porcelain -- . ':(exclude)dist')" ] || bad "worktree has modified or untracked files; manifest would not describe a commit"
+[ -s $dist/checksums.txt ] || bad "checksums.txt missing or empty"
+(cd $dist && sha256sum -c --quiet checksums.txt) >&2 || bad "checksums.txt does not match the files in $dist"
 
 # Binaries: run every one this host can execute (linux/amd64: raw binaries + binaries extracted from the archives).
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 bins=()
 for b in $dist/leasegate-embedded_linux_amd64_v1/leasegate $dist/leasegate-headless_linux_amd64_v1/leasegate-headless $dist/leasegate-web_linux_amd64_v1/leasegate-web; do bins+=("$b"); done
-for a in $dist/leasegate_*_linux_amd64.tar.gz $dist/leasegate-headless_*_linux_amd64.tar.gz; do
+shopt -s nullglob
+archives=($dist/leasegate_*_linux_amd64.tar.gz $dist/leasegate-headless_*_linux_amd64.tar.gz)
+[ ${#archives[@]} -eq 2 ] || bad "expected 2 linux/amd64 archives, found ${#archives[@]}"
+for a in "${archives[@]}"; do
   d="$tmp/$(basename "$a" .tar.gz)"; mkdir "$d"; tar -xzf "$a" -C "$d"; bins+=("$d"/leasegate*)
 done
+for b in "${bins[@]}"; do [ -x "$b" ] || bad "binary missing: $b"; done
+# Parse "<name> <version> commit=<sha> policy=sha256:<hex> ..." by key, not by position or trailing space.
+kv() { local t; for t in $2; do [[ "$t" == "$1="* ]] && { echo "${t#*=}"; return; }; done; echo "<none>"; }
+check_ver() { # name output
+  [ "$(kv commit "$2")" = "$sha" ] || bad "$1 commit: $2"
+  [ "$(kv policy "$2")" = "$policy" ] || bad "$1 policy (must equal scripts/policy-digest.sh): $2"
+  [ "$(awk '{print $2}' <<<"$2")" = "$version" ] || bad "$1 version: $2"
+}
 binjson='[]'
 for b in "${bins[@]}"; do
-  out="$("$b" version)"
-  [[ "$out" == *"commit=$sha "* ]] || bad "$b commit: $out"
-  [[ "$out" == *"policy=$policy "* ]] || bad "$b policy: $out"
-  [[ "$out" == *" $version "* ]] || bad "$b version: $out"
+  out="$("$b" version)" || { bad "$b version failed"; continue; }
+  check_ver "$b" "$out"
   binjson="$(jq -c --arg p "${b#"$tmp"/}" --arg o "$out" --arg s "$(sha256sum "$b" | cut -d' ' -f1)" '. + [{path:$p, version_output:$o, sha256:$s}]' <<<"$binjson")"
 done
 
-# Images (local snapshot images; digests are local build ids, not registry digests).
-imgjson='[]'
+# Images (local snapshot images; digests are local build ids, not registry digests). 3 images x 2 platforms.
+imgjson='[]'; nimg=0
 while IFS=$'\t' read -r name digest; do
-  lbl="$(docker image inspect "$name" --format '{{index .Config.Labels "org.opencontainers.image.revision"}} {{index .Config.Labels "io.leasegate.policy-digest"}}')"
+  nimg=$((nimg+1))
+  lbl="$(docker image inspect "$name" --format '{{index .Config.Labels "org.opencontainers.image.revision"}} {{index .Config.Labels "io.leasegate.policy-digest"}}')" || { bad "$name: image not found locally"; continue; }
   [ "$lbl" = "$sha $policy" ] || bad "$name labels: $lbl"
+  if [[ "$name" == *-amd64 ]]; then # only the host platform can run
+    iout="$(docker run --rm --network none "$name" version)" || { bad "$name: run version failed"; continue; }
+    check_ver "$name" "$iout"
+  fi
   id="$(docker image inspect "$name" --format '{{.Id}}')"
   imgjson="$(jq -c --arg n "$name" --arg d "$digest" --arg i "$id" '. + [{name:$n, goreleaser_digest:$d, image_id:$i}]' <<<"$imgjson")"
-done < <(jq -r '.[]|select(.type=="Docker Image")|[.name,.extra.Digest]|@tsv' $dist/artifacts.json)
+done < <(jq -er '.[]|select(.type=="Docker Image")|[.name,.extra.Digest]|@tsv' $dist/artifacts.json)
+[ $nimg -eq 6 ] || bad "expected 6 images (embedded, headless, web x amd64, arm64), found $nimg"
 
-chart="$(ls $dist/chart/leasegate-*.tgz 2>/dev/null | head -1 || true)"
+# Web bundles: archived standalone bundle and staged embed source must equal the built bundles.
+webarc=($dist/leasegate-web_*.tar.gz)
+if [ ${#webarc[@]} -eq 1 ]; then
+  mkdir "$tmp/web"; tar -xzf "${webarc[0]}" -C "$tmp/web"
+  diff -r -x LICENSE "$tmp/web" apps/web/dist-standalone >/dev/null || bad "web archive differs from apps/web/dist-standalone"
+else bad "expected exactly 1 web archive, found ${#webarc[@]}"; fi
+diff -r internal/webui/dist apps/web/dist-embedded >/dev/null || bad "internal/webui/dist differs from apps/web/dist-embedded"
+
+charts=($dist/chart/leasegate-*.tgz)
+[ ${#charts[@]} -eq 1 ] || bad "expected exactly 1 chart package, found ${#charts[@]}"
+chart="${charts[0]:-}"
 chartjson=null
 if [ -n "$chart" ]; then
   appv="$(tar -xzOf "$chart" leasegate/Chart.yaml | sed -n 's/^appVersion: *"\{0,1\}\([^"]*\)"\{0,1\}$/\1/p')"
+  [ "$appv" = "$version" ] || bad "chart appVersion '$appv' != release version '$version' (make build-chart stamps it)"
   chartjson="$(jq -nc --arg p "$chart" --arg s "$(sha256sum "$chart" | cut -d' ' -f1)" --arg a "$appv" '{path:$p, sha256:$s, appVersion:$a}')"
 fi
 
@@ -68,4 +97,4 @@ jq -n --arg sha "$sha" --arg version "$version" --arg policy "$policy" \
     note:"local snapshot: image digests are local, nothing was pushed or signed"}' > $dist/release-manifest.json
 
 echo "wrote $dist/release-manifest.json (sha=$sha policy=$policy version=$version)"
-[ $fail -eq 0 ] && echo "OK: all ${#bins[@]} binaries and $(jq length <<<"$imgjson") images carry the same source SHA and policy digest" || { echo "FAILED" >&2; exit 1; }
+[ $fail -eq 0 ] && echo "OK: ${#bins[@]} binaries, $nimg images, chart and web bundles match the source SHA, version and policy digest" || { echo "FAILED" >&2; exit 1; }

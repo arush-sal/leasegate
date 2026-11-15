@@ -16,6 +16,20 @@ import (
 type Config struct {
 	Version, Commit, UIMode string
 	UI                      fs.FS
+	// StaticOnly (leasegate-web) mounts only the probe endpoints; /api and /auth fail with the reserved 404.
+	StaticOnly bool
+}
+
+// NewServer returns an http.Server with the timeouts shared by every LeaseGate binary.
+func NewServer(addr string, h http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           h,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
 }
 
 const csp = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; " +
@@ -24,7 +38,10 @@ const csp = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 's
 // Paths owned by the backend: the SPA fallback must never answer for them.
 var reserved = []string{"/api", "/auth", "/health", "/healthz", "/metrics"}
 
+// isReserved canonicalizes first (decoded path, dot segments, case) so no encoding trick
+// reaches the SPA fallback for a backend-owned prefix. Fails closed: anything ambiguous matches.
 func isReserved(p string) bool {
+	p = strings.ToLower(path.Clean("/" + p))
 	for _, r := range reserved {
 		if p == r || strings.HasPrefix(p, r+"/") {
 			return true
@@ -42,9 +59,11 @@ type versionInfo struct {
 // New returns the handler tree. API and health responses do not depend on Config.UI.
 func New(c Config) http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/v1/version", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, versionInfo{c.Version, c.Commit, c.UIMode})
-	})
+	if !c.StaticOnly {
+		mux.HandleFunc("GET /api/v1/version", func(w http.ResponseWriter, _ *http.Request) {
+			writeJSON(w, http.StatusOK, versionInfo{c.Version, c.Commit, c.UIMode})
+		})
+	}
 	ok := func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	}
@@ -54,7 +73,7 @@ func New(c Config) http.Handler {
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case isReserved(r.URL.Path):
-			notFound(w, r.URL.Path)
+			notFound(w, strings.ToLower(path.Clean("/"+r.URL.Path)))
 		case c.UI == nil:
 			http.NotFound(w, r)
 		case r.Method != http.MethodGet && r.Method != http.MethodHead:
