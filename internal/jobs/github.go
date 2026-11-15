@@ -152,7 +152,7 @@ func (w *Worker) githubCheck(ctx context.Context, q *db.Queries, t providers.Tar
 			return domain.ReasonExternalPrerequisite, nil // someone else's open invitation (GH-009)
 		}
 	case github.EdgeTeamMember:
-		if obs.Attributes[github.AttrIdPSynced] != "false" {
+		if obs.Attributes[github.AttrIDPSynced] != "false" {
 			return domain.ReasonOwnershipUnknown, nil
 		}
 		var reach []repoReach

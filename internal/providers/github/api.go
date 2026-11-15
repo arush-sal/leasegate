@@ -37,9 +37,9 @@ type API interface {
 	// TeamMembership is nil when the user has no membership in the team.
 	TeamMembership(ctx context.Context, org, team, user int64) (*Membership, error)
 	ChildTeams(ctx context.Context, org, team int64) ([]int64, error)
-	// TeamIdPSynced reports team-sync group mappings or external (EMU)
+	// TeamIDPSynced reports team-sync group mappings or external (EMU)
 	// groups on the team; anything it cannot rule out counts as synced.
-	TeamIdPSynced(ctx context.Context, org, team int64) (bool, error)
+	TeamIDPSynced(ctx context.Context, org, team int64) (bool, error)
 
 	// AddCollaborator returns the invitation id of a 201 response, or 0 for
 	// a 204 direct add. The REST call is an upsert: the adapter calls it only

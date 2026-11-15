@@ -272,7 +272,7 @@ func TestTeamOrgMembershipBlocks(t *testing.T) {
 }
 
 // T-19 / GH-019: an IdP-synced team is never mutated.
-func TestTeamIdPSyncedNeverMutated(t *testing.T) {
+func TestTeamIDPSyncedNeverMutated(t *testing.T) {
 	x := newEnv(t)
 	tm := x.f.AddTeam(x.org, "sso", 0)
 	ext := x.f.AddTeam(x.org, "emu", 0)
@@ -282,7 +282,7 @@ func TestTeamIdPSyncedNeverMutated(t *testing.T) {
 		if _, err := x.p.Apply(ctx(), x.op(e, teamEnt(github.RepoKey(x.org, x.repo)))); !errors.Is(err, providers.ErrPermanent) {
 			t.Fatalf("synced team %d apply: %v", id, err)
 		}
-		if o := must(x.p.Inspect(ctx(), x.op(e, domain.Entitlement{}).Target)); o.Attributes[github.AttrIdPSynced] != "true" {
+		if o := must(x.p.Inspect(ctx(), x.op(e, domain.Entitlement{}).Target)); o.Attributes[github.AttrIDPSynced] != "true" {
 			t.Fatalf("synced attr %+v", o.Attributes)
 		}
 	}

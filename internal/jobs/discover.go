@@ -14,7 +14,8 @@ import (
 	"github.com/arush-sal/leasegate/internal/storage/postgres/db"
 )
 
-// Discover refreshes every approved scope (ADR-0012): it upserts discovered
+// Discover first records GitHub App installations as pending org scopes
+// (githubInstallations), then refreshes every approved scope (ADR-0012): it upserts discovered
 // resources and edges and, for each non-edge resource, the tag observation
 // (tag_protected, tag_evidence, observed_at), and stores the provider's
 // review metadata (resources.metadata, plus "scope"). It never writes

@@ -564,10 +564,10 @@ func (c *Client) ChildTeams(ctx context.Context, org, id int64) ([]int64, error)
 	return out, err
 }
 
-// TeamIdPSynced implements API. A 404 means the feature is not in use; any
+// TeamIDPSynced implements API. A 404 means the feature is not in use; any
 // other failure fails closed as synced (PENDING-SANDBOX: plan-dependent
 // responses are UNVERIFIED).
-func (c *Client) TeamIdPSynced(ctx context.Context, org, id int64) (bool, error) {
+func (c *Client) TeamIDPSynced(ctx context.Context, org, id int64) (bool, error) {
 	g, err := c.org(ctx, org)
 	if err != nil {
 		return true, err
@@ -632,7 +632,7 @@ func (c *Client) AddCollaborator(ctx context.Context, org, repo, user int64, per
 		return 0, err
 	}
 	inv, resp, err := g.Repositories.AddCollaborator(ctx, r.GetOwner().GetLogin(), r.GetName(), u,
-		gh.AddCollaboratorRequest{Permission: gh.Ptr(apiPermission(perm))})
+		gh.AddCollaboratorRequest{Permission: new(apiPermission(perm))})
 	if err != nil {
 		return 0, classify("AddCollaborator", err)
 	}
@@ -690,7 +690,7 @@ func (c *Client) AddTeamMember(ctx context.Context, org, id, user int64) error {
 	if err != nil {
 		return err
 	}
-	_, _, err = g.Teams.AddTeamMembershipByID(ctx, org, id, u, gh.AddTeamMembershipRequest{Role: gh.Ptr("member")})
+	_, _, err = g.Teams.AddTeamMembershipByID(ctx, org, id, u, gh.AddTeamMembershipRequest{Role: new("member")})
 	return classify("AddTeamMembership", err)
 }
 
@@ -740,7 +740,7 @@ func (c *Client) SetTeamRepo(ctx context.Context, org, id, repo int64, perm stri
 		return err
 	}
 	_, err = g.Teams.AddTeamRepoByID(ctx, org, id, r.GetOwner().GetLogin(), r.GetName(),
-		gh.AddTeamRepoRequest{Permission: gh.Ptr(apiPermission(perm))})
+		gh.AddTeamRepoRequest{Permission: new(apiPermission(perm))})
 	return classify("AddTeamRepo", err)
 }
 

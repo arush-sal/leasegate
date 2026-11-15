@@ -50,6 +50,10 @@ func serve(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(err)
 	}
+	if cfg.Providers.Github.PrivateKey != "" {
+		// Provider write credentials never reach the API process (spec 9.4 caveat).
+		return fail(errors.New("LEASEGATE_PROVIDERS_GITHUB_PRIVATE_KEY is worker-only: unset it for serve"))
+	}
 	if *addr != "" {
 		cfg.HTTPAddr = *addr
 	}

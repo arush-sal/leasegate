@@ -23,7 +23,7 @@ import (
 const (
 	AttrOrgMembership      = "org_membership"       // live org membership state: active | pending | none
 	AttrRepoTags           = "repo_tags"            // live repo tags (JSON, TagTopicPrefix rule), fresh protect-tag check
-	AttrIdPSynced          = "idp_synced"           // existing team: "true" when IdP synced (never mutated)
+	AttrIDPSynced          = "idp_synced"           // existing team: "true" when IdP synced (never mutated)
 	AttrTeamRepos          = "team_repos"           // existing team: computed repos incl. ancestors (JSON, MetaComputedRepos shape)
 	AttrTeamID             = "team_id"              // temp team id ("" when absent; in the hash)
 	AttrTeamOperation      = "team_operation"       // temp team creation evidence: the operation id in its description
@@ -230,7 +230,7 @@ func (p *Provider) readTeam(ctx context.Context, st *state) error {
 		return perm("team %d does not exist in org %d", e.Team, e.Org)
 	}
 	st.team = t
-	if st.synced, err = p.api.TeamIdPSynced(ctx, e.Org, t.ID); err != nil {
+	if st.synced, err = p.api.TeamIDPSynced(ctx, e.Org, t.ID); err != nil {
 		return err
 	}
 	if st.teamRepos, err = p.computedRepos(ctx, e.Org, t); err != nil {
@@ -297,7 +297,7 @@ func TeamReposJSON(rs []TeamRepo) string {
 	}
 	out := []tr{}
 	for _, r := range slices.SortedFunc(slices.Values(rs), func(a, b TeamRepo) int { return cmp.Compare(a.RepoID, b.RepoID) }) {
-		out = append(out, tr{r.RepoID, r.Permission})
+		out = append(out, tr(r))
 	}
 	return jsonString(out)
 }
@@ -316,7 +316,7 @@ func (st state) observed(t providers.Target) providers.ObservedState {
 	}
 	switch st.edge.Kind {
 	case EdgeTeamMember:
-		o.Attributes[AttrIdPSynced] = strconv.FormatBool(st.synced)
+		o.Attributes[AttrIDPSynced] = strconv.FormatBool(st.synced)
 		o.Attributes[AttrTeamRepos] = TeamReposJSON(st.teamRepos)
 	case EdgeTempTeamMember:
 		if st.team != nil {
@@ -745,7 +745,7 @@ func (p *Provider) Discover(ctx context.Context, scope providers.Scope) ([]provi
 		return nil, err
 	}
 	for _, t := range teams {
-		synced, err := p.api.TeamIdPSynced(ctx, org, t.ID)
+		synced, err := p.api.TeamIDPSynced(ctx, org, t.ID)
 		if err != nil {
 			return nil, err
 		}
