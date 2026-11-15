@@ -1,4 +1,5 @@
 # Safe demo values for lint/template only (no real secrets: names of Secrets that would exist in-cluster).
 database: {existingSecret: lg-db}
 dex: {issuer: "https://dex.example.com", redirectUrl: "https://lg.example.com/auth/callback", clientSecret: {existingSecret: lg-dex}}
+publicUrl: "https://lg.example.com"
 ingress: {enabled: true}
