@@ -73,6 +73,20 @@ type AuthRequest struct {
 	CreatedAt time.Time
 }
 
+type ChannelLinkCode struct {
+	CodeHash   string
+	Channel    string
+	IdentityID uuid.UUID
+	ExpiresAt  time.Time
+	CreatedAt  time.Time
+}
+
+type ChannelReplay struct {
+	Channel string
+	Digest  string
+	SeenAt  time.Time
+}
+
 type DriftEvent struct {
 	ID                 uuid.UUID
 	Provider           string
@@ -330,6 +344,10 @@ type Request struct {
 	DecisionID        *uuid.UUID
 	CreatedAt         time.Time
 	UpdatedAt         time.Time
+	ApprovalExpiresAt *time.Time
+	RemindedAt        *time.Time
+	ExtendsGrantID    *uuid.UUID
+	TemplateID        *string
 }
 
 type Resource struct {

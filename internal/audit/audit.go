@@ -30,10 +30,12 @@ const (
 	OriginWorker     = "worker"
 	OriginReconciler = "reconciler"
 	OriginDetector   = "detector"
+	OriginSlack      = "slack" // Phase 5: signed Slack command or interaction
+	OriginJira       = "jira"  // Phase 5: authenticated Jira webhook
 )
 
 // Origins lists every origin.
-var Origins = []string{OriginWeb, OriginAPI, OriginWorker, OriginReconciler, OriginDetector}
+var Origins = []string{OriginWeb, OriginAPI, OriginWorker, OriginReconciler, OriginDetector, OriginSlack, OriginJira}
 
 // Outbox topics.
 const (
@@ -44,6 +46,11 @@ const (
 	// TopicGrantAtRisk alerts on a grant held before ACTIVE where access may
 	// exist with no expiry clock running (VERIFY_TIMEOUT, AMBIGUOUS_OWNERSHIP).
 	TopicGrantAtRisk = "grant.at_risk"
+	// TopicApprovalReminder reminds required approvers of a PENDING_APPROVAL
+	// request (FLOW-002); payload {request_id, approval_expires_at}.
+	TopicApprovalReminder = "request.approval_reminder"
+	// TopicRequestTimedOut reports PENDING_APPROVAL -> TIMED_OUT; payload {request_id, status}.
+	TopicRequestTimedOut = "request.timed_out"
 )
 
 // ErrChainBroken reports a missing, reordered or altered audit event.

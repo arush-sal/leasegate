@@ -293,7 +293,7 @@ func (q *Queries) ListGrants(ctx context.Context, arg ListGrantsParams) ([]Grant
 }
 
 const listRequests = `-- name: ListRequests :many
-SELECT id, version, requester_id, beneficiary_id, source_channel, external_event_id, provider, edge_key, entitlement, scope_hash, duration_seconds, reason, emergency, status, status_reason, required_approvers, decision_id, created_at, updated_at FROM requests
+SELECT id, version, requester_id, beneficiary_id, source_channel, external_event_id, provider, edge_key, entitlement, scope_hash, duration_seconds, reason, emergency, status, status_reason, required_approvers, decision_id, created_at, updated_at, approval_expires_at, reminded_at, extends_grant_id, template_id FROM requests
 WHERE ($1::uuid IS NULL OR requester_id = $1 OR beneficiary_id = $1)
   AND ($2::text IS NULL OR status = $2)
   AND ($3::uuid IS NULL OR id < $3)
@@ -343,6 +343,10 @@ func (q *Queries) ListRequests(ctx context.Context, arg ListRequestsParams) ([]R
 			&i.DecisionID,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.ApprovalExpiresAt,
+			&i.RemindedAt,
+			&i.ExtendsGrantID,
+			&i.TemplateID,
 		); err != nil {
 			return nil, err
 		}

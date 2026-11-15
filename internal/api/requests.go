@@ -36,6 +36,7 @@ type createBody struct {
 	DurationSeconds *int64             `json:"duration_seconds"` // nil = default (6h; emergency 3600 s)
 	Reason          string             `json:"reason"`
 	BeneficiaryID   *uuid.UUID         `json:"beneficiary_id"` // nil = self; another identity needs admin (ID-004)
+	TemplateID      string             `json:"template_id"`    // emergency only: an emergency catalog item (Phase 5, workstream A)
 }
 
 func (b createBody) validate() error {

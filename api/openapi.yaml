@@ -27,12 +27,24 @@ tags:
   - {name: configuration, description: "Admin-only scopes, resource selection and identity mappings (configuration policy)."}
   - {name: catalog, description: Requestable catalog items and discovered resources.}
   - {name: audit, description: Role-scoped audit log.}
+  - {name: notifications, description: "The caller's portal notifications."}
+  - {name: integrations, description: "Slack and Jira endpoints: no session or CSRF; each call is authenticated by its signature or shared secret (401 otherwise)."}
 components:
   securitySchemes:
     session:
       type: apiKey
       in: cookie
       name: __Host-leasegate_session
+    slackSignature:
+      type: apiKey
+      in: header
+      name: X-Slack-Signature
+      description: 'v0=HMAC-SHA256(signing secret, "v0:" + X-Slack-Request-Timestamp + ":" + raw body); timestamp within the replay window; replays rejected.'
+    jiraWebhookSignature:
+      type: apiKey
+      in: header
+      name: X-Hub-Signature
+      description: 'sha256=HMAC-SHA256(webhook secret, raw body); duplicate webhook identifiers rejected.'
   parameters:
     id:
       name: id
@@ -607,6 +619,10 @@ components:
           type: string
           format: uuid
           description: Another identity; admin only (ID-004).
+        template_id:
+          type: string
+          maxLength: 200
+          description: 'POST /admin/emergency-grants only (required there): the id of a catalog item with emergency: true.'
     Decision:
       type: object
       additionalProperties: false
@@ -687,6 +703,15 @@ components:
         github_review:
           description: 'Provider github, GET /requests/{id} only: requested repos, computed team scope and warnings.'
           allOf: [{$ref: '#/components/schemas/GitHubReview'}]
+        approval_expires_at:
+          type: string
+          format: date-time
+          description: PENDING_APPROVAL only; the request becomes TIMED_OUT at this time (FLOW-002).
+        extends_grant_id:
+          type: string
+          format: uuid
+          description: An extension request; on approval a new grant shares the extended grant's edge.
+        template_id: {type: string, description: Emergency requests; the emergency catalog item used.}
     Grant:
       type: object
       description: |
@@ -774,6 +799,7 @@ components:
         target_key: {type: string, description: 'The policy, group or role resource key.'}
         entitlement: {$ref: '#/components/schemas/Entitlement'}
         request_edge_key: {type: string, description: "The edge for the caller's (or beneficiary's) mapped principal; absent when unmapped."}
+        emergency: {type: boolean, description: An emergency template (admin emergency grants only; at most 3600 s).}
     Catalog:
       type: object
       required: [items]
@@ -894,7 +920,7 @@ components:
       properties:
         id: {type: string, format: uuid}
         identity_id: {type: string, format: uuid}
-        provider: {type: string, enum: [aws, eks, github, mock]}
+        provider: {type: string, enum: [aws, eks, github, mock, slack, jira]}
         principal_key: {type: string}
         principal_id: {type: string, description: 'aws: IAM unique ID (AIDA...); a recreated user does not match.'}
         status: {type: string, enum: [pending, active, revoked]}
@@ -924,6 +950,94 @@ components:
       required: [reason]
       properties:
         reason: {type: string, minLength: 1, maxLength: 2000}
+    Extend:
+      type: object
+      additionalProperties: false
+      required: [version, duration_seconds, reason]
+      properties:
+        version: {type: integer, description: The grant version (409 when stale).}
+        duration_seconds: {type: integer, minimum: 1, description: The additional time requested; needs a new approval.}
+        reason: {type: string, minLength: 1, maxLength: 2000}
+    ProtectedResource:
+      type: object
+      required: [resource_id, key, provider, source, tag_protected, observed_at, evidence_digest]
+      properties:
+        resource_id: {type: string, format: uuid}
+        key: {type: string}
+        provider: {type: string, enum: [aws, eks, github, mock]}
+        source: {type: string, description: 'How the classification was observed (discovery tag or admin selection).'}
+        tag_protected: {type: boolean}
+        admin_selection: {type: string, description: 'MANAGEABLE, EXCLUDED or absent (ADR-0012).'}
+        selected_by: {type: string, format: uuid}
+        selection_reason: {type: string}
+        observed_at: {type: string, format: date-time}
+        stale: {type: boolean, description: Evidence older than the guard TTL; writes are refused until refreshed.}
+        evidence_digest: {type: string}
+    ProtectedResourcePage:
+      type: object
+      required: [items]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/ProtectedResource'}}
+        next_cursor: {type: string, format: uuid}
+    AdminConfig:
+      type: object
+      description: The effective non-secret configuration. Secrets are never returned, only whether a channel is enabled.
+      required: [policy_digest, default_request_seconds, approval_timeout_seconds, approval_reminder_seconds,
+                 emergency_max_seconds, emergency_max_per_day, channels]
+      properties:
+        policy_digest: {type: string}
+        default_request_seconds: {type: integer}
+        approval_timeout_seconds: {type: integer}
+        approval_reminder_seconds: {type: integer}
+        emergency_max_seconds: {type: integer}
+        emergency_max_per_day: {type: integer}
+        channels:
+          type: object
+          required: [slack, jira, email, jira_status_tracking]
+          properties:
+            slack: {type: boolean}
+            jira: {type: boolean}
+            email: {type: boolean}
+            jira_status_tracking: {type: boolean}
+    Notification:
+      type: object
+      required: [id, topic, created_at, state]
+      properties:
+        id: {type: string, format: uuid}
+        topic: {type: string, description: 'Outbox topic, e.g. request.decided, request.approval_reminder, request.timed_out, grant.state_changed.'}
+        request_id: {type: string, format: uuid}
+        grant_id: {type: string, format: uuid}
+        status: {type: string}
+        state: {type: string, enum: [PENDING, DELIVERED, FAILED]}
+        created_at: {type: string, format: date-time}
+    NotificationPage:
+      type: object
+      required: [items]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/Notification'}}
+        next_cursor: {type: string, format: uuid}
+    SlackLink:
+      type: object
+      required: [linked]
+      properties:
+        linked: {type: boolean}
+        slack_user: {type: string, description: 'T<team>:U<user> when linked.'}
+        verification_method: {type: string, enum: [portal_link_code, admin_review]}
+        proof_at: {type: string, format: date-time}
+    SlackLinkStart:
+      type: object
+      required: [code, command, expires_at]
+      properties:
+        code: {type: string, description: One-time code bound to the caller; only its hash is stored.}
+        command: {type: string, description: 'Run this in Slack, e.g. "/leasegate link <code>".'}
+        expires_at: {type: string, format: date-time}
+    IntegrationAck:
+      type: object
+      description: Slack response body (ephemeral text) or Jira acknowledgment. Never contains secrets.
+      properties:
+        response_type: {type: string, enum: [ephemeral, in_channel]}
+        text: {type: string}
+        request_id: {type: string, format: uuid}
 paths:
   /health/live:
     get:
@@ -1673,4 +1787,183 @@ paths:
         "413": {$ref: '#/components/responses/TooLarge'}
         "429": {$ref: '#/components/responses/RateLimited'}
         "503": {$ref: '#/components/responses/Unavailable'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/grants/{id}/extend:
+    post:
+      operationId: extendGrant
+      tags: [grants]
+      summary: 'Request more time on an ACTIVE grant (creates a new request that needs approval)'
+      parameters:
+        - {$ref: '#/components/parameters/id'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/CSRFToken'}
+        - {$ref: '#/components/parameters/CorrelationID'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Extend'}
+      responses:
+        "202": {$ref: '#/components/responses/Accepted'}
+        "400": {$ref: '#/components/responses/BadRequest'}
+        "401": {$ref: '#/components/responses/Unauthorized'}
+        "403": {$ref: '#/components/responses/Forbidden'}
+        "404": {$ref: '#/components/responses/NotFound'}
+        "409": {$ref: '#/components/responses/Conflict'}
+        "413": {$ref: '#/components/responses/TooLarge'}
+        "429": {$ref: '#/components/responses/RateLimited'}
+        "503": {$ref: '#/components/responses/Unavailable'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/admin/protected-resources:
+    get:
+      operationId: listProtectedResources
+      tags: [admin]
+      summary: 'Protected-resource evidence: Terraform tag, admin selection and freshness (admin or auditor)'
+      parameters:
+        - {$ref: '#/components/parameters/limit'}
+        - {$ref: '#/components/parameters/before'}
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ProtectedResourcePage'}
+        "400": {$ref: '#/components/responses/BadRequest'}
+        "401": {$ref: '#/components/responses/Unauthorized'}
+        "403": {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/admin/config:
+    get:
+      operationId: getAdminConfig
+      tags: [admin]
+      summary: 'Effective non-secret configuration (admin)'
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AdminConfig'}
+        "401": {$ref: '#/components/responses/Unauthorized'}
+        "403": {$ref: '#/components/responses/Forbidden'}
+        "503": {$ref: '#/components/responses/Unavailable'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/notifications:
+    get:
+      operationId: listNotifications
+      tags: [notifications]
+      summary: 'The caller''s portal notifications, newest first'
+      parameters:
+        - {$ref: '#/components/parameters/limit'}
+        - {$ref: '#/components/parameters/before'}
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/NotificationPage'}
+        "400": {$ref: '#/components/responses/BadRequest'}
+        "401": {$ref: '#/components/responses/Unauthorized'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/channels/slack/link:
+    get:
+      operationId: getSlackLink
+      tags: [session]
+      summary: 'The caller''s Slack identity link'
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SlackLink'}
+        "401": {$ref: '#/components/responses/Unauthorized'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/channels/slack/link/start:
+    get:
+      operationId: startSlackLink
+      tags: [session]
+      summary: 'A fresh one-time code (10 min) to run as /leasegate link <code> in Slack, binding that Slack user to the caller'
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SlackLinkStart'}
+        "401": {$ref: '#/components/responses/Unauthorized'}
+        "403": {$ref: '#/components/responses/Forbidden'}
+        "503": {$ref: '#/components/responses/Unavailable'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/integrations/slack/commands:
+    post:
+      operationId: slackCommand
+      tags: [integrations]
+      summary: 'Slack slash command: link, request, status, help'
+      security:
+        - slackSignature: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              description: Slack slash command form (token field ignored; the signature authenticates).
+              additionalProperties: {type: string}
+      responses:
+        "200":
+          description: Handled (Slack requires 200 within 3 s; errors are shown in the ephemeral text)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/IntegrationAck'}
+        "400": {$ref: '#/components/responses/BadRequest'}
+        "401": {$ref: '#/components/responses/Unauthorized'}
+        "413": {$ref: '#/components/responses/TooLarge'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/integrations/slack/interactions:
+    post:
+      operationId: slackInteraction
+      tags: [integrations]
+      summary: 'Slack interactive approve/reject buttons and the reject-reason modal'
+      security:
+        - slackSignature: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [payload]
+              properties:
+                payload: {type: string, description: JSON block_actions or view_submission payload.}
+      responses:
+        "200":
+          description: Handled (Slack requires 200 within 3 s; errors are shown in the ephemeral text)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/IntegrationAck'}
+        "400": {$ref: '#/components/responses/BadRequest'}
+        "401": {$ref: '#/components/responses/Unauthorized'}
+        "413": {$ref: '#/components/responses/TooLarge'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/integrations/jira/webhook:
+    post:
+      operationId: jiraWebhook
+      tags: [integrations]
+      summary: 'Jira issue-created webhook: request intake only (never approves)'
+      security:
+        - jiraWebhookSignature: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: Jira Cloud webhook event (jira:issue_created only; others are acknowledged and ignored).
+      responses:
+        "200":
+          description: Handled (Slack requires 200 within 3 s; errors are shown in the ephemeral text)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/IntegrationAck'}
+        "400": {$ref: '#/components/responses/BadRequest'}
+        "401": {$ref: '#/components/responses/Unauthorized'}
+        "413": {$ref: '#/components/responses/TooLarge'}
         default: {$ref: '#/components/responses/Error'}

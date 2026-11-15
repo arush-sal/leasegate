@@ -155,6 +155,16 @@ const (
 // ProviderKinds lists every provider (SQL CHECK parity).
 var ProviderKinds = []ProviderKind{ProviderAWS, ProviderEKS, ProviderGitHub, ProviderMock}
 
+// Channel identity mapping providers (Phase 5): a Slack user (T<team>:U<user>)
+// or Jira accountId bound to an identity by portal link code or admin review.
+const (
+	MappingSlack ProviderKind = "slack"
+	MappingJira  ProviderKind = "jira"
+)
+
+// MappingProviders lists identity_mappings.provider values (SQL CHECK parity).
+var MappingProviders = []ProviderKind{ProviderAWS, ProviderEKS, ProviderGitHub, ProviderMock, MappingSlack, MappingJira}
+
 // ReasonCode explains a state (spec 8.2: reason codes, not states).
 type ReasonCode string
 

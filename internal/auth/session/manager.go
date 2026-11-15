@@ -287,6 +287,10 @@ func nonEmpty(s string) *string {
 	return &s
 }
 
+// RolesFor is the role set of an access decision (channels resolve a linked
+// identity's roles fresh with it, Phase 5).
+func RolesFor(d authpolicy.Decision) []domain.Role { return rolesFor(d) }
+
 func rolesFor(d authpolicy.Decision) []domain.Role {
 	var r []domain.Role
 	if d.Requester {

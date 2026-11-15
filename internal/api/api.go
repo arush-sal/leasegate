@@ -81,6 +81,10 @@ type Deps struct {
 	EvidenceTTL             time.Duration // guard evidence TTL for read-time eligibility; <= 0 means 24h
 	Catalog                 []CatalogItem // requestable catalog (LoadCatalog(policies.Bundle))
 	BuildReview             ReviewBuilder // nil means awsiam.BuildReview
+	// Integrations serves IntegrationRoutes (Slack, Jira) outside the session
+	// and CSRF layers; it authenticates every call itself (signature or shared
+	// secret). Nil answers 401 NOT_AUTHORIZED.
+	Integrations http.Handler
 }
 
 // Route is one served method + pattern (OpenAPI contract test).
@@ -99,6 +103,7 @@ var (
 	approverOnly     = []domain.Role{domain.RoleApprover}
 	adminOnly        = []domain.Role{domain.RoleAdmin}
 	auditReaders     = []domain.Role{domain.RoleAuditor, domain.RoleAdmin}
+	channelLinkers   = []domain.Role{domain.RoleRequester, domain.RoleApprover, domain.RoleAdmin}
 )
 
 var table = []route{
@@ -135,7 +140,24 @@ var table = []route{
 	{http.MethodGet, "/api/v1/admin/identity-mappings", adminOnly, (*server).listMappings},
 	{http.MethodPost, "/api/v1/admin/identity-mappings", adminOnly, (*server).createMapping},
 	{http.MethodPost, "/api/v1/admin/identity-mappings/{id}/revoke", adminOnly, (*server).revokeMapping},
+	// Phase 5 (phase5.go).
+	{http.MethodPost, "/api/v1/grants/{id}/extend", requesterOrAdmin, (*server).extendGrant},
+	{http.MethodGet, "/api/v1/admin/protected-resources", auditReaders, (*server).listProtectedResources},
+	{http.MethodGet, "/api/v1/admin/config", adminOnly, (*server).adminConfig},
+	{http.MethodGet, "/api/v1/notifications", nil, (*server).listNotifications},
+	{http.MethodGet, "/api/v1/channels/slack/link", nil, (*server).getSlackLink},
+	{http.MethodGet, "/api/v1/channels/slack/link/start", channelLinkers, (*server).startSlackLink},
 }
+
+// integrationRoutes are served by Deps.Integrations without a session.
+var integrationRoutes = []Route{
+	{http.MethodPost, "/api/v1/integrations/slack/commands"},
+	{http.MethodPost, "/api/v1/integrations/slack/interactions"},
+	{http.MethodPost, "/api/v1/integrations/jira/webhook"},
+}
+
+// IntegrationRoutes lists the signature-authenticated channel routes.
+func IntegrationRoutes() []Route { return slices.Clone(integrationRoutes) }
 
 // Routes lists every served route.
 func Routes() []Route {
@@ -183,6 +205,15 @@ func New(d Deps) http.Handler {
 			h = d.Sessions.RequireCSRF(cop.Handler(h))
 		}
 		mux.Handle(rt.method+" "+rt.pattern, d.Sessions.RequireSession(h))
+	}
+	integrations := d.Integrations
+	if integrations == nil {
+		integrations = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			s.fail(w, r, errf(http.StatusUnauthorized, domain.ErrCodeNotAuthorized, "integration not configured"))
+		})
+	}
+	for _, rt := range integrationRoutes {
+		mux.Handle(rt.Method+" "+rt.Pattern, integrations)
 	}
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, errf(http.StatusNotFound, domain.ErrCodeNotFound, "no such API route"))

@@ -12,7 +12,7 @@ import (
 )
 
 const getRequest = `-- name: GetRequest :one
-SELECT id, version, requester_id, beneficiary_id, source_channel, external_event_id, provider, edge_key, entitlement, scope_hash, duration_seconds, reason, emergency, status, status_reason, required_approvers, decision_id, created_at, updated_at FROM requests WHERE id = $1
+SELECT id, version, requester_id, beneficiary_id, source_channel, external_event_id, provider, edge_key, entitlement, scope_hash, duration_seconds, reason, emergency, status, status_reason, required_approvers, decision_id, created_at, updated_at, approval_expires_at, reminded_at, extends_grant_id, template_id FROM requests WHERE id = $1
 `
 
 func (q *Queries) GetRequest(ctx context.Context, id uuid.UUID) (Request, error) {
@@ -38,12 +38,16 @@ func (q *Queries) GetRequest(ctx context.Context, id uuid.UUID) (Request, error)
 		&i.DecisionID,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ApprovalExpiresAt,
+		&i.RemindedAt,
+		&i.ExtendsGrantID,
+		&i.TemplateID,
 	)
 	return i, err
 }
 
 const getRequestForUpdate = `-- name: GetRequestForUpdate :one
-SELECT id, version, requester_id, beneficiary_id, source_channel, external_event_id, provider, edge_key, entitlement, scope_hash, duration_seconds, reason, emergency, status, status_reason, required_approvers, decision_id, created_at, updated_at FROM requests WHERE id = $1 FOR UPDATE
+SELECT id, version, requester_id, beneficiary_id, source_channel, external_event_id, provider, edge_key, entitlement, scope_hash, duration_seconds, reason, emergency, status, status_reason, required_approvers, decision_id, created_at, updated_at, approval_expires_at, reminded_at, extends_grant_id, template_id FROM requests WHERE id = $1 FOR UPDATE
 `
 
 func (q *Queries) GetRequestForUpdate(ctx context.Context, id uuid.UUID) (Request, error) {
@@ -69,6 +73,10 @@ func (q *Queries) GetRequestForUpdate(ctx context.Context, id uuid.UUID) (Reques
 		&i.DecisionID,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ApprovalExpiresAt,
+		&i.RemindedAt,
+		&i.ExtendsGrantID,
+		&i.TemplateID,
 	)
 	return i, err
 }
@@ -77,7 +85,7 @@ const insertRequest = `-- name: InsertRequest :one
 INSERT INTO requests (requester_id, beneficiary_id, source_channel, external_event_id, provider, edge_key,
   entitlement, scope_hash, duration_seconds, reason, emergency, status, required_approvers, decision_id)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
-RETURNING id, version, requester_id, beneficiary_id, source_channel, external_event_id, provider, edge_key, entitlement, scope_hash, duration_seconds, reason, emergency, status, status_reason, required_approvers, decision_id, created_at, updated_at
+RETURNING id, version, requester_id, beneficiary_id, source_channel, external_event_id, provider, edge_key, entitlement, scope_hash, duration_seconds, reason, emergency, status, status_reason, required_approvers, decision_id, created_at, updated_at, approval_expires_at, reminded_at, extends_grant_id, template_id
 `
 
 type InsertRequestParams struct {
@@ -135,6 +143,10 @@ func (q *Queries) InsertRequest(ctx context.Context, arg InsertRequestParams) (R
 		&i.DecisionID,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ApprovalExpiresAt,
+		&i.RemindedAt,
+		&i.ExtendsGrantID,
+		&i.TemplateID,
 	)
 	return i, err
 }
@@ -143,7 +155,7 @@ const updateRequestStatus = `-- name: UpdateRequestStatus :one
 UPDATE requests SET status = $1, version = version + 1, updated_at = now(),
   status_reason = coalesce($2, status_reason)
 WHERE id = $3 AND status = $4 AND version = $5
-RETURNING id, version, requester_id, beneficiary_id, source_channel, external_event_id, provider, edge_key, entitlement, scope_hash, duration_seconds, reason, emergency, status, status_reason, required_approvers, decision_id, created_at, updated_at
+RETURNING id, version, requester_id, beneficiary_id, source_channel, external_event_id, provider, edge_key, entitlement, scope_hash, duration_seconds, reason, emergency, status, status_reason, required_approvers, decision_id, created_at, updated_at, approval_expires_at, reminded_at, extends_grant_id, template_id
 `
 
 type UpdateRequestStatusParams struct {
@@ -184,6 +196,10 @@ func (q *Queries) UpdateRequestStatus(ctx context.Context, arg UpdateRequestStat
 		&i.DecisionID,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ApprovalExpiresAt,
+		&i.RemindedAt,
+		&i.ExtendsGrantID,
+		&i.TemplateID,
 	)
 	return i, err
 }

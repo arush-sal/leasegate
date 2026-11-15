@@ -46,8 +46,8 @@ func TestUpDownUpPerStep(t *testing.T) {
 		t.Fatal(err)
 	}
 	sources := p.ListSources()
-	if len(sources) != 12 {
-		t.Fatalf("got %d migrations, want 12", len(sources))
+	if len(sources) != 13 {
+		t.Fatalf("got %d migrations, want 13", len(sources))
 	}
 	for _, s := range sources {
 		before := userTables(t, pool)
@@ -130,6 +130,12 @@ func TestCheckParity(t *testing.T) {
 			table, col string
 			want       []string
 		}{tbl, "provider", sorted(domain.ProviderKinds)})
+		if tbl == "identity_mappings" {
+			cases[len(cases)-1].want = sorted(domain.MappingProviders)
+		}
+		if tbl == "identity_mappings" {
+			cases[len(cases)-1].want = sorted(domain.MappingProviders)
+		}
 	}
 	for _, c := range cases {
 		if got := checkValues(t, pool, c.table, c.col); !slices.Equal(got, c.want) {
