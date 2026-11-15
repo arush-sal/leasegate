@@ -1,12 +1,123 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/arush-sal/leasegate/internal/config"
+	"github.com/arush-sal/leasegate/internal/jobs"
+	"github.com/arush-sal/leasegate/internal/policy"
+	"github.com/arush-sal/leasegate/internal/storage/postgres"
+	"github.com/arush-sal/leasegate/policies"
 )
 
-// doctor is a stub owned by W3; it fails closed until implemented.
-func doctor(_ []string, _, stderr io.Writer) int {
-	fmt.Fprintln(stderr, "leasegate doctor: not implemented")
-	return 1
+// doctor checks the deployment and exits 1 on any failure: configuration
+// (which refuses production + mock), database, goose and River at head,
+// policy bundle loads with the build digest, OIDC discovery, directory.
+func doctor(_ []string, stdout, _ io.Writer) int {
+	failed := false
+	report := func(name string, err error) {
+		if err != nil {
+			failed = true
+			fmt.Fprintf(stdout, "FAIL %s: %v\n", name, err)
+			return
+		}
+		fmt.Fprintf(stdout, "PASS %s\n", name)
+	}
+	cfg, err := config.Load(os.Getenv)
+	report("config", err)
+	if err != nil {
+		return 1
+	}
+	if cfg.Env == config.EnvProduction && cfg.Providers.Mode == "mock" { // config already refuses; belt and braces
+		report("providers", errors.New("mock provider in production"))
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	st, err := postgres.Open(ctx, cfg.DatabaseURL)
+	report("database", err)
+	if err == nil {
+		defer st.Pool.Close()
+		s, err := jobs.Status(ctx, st.Pool)
+		if err == nil && !s.AtHead() {
+			err = fmt.Errorf("%s; run leasegate migrate", s)
+		}
+		report("migrations", err)
+	}
+	report("policy", checkPolicy(ctx, cfg))
+	report("oidc", checkOIDC(ctx, cfg.OIDC.Issuer))
+	report("directory", checkDirectory(cfg))
+	if failed {
+		return 1
+	}
+	return 0
+}
+
+func checkPolicy(ctx context.Context, cfg config.Config) error {
+	eng, err := policy.Load(ctx, policies.Bundle, cfg.Policy.EvalTimeout)
+	if err != nil {
+		return err
+	}
+	if policyDigest != "none" && eng.Digest() != policyDigest {
+		return fmt.Errorf("embedded digest %s != build digest %s", eng.Digest(), policyDigest)
+	}
+	return nil
+}
+
+func checkOIDC(ctx context.Context, issuer string) error {
+	if issuer == "" {
+		return errors.New("LEASEGATE_OIDC_ISSUER not set")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(issuer, "/")+"/.well-known/openid-configuration", nil)
+	if err != nil {
+		return err
+	}
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("discovery returned %s", resp.Status)
+	}
+	var doc struct {
+		Issuer string `json:"issuer"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&doc); err != nil {
+		return fmt.Errorf("discovery document: %w", err)
+	}
+	if doc.Issuer != issuer {
+		return fmt.Errorf("discovery issuer %q != configured %q", doc.Issuer, issuer)
+	}
+	return nil
+}
+
+func checkDirectory(cfg config.Config) error {
+	d := cfg.Directory
+	switch d.Mode {
+	case "google":
+		if d.ServiceAccountFile == "" || d.AdminSubject == "" {
+			return errors.New("google directory needs LEASEGATE_DIRECTORY_SERVICE_ACCOUNT_FILE and LEASEGATE_DIRECTORY_ADMIN_SUBJECT")
+		}
+		return readable(d.ServiceAccountFile)
+	case "static":
+		return readable(d.StaticFile)
+	}
+	return fmt.Errorf("unknown directory mode %q", d.Mode)
+}
+
+func readable(path string) error {
+	f, err := os.Open(path) //nolint:gosec // G304: operator-configured path
+	if err != nil {
+		return errors.New("file not readable") // the path may be sensitive; the variable name is in the caller's message
+	}
+	return f.Close()
 }
