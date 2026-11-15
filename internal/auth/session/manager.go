@@ -1,4 +1,5 @@
-// Package session is LeaseGate's server-side session manager (ADR-0013).
+// Package session is LeaseGate's server-side session manager (ADR-0010;
+// login-denial audit pseudonyms are ADR-0013).
 //
 // Login is OIDC code flow against Dex. A random pre-login cookie keys a
 // single-use auth_requests row (state, nonce, PKCE verifier); the callback
@@ -6,6 +7,10 @@
 // then mints a brand new session token (never the pre-login one). Only SHA-256
 // hashes of tokens are stored. The CSRF token is HMAC(session token), so it can
 // be re-derived for the UI without being stored in clear.
+//
+// Logs go to the injected application logger and carry fixed error classes
+// and the correlation id, never error text: wrapped database and token
+// endpoint errors can carry upstream response bodies.
 package session
 
 import (
@@ -32,6 +37,7 @@ import (
 	"github.com/arush-sal/leasegate/internal/auth/oidc"
 	authpolicy "github.com/arush-sal/leasegate/internal/auth/policy"
 	"github.com/arush-sal/leasegate/internal/domain"
+	"github.com/arush-sal/leasegate/internal/observability"
 	"github.com/arush-sal/leasegate/internal/storage/postgres"
 	"github.com/arush-sal/leasegate/internal/storage/postgres/db"
 )
@@ -84,28 +90,38 @@ type Manager struct {
 	cfg    Config
 	public *url.URL
 	now    func() time.Time
+	log    *slog.Logger
 }
 
-// NewManager builds a Manager. now defaults to time.Now.
-func NewManager(st *postgres.Store, oc *oidc.Client, pol *authpolicy.Policy, cfg Config, public *url.URL, now func() time.Time) *Manager {
-	return newManager(st, oc, pol, cfg, public, now)
+// NewManager builds a Manager. now defaults to time.Now and log (the
+// application's redacting logger) to slog.Default().
+func NewManager(st *postgres.Store, oc *oidc.Client, pol *authpolicy.Policy, cfg Config, public *url.URL, now func() time.Time, log *slog.Logger) *Manager {
+	return newManager(st, oc, pol, cfg, public, now, log)
 }
 
-func newManager(st *postgres.Store, oc authenticator, pol *authpolicy.Policy, cfg Config, public *url.URL, now func() time.Time) *Manager {
+func newManager(st *postgres.Store, oc authenticator, pol *authpolicy.Policy, cfg Config, public *url.URL, now func() time.Time, log *slog.Logger) *Manager {
 	if now == nil {
 		now = time.Now
+	}
+	if log == nil {
+		log = slog.Default()
 	}
 	if cfg.AuditPseudonymKey == "" { // fail closed: never fall back to unkeyed pseudonyms
 		cfg.AuditPseudonymKey = rand.Text() + rand.Text()
 	}
-	return &Manager{st: st, oc: oc, pol: pol, cfg: cfg, public: public, now: now}
+	return &Manager{st: st, oc: oc, pol: pol, cfg: cfg, public: public, now: now, log: log}
 }
 
 // Routes registers GET /auth/login, GET /auth/callback and POST /auth/logout.
 func (m *Manager) Routes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /auth/login", m.login)
-	mux.HandleFunc("GET /auth/callback", m.callback)
-	mux.Handle("POST /auth/logout", m.RequireSession(m.RequireCSRF(http.HandlerFunc(m.logout))))
+	mux.Handle("GET /auth/login", observability.Correlate(http.HandlerFunc(m.login)))
+	mux.Handle("GET /auth/callback", observability.Correlate(http.HandlerFunc(m.callback)))
+	mux.Handle("POST /auth/logout", observability.Correlate(m.RequireSession(m.RequireCSRF(http.HandlerFunc(m.logout)))))
+}
+
+// logErr logs a server fault by error class and correlation id only.
+func (m *Manager) logErr(ctx context.Context, msg string, err error) {
+	m.log.ErrorContext(ctx, msg, "error_class", observability.ErrClass(err), "correlation_id", observability.CorrelationID(ctx))
 }
 
 func hash(s string) []byte { h := sha256.Sum256([]byte(s)); return h[:] }
@@ -157,7 +173,7 @@ func (m *Manager) login(w http.ResponseWriter, r *http.Request) {
 	_ = q.DeleteExpiredAuthRequests(r.Context(), now) // housekeeping; failure is harmless
 	if err := q.CreateAuthRequest(r.Context(), db.CreateAuthRequestParams{TokenHash: hash(tok), State: ar.State, Nonce: ar.Nonce,
 		Verifier: ar.Verifier, ReturnTo: safeReturnTo(r.URL.Query().Get("return_to")), ExpiresAt: now.Add(authRequestTTL)}); err != nil {
-		slog.Error("auth request insert", "err", err)
+		m.logErr(r.Context(), "auth request insert", err)
 		writeErr(w, http.StatusInternalServerError, codeInternal, "login unavailable")
 		return
 	}
@@ -180,21 +196,21 @@ func (m *Manager) callback(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, domain.ErrCodeInvalidRequest, "login not started or already used")
 		return
 	case err != nil:
-		slog.Error("auth request consume", "err", err)
+		m.logErr(ctx, "auth request consume", err)
 		writeErr(w, http.StatusInternalServerError, codeInternal, "login unavailable")
 		return
 	}
 	qv := r.URL.Query()
 	id, err := m.oc.Complete(ctx, oidc.AuthRequest{State: row.State, Nonce: row.Nonce, Verifier: row.Verifier}, qv.Get("state"), qv.Get("code"))
 	if err != nil {
-		slog.Warn("oidc login failed", "err", err)
+		m.log.WarnContext(ctx, "oidc login failed", "error_class", oidc.Class(err), "correlation_id", observability.CorrelationID(ctx))
 		m.auditDenied(ctx, q, denyOIDC, nil, "")
 		writeErr(w, http.StatusBadRequest, domain.ErrCodeInvalidRequest, "login failed")
 		return
 	}
 	d := m.pol.Evaluate(ctx, id)
 	if !d.Allowed {
-		slog.Warn("login denied", "reason", d.Reason)
+		m.log.WarnContext(ctx, "login denied", "reason", d.Reason, "correlation_id", observability.CorrelationID(ctx))
 		m.auditDenied(ctx, q, denyPolicy, id, d.Reason)
 		writeErr(w, http.StatusForbidden, domain.ErrCodeNotAuthorized, "not permitted to use LeaseGate")
 		return
@@ -222,7 +238,7 @@ func (m *Manager) callback(w http.ResponseWriter, r *http.Request) {
 	})
 	switch {
 	case err != nil:
-		slog.Error("session issue", "err", err)
+		m.logErr(ctx, "session issue", err)
 		writeErr(w, http.StatusInternalServerError, codeInternal, "login unavailable")
 		return
 	case disabled:
@@ -260,7 +276,7 @@ func (m *Manager) appendDenied(ctx context.Context, q *db.Queries, code string, 
 // refused either way, so a failure is only logged.
 func (m *Manager) auditDenied(ctx context.Context, q *db.Queries, code string, id *oidc.Identity, policyReason string) {
 	if err := m.appendDenied(ctx, q, code, id, policyReason); err != nil {
-		slog.Error("login denial audit", "err", err)
+		m.logErr(ctx, "login denial audit", err)
 	}
 }
 
@@ -297,7 +313,9 @@ func roleStrings(r []domain.Role) []string {
 
 // Issue creates a session for identityID with the roles of d and returns the
 // raw session token (cookie value) and CSRF token. Tokens are random and new
-// on every call; only their hashes are stored.
+// on every call; only their hashes are stored. The session's groups are as old
+// as d.VerifiedAt (the directory lookup time, not now); a zero VerifiedAt stores
+// none, so the first request re-evaluates and privileged actions see stale roles.
 func (m *Manager) Issue(ctx context.Context, q *db.Queries, identityID uuid.UUID, d authpolicy.Decision) (cookie, csrf string, err error) {
 	if cookie, err = randToken(); err != nil {
 		return "", "", err
@@ -309,8 +327,12 @@ func (m *Manager) Issue(ctx context.Context, q *db.Queries, identityID uuid.UUID
 	if groups == nil {
 		groups = []string{}
 	}
+	var verified *time.Time
+	if !d.VerifiedAt.IsZero() {
+		verified = &d.VerifiedAt
+	}
 	_, err = q.CreateSession(ctx, db.CreateSessionParams{TokenHash: hash(cookie), CsrfHash: hash(csrf), IdentityID: identityID,
-		Roles: roleStrings(rolesFor(d)), Groups: groups, GroupsVerifiedAt: &now,
+		Roles: roleStrings(rolesFor(d)), Groups: groups, GroupsVerifiedAt: verified,
 		IdleExpiresAt: earlier(now.Add(m.cfg.IdleTTL), abs), AbsoluteExpiresAt: abs, Now: now})
 	return cookie, csrf, err
 }
@@ -350,7 +372,7 @@ func (m *Manager) RequireSession(next http.Handler) http.Handler {
 			deny()
 			return
 		} else if err != nil {
-			slog.Error("session lookup", "err", err)
+			m.logErr(ctx, "session lookup", err)
 			writeErr(w, http.StatusInternalServerError, codeInternal, "session lookup failed")
 			return
 		}
@@ -363,19 +385,21 @@ func (m *Manager) RequireSession(next http.Handler) http.Handler {
 			d := m.pol.Evaluate(ctx, &oidc.Identity{Subject: s.Subject, Email: s.Email, Connector: s.ConnectorID,
 				HostedDomain: deref(s.VerifiedDomain), UpstreamSubject: deref(s.UpstreamSubject)})
 			if !d.Allowed {
-				_ = q.RevokeSession(ctx, db.RevokeSessionParams{Now: now, ID: s.ID})
+				if err := q.RevokeSession(ctx, db.RevokeSessionParams{Now: now, ID: s.ID}); err != nil {
+					m.logErr(ctx, "session revoke after policy denial", err) // denied either way
+				}
 				deny()
 				return
 			}
-			roles, groups, verified = roleStrings(rolesFor(d)), append([]string{}, d.Groups...), &now
+			roles, groups, verified = roleStrings(rolesFor(d)), append([]string{}, d.Groups...), &d.VerifiedAt
 			if err := q.UpdateSessionRoles(ctx, db.UpdateSessionRolesParams{ID: s.ID, Roles: roles, Groups: groups, GroupsVerifiedAt: verified}); err != nil {
-				slog.Error("session role refresh", "err", err)
+				m.logErr(ctx, "session role refresh", err)
 				writeErr(w, http.StatusInternalServerError, codeInternal, "session refresh failed")
 				return
 			}
 		}
 		if err := q.TouchSession(ctx, db.TouchSessionParams{ID: s.ID, Now: now, IdleExpiresAt: now.Add(m.cfg.IdleTTL)}); err != nil {
-			slog.Error("session touch", "err", err)
+			m.logErr(ctx, "session touch", err)
 		}
 		p := Principal{SessionID: s.ID, IdentityID: s.IdentityID, Issuer: s.Issuer, Subject: s.Subject, Email: s.Email, Groups: groups}
 		for _, x := range roles {
@@ -442,7 +466,7 @@ func (m *Manager) logout(w http.ResponseWriter, r *http.Request) {
 		return err
 	})
 	if err != nil {
-		slog.Error("logout", "err", err)
+		m.logErr(r.Context(), "logout", err)
 		writeErr(w, http.StatusInternalServerError, codeInternal, "logout failed")
 		return
 	}

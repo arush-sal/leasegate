@@ -83,7 +83,13 @@ type Decision struct {
 	// Groups are the configured groups ("group:<email>") the directory
 	// positively confirmed for this user; never taken from a token.
 	Groups []string
-	Reason string // for audit logs; not for end users
+	// VerifiedAt is when the oldest directory answer behind this decision was
+	// looked up (a cache hit keeps its original lookup time), or the evaluation
+	// time when no lookup answered. Stale-grace fallbacks are not answers here:
+	// they only keep basic login and never confirm a group or privilege.
+	// Role freshness (sessions, policy.Authorizer.MaxRoleAge) is measured from it.
+	VerifiedAt time.Time
+	Reason     string // for audit logs; not for end users
 }
 
 // Policy decides whether an authenticated identity may log in and with which roles.
@@ -143,17 +149,18 @@ func (p *Policy) Evaluate(ctx context.Context, id *oidc.Identity) Decision {
 		return Decision{Reason: "hosted domain claim required but absent"}
 	}
 
-	d := Decision{}
-	d.Admin = slices.Contains(p.cfg.AdminUsers, email) || p.anyGroup(ctx, p.cfg.AdminGroups, email, false)
-	d.Approver = slices.Contains(p.cfg.ApproverUsers, email) || p.anyGroup(ctx, p.cfg.ApproverGroups, email, false)
-	d.Auditor = slices.Contains(p.cfg.AuditorUsers, email) || p.anyGroup(ctx, p.cfg.AuditorGroups, email, false)
+	d := Decision{VerifiedAt: p.cfg.Now()}
+	v := &d.VerifiedAt
+	d.Admin = slices.Contains(p.cfg.AdminUsers, email) || p.anyGroup(ctx, p.cfg.AdminGroups, email, false, v)
+	d.Approver = slices.Contains(p.cfg.ApproverUsers, email) || p.anyGroup(ctx, p.cfg.ApproverGroups, email, false, v)
+	d.Auditor = slices.Contains(p.cfg.AuditorUsers, email) || p.anyGroup(ctx, p.cfg.AuditorGroups, email, false, v)
 	d.SelfApprover = slices.Contains(p.cfg.SelfApproveUsers, email)
 	// Requester access is evaluated even for privileged users so the requester
 	// group cache is warm and stale fallback covers them during an outage.
 	switch {
 	case slices.Contains(p.cfg.AllowedUsers, email):
 		d.Allowed, d.Requester, d.Reason = true, true, "user allowlist"
-	case p.anyGroup(ctx, p.cfg.AllowedGroups, email, true):
+	case p.anyGroup(ctx, p.cfg.AllowedGroups, email, true, v):
 		d.Allowed, d.Requester, d.Reason = true, true, "requester group"
 	case len(p.cfg.AllowedUsers) == 0 && len(p.cfg.AllowedGroups) == 0 && p.cfg.AllowAnyDomainUser:
 		d.Allowed, d.Requester, d.Reason = true, true, "domain-only mode (AllowAnyDomainUser)"
@@ -167,7 +174,7 @@ func (p *Policy) Evaluate(ctx context.Context, id *oidc.Identity) Decision {
 		d.SelfApprover = false // self_approve never grants login on its own
 		return d
 	}
-	d.Groups = p.verifiedGroups(ctx, email)
+	d.Groups = p.verifiedGroups(ctx, email, v)
 	return d
 }
 
@@ -175,12 +182,12 @@ func (p *Policy) Evaluate(ctx context.Context, id *oidc.Identity) Decision {
 func (p *Policy) CacheTTL() time.Duration { return p.cfg.CacheTTL }
 
 // verifiedGroups lists the configured groups the directory confirms (cache-warm after Evaluate).
-func (p *Policy) verifiedGroups(ctx context.Context, email string) []string {
+func (p *Policy) verifiedGroups(ctx context.Context, email string, v *time.Time) []string {
 	var out []string
 	for _, l := range [][]string{p.cfg.AllowedGroups, p.cfg.AdminGroups, p.cfg.ApproverGroups, p.cfg.AuditorGroups} {
 		for _, g := range l {
 			g = strings.TrimPrefix(g, "group:")
-			if f := "group:" + g; !slices.Contains(out, f) && p.isMember(ctx, g, email, false) {
+			if f := "group:" + g; !slices.Contains(out, f) && p.isMember(ctx, g, email, false, v) {
 				out = append(out, f)
 			}
 		}
@@ -199,22 +206,27 @@ func asciiLower(s string) (string, bool) {
 	return strings.ToLower(s), true // ASCII-only input: ToLower maps A-Z only
 }
 
-func (p *Policy) anyGroup(ctx context.Context, groups []string, email string, staleOK bool) bool {
+func (p *Policy) anyGroup(ctx context.Context, groups []string, email string, staleOK bool, v *time.Time) bool {
 	for _, g := range groups {
-		if p.isMember(ctx, g, email, staleOK) {
+		if p.isMember(ctx, g, email, staleOK, v) {
 			return true
 		}
 	}
 	return false
 }
 
-func (p *Policy) isMember(ctx context.Context, group, email string, staleOK bool) bool {
+// isMember answers from the cache or the directory and lowers *v to the
+// answer's lookup time. Cache entries keep their original lookup time.
+func (p *Policy) isMember(ctx context.Context, group, email string, staleOK bool, v *time.Time) bool {
 	key := group + "|" + email
 	now := p.cfg.Now()
 	p.mu.Lock()
 	e, ok := p.c[key]
 	p.mu.Unlock()
 	if ok && now.Sub(e.at) <= p.cfg.CacheTTL {
+		if e.at.Before(*v) {
+			*v = e.at
+		}
 		return e.member
 	}
 	m, err := p.gv.IsMember(ctx, group, email)
@@ -225,5 +237,8 @@ func (p *Policy) isMember(ctx context.Context, group, email string, staleOK bool
 	p.mu.Lock()
 	p.c[key] = entry{m, now} // ponytail: unbounded map, add eviction when user count is large
 	p.mu.Unlock()
+	if now.Before(*v) {
+		*v = now
+	}
 	return m
 }

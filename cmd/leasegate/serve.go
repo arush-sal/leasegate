@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -53,6 +54,7 @@ func serve(args []string, stdout, stderr io.Writer) int {
 		cfg.HTTPAddr = *addr
 	}
 	log := observability.NewLogger(stderr, cfg.LogLevel)
+	slog.SetDefault(log) // nothing may log around the redacting logger
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
@@ -76,7 +78,7 @@ func serve(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(err)
 	}
-	sessions, authHandler, err := newSessions(ctx, cfg, store)
+	sessions, authHandler, err := newSessions(ctx, cfg, store, log)
 	if err != nil {
 		return fail(err)
 	}
@@ -124,7 +126,7 @@ func serve(args []string, stdout, stderr io.Writer) int {
 // newSessions builds the session layer (W2's session.Manager) and its /auth
 // routes. OIDC discovery and the group directory must be reachable and valid
 // at startup; there is no fallback.
-func newSessions(ctx context.Context, cfg config.Config, store *postgres.Store) (api.Sessions, http.Handler, error) {
+func newSessions(ctx context.Context, cfg config.Config, store *postgres.Store, log *slog.Logger) (api.Sessions, http.Handler, error) {
 	oc, err := oidc.New(ctx, oidc.Config{Issuer: cfg.OIDC.Issuer, ClientID: cfg.OIDC.ClientID,
 		ClientSecret: cfg.OIDC.ClientSecret, RedirectURL: cfg.OIDC.RedirectURL})
 	if err != nil {
@@ -140,7 +142,7 @@ func newSessions(ctx context.Context, cfg config.Config, store *postgres.Store) 
 		AdminUsers: a.AdminUsers, AdminGroups: a.AdminGroups, ApproverUsers: a.ApproverUsers, ApproverGroups: a.ApproverGroups,
 		AuditorUsers: a.AuditorUsers, AuditorGroups: a.AuditorGroups, SelfApproveUsers: a.SelfApproveUsers,
 		CacheTTL: a.GroupCacheTTL, StaleGrace: a.GroupStaleGrace}, gv)
-	m := session.NewManager(store, oc, pol, cfg.Session, cfg.PublicURL, nil)
+	m := session.NewManager(store, oc, pol, cfg.Session, cfg.PublicURL, nil, log)
 	mux := http.NewServeMux()
 	m.Routes(mux)
 	return m, mux, nil

@@ -32,8 +32,8 @@ func TestContractThroughRealSessionManager(t *testing.T) {
 	}
 	pol := authpolicy.New(authpolicy.Config{CacheTTL: time.Hour}, &authpolicy.FakeGroupVerifier{})
 	m := session.NewManager(st, nil, pol, session.Config{IdleTTL: time.Hour, AbsoluteTTL: time.Hour},
-		&url.URL{Scheme: "https", Host: "example.com"}, nil)
-	tok, csrf, err := m.Issue(ctx, q, id.ID, authpolicy.Decision{Allowed: true, Requester: true, Approver: true, Admin: true, Auditor: true})
+		&url.URL{Scheme: "https", Host: "example.com"}, nil, nil)
+	tok, csrf, err := m.Issue(ctx, q, id.ID, authpolicy.Decision{Allowed: true, Requester: true, Approver: true, Admin: true, Auditor: true, VerifiedAt: time.Now()})
 	if err != nil {
 		t.Fatal(err)
 	}

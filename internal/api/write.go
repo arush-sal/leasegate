@@ -16,6 +16,7 @@ import (
 	"github.com/arush-sal/leasegate/internal/audit"
 	"github.com/arush-sal/leasegate/internal/auth/session"
 	"github.com/arush-sal/leasegate/internal/domain"
+	"github.com/arush-sal/leasegate/internal/observability"
 	"github.com/arush-sal/leasegate/internal/policy"
 	"github.com/arush-sal/leasegate/internal/storage/postgres/db"
 )
@@ -71,7 +72,7 @@ func newOp(r *http.Request, p session.Principal, typ string, raw []byte) op {
 	fmt.Fprintf(h, "%s\n%s\n", typ, r.URL.Path)
 	h.Write(raw)
 	return op{actor: p.IdentityID, key: r.Header.Get("Idempotency-Key"), typ: typ,
-		hash: fmt.Sprintf("sha256:%x", h.Sum(nil)), correlation: correlationID(r.Context()), path: r.URL.Path}
+		hash: fmt.Sprintf("sha256:%x", h.Sum(nil)), correlation: observability.CorrelationID(r.Context()), path: r.URL.Path}
 }
 
 // replay writes the stored response for a completed key (true), or rejects
@@ -188,7 +189,7 @@ func (s *server) denied(ctx context.Context, o op, p session.Principal, kind dom
 		return err
 	})
 	if err != nil {
-		s.d.Logger.ErrorContext(ctx, "api: record denial", "error_class", errClass(err), "correlation_id", o.correlation)
+		s.d.Logger.ErrorContext(ctx, "api: record denial", "error_class", observability.ErrClass(err), "correlation_id", o.correlation)
 	}
 	s.count(code, rec.Code)
 	return authzErr

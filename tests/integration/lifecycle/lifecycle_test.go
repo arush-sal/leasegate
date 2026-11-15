@@ -44,7 +44,7 @@ func login(t *testing.T, e *jobstest.Env, m *session.Manager, name string, d aut
 	if err != nil {
 		t.Fatal(err)
 	}
-	d.Allowed = true
+	d.Allowed, d.VerifiedAt = true, time.Now() // as if the directory answered just now
 	c, csrf, err := m.Issue(context.Background(), e.Q, id.ID, d)
 	if err != nil {
 		t.Fatal(err)
@@ -97,7 +97,7 @@ func TestRequestApproveActiveExpireRevoked(t *testing.T) {
 	authz := &policy.Authorizer{Engine: engine, Guard: e.Guard()}
 	pol := authpolicy.New(authpolicy.Config{CacheTTL: time.Hour}, &authpolicy.FakeGroupVerifier{})
 	m := session.NewManager(e.Store, nil, pol, session.Config{IdleTTL: time.Hour, AbsoluteTTL: time.Hour},
-		&url.URL{Scheme: "http", Host: "127.0.0.1"}, nil)
+		&url.URL{Scheme: "http", Host: "127.0.0.1"}, nil, nil)
 	auth := http.NewServeMux()
 	m.Routes(auth)
 	ui, _ := webui.FS()
