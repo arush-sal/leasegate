@@ -27,6 +27,9 @@ func (w *Worker) Discover(ctx context.Context) error {
 		return err
 	}
 	var errs []error
+	if err := w.githubInstallations(ctx); err != nil {
+		errs = append(errs, fmt.Errorf("discover github installations: %w", err))
+	}
 	for _, s := range scopes {
 		if err := w.discoverScope(ctx, s); err != nil {
 			errs = append(errs, fmt.Errorf("discover %s/%s: %w", s.Provider, s.ScopeKey, err))

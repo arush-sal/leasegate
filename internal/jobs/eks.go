@@ -216,17 +216,23 @@ func eksFreshProtected(ctx context.Context, q *db.Queries, edgeKey string, obs p
 // ponytail: guard reads during cleanup still use the pool; size the pool above
 // worker concurrency (it already must be for River).
 func (w *Worker) eksEntryLock(ctx context.Context, entryKey string) (*db.Queries, func(), error) {
+	return w.advisoryLock(ctx, "eks-entry:", entryKey)
+}
+
+// advisoryLock takes the session advisory lock on ns||key on a dedicated
+// pooled connection (see eksEntryLock).
+func (w *Worker) advisoryLock(ctx context.Context, ns, key string) (*db.Queries, func(), error) {
 	c, err := w.Store.Pool.Acquire(ctx)
 	if err != nil {
 		return nil, func() {}, err
 	}
-	const key = `hashtext('eks-entry:' || $1::text)`
-	if _, err := c.Exec(ctx, `SELECT pg_advisory_lock(`+key+`)`, entryKey); err != nil {
+	const lock = `hashtext($1::text || $2::text)`
+	if _, err := c.Exec(ctx, `SELECT pg_advisory_lock(`+lock+`)`, ns, key); err != nil {
 		c.Release()
 		return nil, func() {}, err
 	}
 	return db.New(c), func() {
-		if _, err := c.Exec(context.Background(), `SELECT pg_advisory_unlock(`+key+`)`, entryKey); err != nil {
+		if _, err := c.Exec(context.Background(), `SELECT pg_advisory_unlock(`+lock+`)`, ns, key); err != nil {
 			_ = c.Conn().Close(context.Background()) // session gone: lock gone
 		}
 		c.Release()
