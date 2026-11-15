@@ -156,6 +156,13 @@ func (w *Worker) revokeStep(ctx context.Context, g db.Grant) error {
 	if gerr != nil {
 		return w.holdGuard(ctx, g, gerr)
 	}
+	if t.Provider == domain.ProviderGitHub {
+		_, unlock, err := w.githubTeamLock(ctx, g.EdgeKey)
+		defer unlock()
+		if err != nil {
+			return err
+		}
+	}
 	op := w.operation(revOp, providers.OpRevoke, t, ent, g)
 	obs, err := p.Inspect(ctx, t)
 	if err != nil {
@@ -164,6 +171,14 @@ func (w *Worker) revokeStep(ctx context.Context, g db.Grant) error {
 	if t.Provider == domain.ProviderEKS && obs.Present {
 		// The protect tag as AWS shows it now, not as discovered (Codex P3 H6).
 		if gerr, err := eksFreshProtected(ctx, w.q(), g.EdgeKey, obs); err != nil || gerr != nil {
+			if err != nil {
+				return err
+			}
+			return w.holdGuard(ctx, g, gerr)
+		}
+	}
+	if t.Provider == domain.ProviderGitHub && obs.Present {
+		if gerr, err := githubFreshProtected(ctx, w.q(), g.EdgeKey, obs); err != nil || gerr != nil {
 			if err != nil {
 				return err
 			}
@@ -271,7 +286,11 @@ func (w *Worker) revokeUnowned(ctx context.Context, g db.Grant, p providers.Prov
 		// exactly what we wrote, then revoke it through the guard. Anything
 		// else present is not ours (SEC-003), nor is any edge once our
 		// invitation was withdrawn: it is held as ambiguous below.
-		v, err := p.VerifyApply(ctx, w.operation(applyOp, providers.OpApply, t, ent, g))
+		op, err := withInvitation(ctx, q, g, applyOp, w.operation(applyOp, providers.OpApply, t, ent, g))
+		if err != nil {
+			return err
+		}
+		v, err := p.VerifyApply(ctx, op)
 		if err != nil {
 			return err
 		}
@@ -320,6 +339,7 @@ func (w *Worker) revokeUnowned(ctx context.Context, g db.Grant, p providers.Prov
 	})
 	if err == nil {
 		w.eksCleanup(ctx, g, p, t) // an entry our APPLY created before a crash or rollback
+		w.githubCleanup(ctx, g, p, t)
 	}
 	return err
 }
@@ -418,6 +438,7 @@ func (w *Worker) verifyRevoke(ctx context.Context, g db.Grant) error {
 	}
 	if err == nil {
 		w.eksCleanup(ctx, g, p, t) // after REVOKED, never gating it
+		w.githubCleanup(ctx, g, p, t)
 	}
 	return err
 }

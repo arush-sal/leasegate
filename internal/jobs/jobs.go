@@ -371,6 +371,8 @@ func (w *Worker) target(ctx context.Context, q *db.Queries, g db.Grant) (provide
 		err = awsTarget(ctx, q, req, &t)
 	case domain.ProviderEKS:
 		err = eksTarget(ctx, q, req, &t)
+	case domain.ProviderGitHub:
+		err = githubTarget(ctx, q, req, &t)
 	}
 	if err != nil {
 		return nil, t, req, ent, err

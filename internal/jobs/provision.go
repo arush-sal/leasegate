@@ -108,7 +108,7 @@ func (w *Worker) preflight(ctx context.Context, g db.Grant) error {
 		return err
 	}
 	prepare := map[domain.ProviderKind]func(context.Context, *db.Queries, db.Request, providers.Target) (domain.ReasonCode, error){
-		domain.ProviderAWS: w.awsPrepare, domain.ProviderEKS: w.eksPrepare}[t.Provider]
+		domain.ProviderAWS: w.awsPrepare, domain.ProviderEKS: w.eksPrepare, domain.ProviderGitHub: w.githubPrepare}[t.Provider]
 	if prepare != nil {
 		if reason, err := prepare(ctx, w.q(), req, t); err != nil || reason != "" {
 			if err != nil {
@@ -138,6 +138,15 @@ func (w *Worker) preflight(ctx context.Context, g db.Grant) error {
 				return err
 			}
 			return w.block(ctx, g, reason, ptr(denyRecord("DENY", "DENY", guard.Snapshot{}, nil, string(reason), "EKS_CHECK")), nil)
+		}
+	}
+	if t.Provider == domain.ProviderGitHub {
+		if reason, err := w.githubCheck(ctx, w.q(), t, ent, obs); err != nil || reason != "" {
+			if err != nil {
+				return err
+			}
+			return w.block(ctx, g, reason, ptr(denyRecord("DENY", "DENY", guard.Snapshot{}, nil, string(reason), "GITHUB_CHECK")),
+				githubBlockAlert(g, reason, "preflight"))
 		}
 	}
 	gop, err := w.guardOp(ctx, g, t, req)
@@ -386,6 +395,18 @@ func (w *Worker) providerFailure(ctx context.Context, g db.Grant, err error, ext
 	return err
 }
 
+// joinExtra runs block extras in order.
+func joinExtra(fs ...func(context.Context, *db.Queries) error) func(context.Context, *db.Queries) error {
+	return func(ctx context.Context, q *db.Queries) error {
+		for _, f := range fs {
+			if err := f(ctx, q); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+}
+
 func notApplied(op db.ProviderOperation, cause error) func(context.Context, *db.Queries) error {
 	return func(ctx context.Context, q *db.Queries) error {
 		msg := cause.Error()
@@ -424,6 +445,15 @@ func (w *Worker) apply(ctx context.Context, g db.Grant) error {
 		// shared with entry cleanup (Codex P3 H1/H3).
 		e, _ := eks.ParseEdgeKey(t.EdgeKey) // parsed by eksTarget
 		_, unlock, err := w.eksEntryLock(ctx, e.EntryKey())
+		defer unlock()
+		if err != nil {
+			return err
+		}
+	}
+	if t.Provider == domain.ProviderGitHub {
+		// One writer per temp team from this readback through Apply, shared
+		// with temp team cleanup (EKS entry-lock pattern).
+		_, unlock, err := w.githubTeamLock(ctx, t.EdgeKey)
 		defer unlock()
 		if err != nil {
 			return err
@@ -489,6 +519,17 @@ func (w *Worker) apply(ctx context.Context, g db.Grant) error {
 					notApplied(opRow, cause))
 			}
 		}
+		if t.Provider == domain.ProviderGitHub {
+			reason, err := w.githubBeforeApply(ctx, q, t, ent, req, opRow, obs)
+			if err != nil {
+				return err
+			}
+			if reason != "" {
+				cause := fmt.Errorf("jobs: APPLY recheck: %s", reason)
+				return w.block(ctx, g, reason, ptr(denyRecord("DENY", "PASS", guard.Snapshot{}, nil, string(reason), "GITHUB_APPLY_RECHECK")),
+					joinExtra(notApplied(opRow, cause), githubBlockAlert(g, reason, "apply recheck")))
+			}
+		}
 		if opRow.State == "INTENT" {
 			if opRow, err = q.UpdateOperationState(ctx, db.UpdateOperationStateParams{ToState: "SENT", ID: opRow.ID,
 				FromState: "INTENT"}); err != nil {
@@ -508,7 +549,7 @@ func (w *Worker) apply(ctx context.Context, g db.Grant) error {
 					return nil
 				}
 			}
-			return w.providerFailure(ctx, g, err, notApplied(opRow, err))
+			return w.providerFailure(ctx, g, err, joinExtra(notApplied(opRow, err), githubBlockAlert(g, domain.ReasonExternalPrerequisite, err.Error())))
 		}
 		if res.Outcome == providers.OutcomeNoopAlreadyPresent {
 			// The provider had the edge before our write: not ours.
@@ -595,7 +636,11 @@ func (w *Worker) invited(ctx context.Context, g db.Grant) error {
 	if err != nil {
 		return err
 	}
-	v, err := p.VerifyApply(ctx, w.operation(opRow, providers.OpApply, t, ent, g))
+	op, err := withInvitation(ctx, q, g, opRow, w.operation(opRow, providers.OpApply, t, ent, g))
+	if err != nil {
+		return err
+	}
+	v, err := p.VerifyApply(ctx, op)
 	if err != nil {
 		return err
 	}
@@ -641,7 +686,11 @@ func (w *Worker) verifyApply(ctx context.Context, g db.Grant) error {
 			return err
 		}
 	}
-	v, err := p.VerifyApply(ctx, w.operation(opRow, providers.OpApply, t, ent, g))
+	op, err := withInvitation(ctx, q, g, opRow, w.operation(opRow, providers.OpApply, t, ent, g))
+	if err != nil {
+		return err
+	}
+	v, err := p.VerifyApply(ctx, op)
 	if err != nil {
 		return err
 	}

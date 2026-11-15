@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -28,6 +29,7 @@ import (
 	"github.com/arush-sal/leasegate/internal/providers"
 	"github.com/arush-sal/leasegate/internal/providers/awsiam"
 	"github.com/arush-sal/leasegate/internal/providers/eks"
+	"github.com/arush-sal/leasegate/internal/providers/github"
 	"github.com/arush-sal/leasegate/internal/providers/mock"
 	"github.com/arush-sal/leasegate/internal/storage/postgres"
 	"github.com/arush-sal/leasegate/internal/storage/postgres/db"
@@ -81,7 +83,7 @@ func worker(args []string, _, stderr io.Writer) int {
 		return 1
 	}
 	authz := jobs.PolicyAuthorizer{Store: st, Authz: &policy.Authorizer{Engine: engine, Guard: g, MaxRoleAge: cfg.Policy.MaxRoleAge}}
-	prov, err := providerRegistry(ctx, cfg)
+	prov, err := providerRegistry(ctx, cfg, db.New(st.Pool))
 	if err != nil {
 		log.Error("providers", "error", err)
 		return 1
@@ -134,7 +136,7 @@ func worker(args []string, _, stderr io.Writer) int {
 // providerRegistry builds the enabled adapters. AWS credentials come from the
 // SDK default chain (environment, web identity, instance role); LeaseGate never
 // stores them. A custom endpoint is config-validated as dev + loopback only.
-func providerRegistry(ctx context.Context, cfg config.Config) (providers.Registry, error) {
+func providerRegistry(ctx context.Context, cfg config.Config, q *db.Queries) (providers.Registry, error) {
 	reg := providers.Registry{}
 	if cfg.Providers.Mode == "mock" {
 		reg[domain.ProviderMock] = mock.New(cfg.Providers.MockStatePath)
@@ -170,6 +172,19 @@ func providerRegistry(ctx context.Context, cfg config.Config) (providers.Registr
 			}
 		}
 		reg[domain.ProviderEKS] = p
+	}
+	if g := cfg.Providers.Github; g.Enabled {
+		// The App key stays in this process; installation tokens are minted
+		// per approved org only (approved scope external_id).
+		appID, err := strconv.ParseInt(g.AppID, 10, 64)
+		if err != nil {
+			return nil, errors.New("github app id") // config-validated
+		}
+		key, err := github.ParsePrivateKey(g.PrivateKey)
+		if err != nil {
+			return nil, err
+		}
+		reg[domain.ProviderGitHub] = github.New(github.NewClient(appID, key, g.Endpoint, jobs.GitHubInstallation(q)))
 	}
 	return reg, nil
 }
