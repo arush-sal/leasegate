@@ -23,7 +23,7 @@
    trusted explicitly) and must carry `X-CSRF-Token`. The token is `base64url(HMAC-SHA256(key=session token, "leasegate-csrf-v1"))`:
    it is bound to the session, never stored in clear (only its hash is in `sessions.csrf_hash`), and the UI reads it from
    `/api/v1/me` (via `Manager.CSRFToken`). Comparison is constant time. GET/HEAD/OPTIONS are exempt and must stay side-effect free.
-7. **Roles and groups are session-cached, not trusted forever.** `requester` is implied by the allow policy; `admin`,
+7. **Roles and groups are session-cached, not trusted forever.** `requester` comes only from the requester allowlist, a requester group or `AllowAnyDomainUser` (admin, approver and auditor can log in without it and do not get it, so an auditor cannot create requests); `admin`,
    `approver`, `auditor` and `self_approver` come from email lists or directory-verified groups (never a token claim).
    Once a session's `groups_verified_at` is older than the policy cache TTL (`Auth.GroupCacheTTL`), the next request re-runs the
    policy for the stored identity. A directory error drops group-derived privileges (fail closed) and keeps the requester role

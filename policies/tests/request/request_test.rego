@@ -73,3 +73,9 @@ test_existing_edge_denied if {
 		not request.decision.allow with input as f
 	}
 }
+
+test_auditor_only_cannot_create if {
+	f := data.fixtures.allow.request.github_read
+	a := object.union(f.actor, {"roles": ["auditor"]})
+	not request.decision.allow with input as object.union(f, {"actor": a})
+}

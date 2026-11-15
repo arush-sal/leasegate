@@ -167,3 +167,16 @@ func TestRevocationVisibleAfterTTL(t *testing.T) {
 		t.Fatalf("revocation not honoured: %+v", d)
 	}
 }
+
+func TestPrivilegedOnlyIsNotRequester(t *testing.T) {
+	cfg := Config{AllowedDomains: []string{"example.com"}, AllowedConnectors: []string{"google"},
+		AllowedUsers: []string{"alice@example.com"}, AuditorUsers: []string{"aud@example.com"},
+		ApproverUsers: []string{"app@example.com"}, AdminUsers: []string{"root@example.com"}}
+	p := New(cfg, &FakeGroupVerifier{})
+	for email, want := range map[string]bool{"alice@example.com": true, "aud@example.com": false, "app@example.com": false, "root@example.com": false} {
+		d := p.Evaluate(context.Background(), &oidc.Identity{Subject: "s-" + email, Email: email, Connector: "google"})
+		if !d.Allowed || d.Requester != want {
+			t.Errorf("%s: %+v, want allowed requester=%v", email, d, want)
+		}
+	}
+}

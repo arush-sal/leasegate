@@ -71,10 +71,13 @@ type Config struct {
 
 // Decision is the outcome of evaluating an identity against the policy.
 type Decision struct {
-	Allowed  bool
-	Admin    bool
-	Approver bool
-	Auditor  bool
+	Allowed bool
+	// Requester is set only by the requester allowlist, a requester group or
+	// AllowAnyDomainUser; privileged roles alone log in without it.
+	Requester bool
+	Admin     bool
+	Approver  bool
+	Auditor   bool
 	// SelfApprover lets the user approve own requests (policy still applies).
 	SelfApprover bool
 	// Groups are the configured groups ("group:<email>") the directory
@@ -149,11 +152,11 @@ func (p *Policy) Evaluate(ctx context.Context, id *oidc.Identity) Decision {
 	// group cache is warm and stale fallback covers them during an outage.
 	switch {
 	case slices.Contains(p.cfg.AllowedUsers, email):
-		d.Allowed, d.Reason = true, "user allowlist"
+		d.Allowed, d.Requester, d.Reason = true, true, "user allowlist"
 	case p.anyGroup(ctx, p.cfg.AllowedGroups, email, true):
-		d.Allowed, d.Reason = true, "requester group"
+		d.Allowed, d.Requester, d.Reason = true, true, "requester group"
 	case len(p.cfg.AllowedUsers) == 0 && len(p.cfg.AllowedGroups) == 0 && p.cfg.AllowAnyDomainUser:
-		d.Allowed, d.Reason = true, "domain-only mode (AllowAnyDomainUser)"
+		d.Allowed, d.Requester, d.Reason = true, true, "domain-only mode (AllowAnyDomainUser)"
 	default:
 		d.Reason = "not allowlisted and not in an allowed group"
 	}

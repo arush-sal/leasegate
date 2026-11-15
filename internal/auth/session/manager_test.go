@@ -421,10 +421,10 @@ func TestRolesByEmailAndGroup(t *testing.T) {
 	e.gv.Members["auditors@example.com|dave@example.com"] = true
 	for email, want := range map[string][]domain.Role{
 		"alice@example.com": {domain.RoleRequester},
-		"root@example.com":  {domain.RoleRequester, domain.RoleAdmin},
-		"aud@example.com":   {domain.RoleRequester, domain.RoleAuditor},
-		"carol@example.com": {domain.RoleRequester, domain.RoleAdmin},
-		"dave@example.com":  {domain.RoleRequester, domain.RoleAuditor},
+		"root@example.com":  {domain.RoleAdmin},
+		"aud@example.com":   {domain.RoleAuditor},
+		"carol@example.com": {domain.RoleAdmin},
+		"dave@example.com":  {domain.RoleAuditor},
 	} {
 		e.fa.id = &oidc.Identity{Subject: "sub-" + email, Email: email, Connector: "google"}
 		got := roles(t, e, e.mustLogin())

@@ -206,7 +206,7 @@ func nonEmpty(s string) *string {
 
 func rolesFor(d authpolicy.Decision) []domain.Role {
 	var r []domain.Role
-	if d.Allowed {
+	if d.Requester {
 		r = append(r, domain.RoleRequester)
 	}
 	for _, x := range []struct {
