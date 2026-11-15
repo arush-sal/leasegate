@@ -61,6 +61,9 @@ type Config struct {
 	AdminGroups        []string
 	ApproverUsers      []string
 	ApproverGroups     []string
+	AuditorUsers       []string
+	AuditorGroups      []string
+	SelfApproveUsers   []string      // self_approver by email only; never grants login by itself
 	CacheTTL           time.Duration // default 60s
 	StaleGrace         time.Duration // requester-only stale fallback; default 0 = none
 	Now                func() time.Time
@@ -71,7 +74,13 @@ type Decision struct {
 	Allowed  bool
 	Admin    bool
 	Approver bool
-	Reason   string // for audit logs; not for end users
+	Auditor  bool
+	// SelfApprover lets the user approve own requests (policy still applies).
+	SelfApprover bool
+	// Groups are the configured groups ("group:<email>") the directory
+	// positively confirmed for this user; never taken from a token.
+	Groups []string
+	Reason string // for audit logs; not for end users
 }
 
 // Policy decides whether an authenticated identity may log in and with which roles.
@@ -91,7 +100,8 @@ type entry struct {
 // Domain, user and group lists are trimmed and lowercased once here.
 func New(cfg Config, gv GroupVerifier) *Policy {
 	for _, l := range []*[]string{&cfg.AllowedDomains, &cfg.AllowedUsers, &cfg.AllowedGroups,
-		&cfg.AdminUsers, &cfg.AdminGroups, &cfg.ApproverUsers, &cfg.ApproverGroups} {
+		&cfg.AdminUsers, &cfg.AdminGroups, &cfg.ApproverUsers, &cfg.ApproverGroups, &cfg.AuditorUsers, &cfg.AuditorGroups,
+		&cfg.SelfApproveUsers} {
 		n := make([]string, len(*l))
 		for i, x := range *l {
 			n[i] = strings.ToLower(strings.TrimSpace(x))
@@ -133,6 +143,8 @@ func (p *Policy) Evaluate(ctx context.Context, id *oidc.Identity) Decision {
 	d := Decision{}
 	d.Admin = slices.Contains(p.cfg.AdminUsers, email) || p.anyGroup(ctx, p.cfg.AdminGroups, email, false)
 	d.Approver = slices.Contains(p.cfg.ApproverUsers, email) || p.anyGroup(ctx, p.cfg.ApproverGroups, email, false)
+	d.Auditor = slices.Contains(p.cfg.AuditorUsers, email) || p.anyGroup(ctx, p.cfg.AuditorGroups, email, false)
+	d.SelfApprover = slices.Contains(p.cfg.SelfApproveUsers, email)
 	// Requester access is evaluated even for privileged users so the requester
 	// group cache is warm and stale fallback covers them during an outage.
 	switch {
@@ -145,10 +157,32 @@ func (p *Policy) Evaluate(ctx context.Context, id *oidc.Identity) Decision {
 	default:
 		d.Reason = "not allowlisted and not in an allowed group"
 	}
-	if d.Admin || d.Approver {
+	if d.Admin || d.Approver || d.Auditor {
 		d.Allowed, d.Reason = true, "privileged role"
 	}
+	if !d.Allowed {
+		d.SelfApprover = false // self_approve never grants login on its own
+		return d
+	}
+	d.Groups = p.verifiedGroups(ctx, email)
 	return d
+}
+
+// CacheTTL is how long a directory answer (and so a session's role set) stays fresh.
+func (p *Policy) CacheTTL() time.Duration { return p.cfg.CacheTTL }
+
+// verifiedGroups lists the configured groups the directory confirms (cache-warm after Evaluate).
+func (p *Policy) verifiedGroups(ctx context.Context, email string) []string {
+	var out []string
+	for _, l := range [][]string{p.cfg.AllowedGroups, p.cfg.AdminGroups, p.cfg.ApproverGroups, p.cfg.AuditorGroups} {
+		for _, g := range l {
+			g = strings.TrimPrefix(g, "group:")
+			if f := "group:" + g; !slices.Contains(out, f) && p.isMember(ctx, g, email, false) {
+				out = append(out, f)
+			}
+		}
+	}
+	return out
 }
 
 // asciiLower lowercases s, reporting false if s has any byte outside
