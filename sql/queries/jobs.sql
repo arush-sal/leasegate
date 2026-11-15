@@ -73,9 +73,44 @@ FOR UPDATE SKIP LOCKED;
 -- timeout, on live grants that are not held for a human.
 SELECT o.id FROM provider_operations o JOIN grants g ON g.id = o.grant_id
 WHERE o.state IN ('INTENT', 'SENT') AND o.updated_at < now() - make_interval(secs => @older_seconds::float8)
+  AND (o.lease_until IS NULL OR o.lease_until < now())
   AND g.state NOT IN ('BLOCKED', 'CANCELLED', 'REVOKED', 'RELEASED')
   AND coalesce(g.reason_code, '') <> ALL(@held_reasons::text[])
 ORDER BY o.updated_at;
+
+-- name: ClaimOperation :one
+-- Lease the operation to one actor (CAS on the lease); zero rows: someone
+-- else holds a live lease. Touching updated_at keeps it off the stale list.
+UPDATE provider_operations SET lease_owner = @owner, updated_at = now(),
+  lease_until = now() + make_interval(secs => @lease_seconds::float8)
+WHERE id = @id AND (lease_until IS NULL OR lease_until < now())
+RETURNING *;
+
+-- name: ReleaseOperation :exec
+UPDATE provider_operations SET lease_owner = NULL, lease_until = NULL WHERE id = @id AND lease_owner = @owner;
+
+-- name: InflightApplyForEdge :one
+-- Another grant's APPLY still in flight on this edge (unique by index).
+SELECT g.id, g.reason_code FROM provider_operations o JOIN grants g ON g.id = o.grant_id
+WHERE o.edge_key = @edge_key AND o.kind = 'APPLY' AND o.state IN ('INTENT', 'SENT') AND o.grant_id <> @grant_id;
+
+-- name: RequestAdminAuthorized :one
+-- Whether the request's recorded server decision allowed an actor holding the
+-- admin role (for an emergency request: the emergency.create decision). The
+-- worker guard's Admin comes only from this, never from a grant flag.
+SELECT (pd.allow AND pd.input_evidence->'actor'->'roles' @> '["admin"]'::jsonb
+        AND (NOT r.emergency OR pd.action = 'emergency.create'))::boolean AS admin
+FROM requests r JOIN policy_decisions pd ON pd.id = r.decision_id
+WHERE r.id = $1;
+
+-- name: AtRiskGrants :many
+-- Grants held before ACTIVE (a write may have landed with no expiry clock)
+-- with no alert since the hold was recorded.
+SELECT g.id, g.state, g.reason_code FROM grants g
+WHERE g.state IN ('PROVISIONING', 'INVITED', 'VERIFYING') AND g.reason_code = ANY(@reasons::text[])
+  AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.topic = @topic AND o.key = g.id::text AND o.created_at >= g.updated_at)
+ORDER BY g.updated_at
+FOR UPDATE OF g SKIP LOCKED;
 
 -- name: ArchiveDeadLetter :exec
 INSERT INTO job_dead_letters (river_job_id, kind, args, errors, finalized_at) VALUES ($1, $2, $3, $4, $5)

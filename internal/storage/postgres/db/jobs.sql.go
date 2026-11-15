@@ -82,6 +82,87 @@ func (q *Queries) ArchiveDeadLetter(ctx context.Context, arg ArchiveDeadLetterPa
 	return err
 }
 
+const atRiskGrants = `-- name: AtRiskGrants :many
+SELECT g.id, g.state, g.reason_code FROM grants g
+WHERE g.state IN ('PROVISIONING', 'INVITED', 'VERIFYING') AND g.reason_code = ANY($1::text[])
+  AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.topic = $2 AND o.key = g.id::text AND o.created_at >= g.updated_at)
+ORDER BY g.updated_at
+FOR UPDATE OF g SKIP LOCKED
+`
+
+type AtRiskGrantsParams struct {
+	Reasons []string
+	Topic   string
+}
+
+type AtRiskGrantsRow struct {
+	ID         uuid.UUID
+	State      string
+	ReasonCode *string
+}
+
+// Grants held before ACTIVE (a write may have landed with no expiry clock)
+// with no alert since the hold was recorded.
+func (q *Queries) AtRiskGrants(ctx context.Context, arg AtRiskGrantsParams) ([]AtRiskGrantsRow, error) {
+	rows, err := q.db.Query(ctx, atRiskGrants, arg.Reasons, arg.Topic)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AtRiskGrantsRow
+	for rows.Next() {
+		var i AtRiskGrantsRow
+		if err := rows.Scan(&i.ID, &i.State, &i.ReasonCode); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const claimOperation = `-- name: ClaimOperation :one
+UPDATE provider_operations SET lease_owner = $1, updated_at = now(),
+  lease_until = now() + make_interval(secs => $2::float8)
+WHERE id = $3 AND (lease_until IS NULL OR lease_until < now())
+RETURNING id, grant_id, assignment_id, kind, state, edge_key, expected_pre_hash, expected_post, approved_diff_hash, river_job_id, provider_request_id, attempts, last_error, created_at, updated_at, lease_owner, lease_until
+`
+
+type ClaimOperationParams struct {
+	Owner        *string
+	LeaseSeconds float64
+	ID           uuid.UUID
+}
+
+// Lease the operation to one actor (CAS on the lease); zero rows: someone
+// else holds a live lease. Touching updated_at keeps it off the stale list.
+func (q *Queries) ClaimOperation(ctx context.Context, arg ClaimOperationParams) (ProviderOperation, error) {
+	row := q.db.QueryRow(ctx, claimOperation, arg.Owner, arg.LeaseSeconds, arg.ID)
+	var i ProviderOperation
+	err := row.Scan(
+		&i.ID,
+		&i.GrantID,
+		&i.AssignmentID,
+		&i.Kind,
+		&i.State,
+		&i.EdgeKey,
+		&i.ExpectedPreHash,
+		&i.ExpectedPost,
+		&i.ApprovedDiffHash,
+		&i.RiverJobID,
+		&i.ProviderRequestID,
+		&i.Attempts,
+		&i.LastError,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.LeaseOwner,
+		&i.LeaseUntil,
+	)
+	return i, err
+}
+
 const claimOutbox = `-- name: ClaimOutbox :many
 UPDATE outbox SET lease_owner = $1, lease_until = now() + make_interval(secs => $2::float8),
   attempts = attempts + 1
@@ -279,6 +360,29 @@ func (q *Queries) GrantAssignment(ctx context.Context, grantID uuid.UUID) (Provi
 	return i, err
 }
 
+const inflightApplyForEdge = `-- name: InflightApplyForEdge :one
+SELECT g.id, g.reason_code FROM provider_operations o JOIN grants g ON g.id = o.grant_id
+WHERE o.edge_key = $1 AND o.kind = 'APPLY' AND o.state IN ('INTENT', 'SENT') AND o.grant_id <> $2
+`
+
+type InflightApplyForEdgeParams struct {
+	EdgeKey string
+	GrantID uuid.UUID
+}
+
+type InflightApplyForEdgeRow struct {
+	ID         uuid.UUID
+	ReasonCode *string
+}
+
+// Another grant's APPLY still in flight on this edge (unique by index).
+func (q *Queries) InflightApplyForEdge(ctx context.Context, arg InflightApplyForEdgeParams) (InflightApplyForEdgeRow, error) {
+	row := q.db.QueryRow(ctx, inflightApplyForEdge, arg.EdgeKey, arg.GrantID)
+	var i InflightApplyForEdgeRow
+	err := row.Scan(&i.ID, &i.ReasonCode)
+	return i, err
+}
+
 const insertDelivery = `-- name: InsertDelivery :exec
 INSERT INTO notification_deliveries (outbox_id, channel, recipient_id, template, attempts, state, delivered_at, evidence)
 VALUES ($1, 'portal', $2, $3, 1, 'DELIVERED', now(), $4)
@@ -378,7 +482,7 @@ func (q *Queries) InsertInvite(ctx context.Context, arg InsertInviteParams) erro
 }
 
 const latestOperation = `-- name: LatestOperation :one
-SELECT id, grant_id, assignment_id, kind, state, edge_key, expected_pre_hash, expected_post, approved_diff_hash, river_job_id, provider_request_id, attempts, last_error, created_at, updated_at FROM provider_operations WHERE grant_id = $1 AND kind = $2 ORDER BY created_at DESC, id DESC LIMIT 1
+SELECT id, grant_id, assignment_id, kind, state, edge_key, expected_pre_hash, expected_post, approved_diff_hash, river_job_id, provider_request_id, attempts, last_error, created_at, updated_at, lease_owner, lease_until FROM provider_operations WHERE grant_id = $1 AND kind = $2 ORDER BY created_at DESC, id DESC LIMIT 1
 `
 
 type LatestOperationParams struct {
@@ -405,6 +509,8 @@ func (q *Queries) LatestOperation(ctx context.Context, arg LatestOperationParams
 		&i.LastError,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.LeaseOwner,
+		&i.LeaseUntil,
 	)
 	return i, err
 }
@@ -516,6 +622,37 @@ func (q *Queries) ReleaseGrantRefs(ctx context.Context, arg ReleaseGrantRefsPara
 	return err
 }
 
+const releaseOperation = `-- name: ReleaseOperation :exec
+UPDATE provider_operations SET lease_owner = NULL, lease_until = NULL WHERE id = $1 AND lease_owner = $2
+`
+
+type ReleaseOperationParams struct {
+	ID    uuid.UUID
+	Owner *string
+}
+
+func (q *Queries) ReleaseOperation(ctx context.Context, arg ReleaseOperationParams) error {
+	_, err := q.db.Exec(ctx, releaseOperation, arg.ID, arg.Owner)
+	return err
+}
+
+const requestAdminAuthorized = `-- name: RequestAdminAuthorized :one
+SELECT (pd.allow AND pd.input_evidence->'actor'->'roles' @> '["admin"]'::jsonb
+        AND (NOT r.emergency OR pd.action = 'emergency.create'))::boolean AS admin
+FROM requests r JOIN policy_decisions pd ON pd.id = r.decision_id
+WHERE r.id = $1
+`
+
+// Whether the request's recorded server decision allowed an actor holding the
+// admin role (for an emergency request: the emergency.create decision). The
+// worker guard's Admin comes only from this, never from a grant flag.
+func (q *Queries) RequestAdminAuthorized(ctx context.Context, id uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, requestAdminAuthorized, id)
+	var admin bool
+	err := row.Scan(&admin)
+	return admin, err
+}
+
 const requestDecisionInput = `-- name: RequestDecisionInput :one
 SELECT r.required_approvers, r.duration_seconds, pd.input_evidence
 FROM requests r JOIN policy_decisions pd ON pd.id = r.decision_id
@@ -597,6 +734,7 @@ func (q *Queries) SetGrantReason(ctx context.Context, arg SetGrantReasonParams) 
 const staleOperations = `-- name: StaleOperations :many
 SELECT o.id FROM provider_operations o JOIN grants g ON g.id = o.grant_id
 WHERE o.state IN ('INTENT', 'SENT') AND o.updated_at < now() - make_interval(secs => $1::float8)
+  AND (o.lease_until IS NULL OR o.lease_until < now())
   AND g.state NOT IN ('BLOCKED', 'CANCELLED', 'REVOKED', 'RELEASED')
   AND coalesce(g.reason_code, '') <> ALL($2::text[])
 ORDER BY o.updated_at

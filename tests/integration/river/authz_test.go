@@ -27,10 +27,14 @@ func snapshotGrant(t *testing.T, e *jobstest.Env, edge string, roles []string, e
 	t.Helper()
 	ent, _ := json.Marshal(jobstest.Entitlement)
 	secs := int64(3600)
-	in := policy.Input{SchemaVersion: policy.SchemaVersion, Action: policy.ActionRequestCreate,
+	action, entrypoint := policy.ActionRequestCreate, policy.EntrypointRequest
+	if emergency { // what the API records for POST admin/emergency-grants
+		action, entrypoint = policy.ActionEmergencyCreate, policy.EntrypointEmergency
+	}
+	in := policy.Input{SchemaVersion: policy.SchemaVersion, Action: action,
 		Actor:       policy.Actor{GoogleSub: "alice", Roles: roles, Groups: []string{}, GroupsVerifiedAt: time.Now()},
 		Beneficiary: policy.Principal{GoogleSub: "alice"}, DurationSeconds: secs}
-	rec := audit.DecisionRecord{ID: uuid.New(), Entrypoint: "data.leasegate.request.decision", Action: string(policy.ActionRequestCreate),
+	rec := audit.DecisionRecord{ID: uuid.New(), Entrypoint: string(entrypoint), Action: string(action),
 		Code: "ALLOW", Allow: true, BundleSHA256: "sha256:test", InputDigest: "sha256:test", InputEvidence: in, GuardResult: "PASS", ActorID: &e.User}
 	var g db.Grant
 	if err := e.Store.InTx(ctx, func(ctx context.Context, _ pgx.Tx, q *db.Queries) error {
@@ -55,7 +59,8 @@ func snapshotGrant(t *testing.T, e *jobstest.Env, edge string, roles []string, e
 
 // The worker's real provision authorizer (OPA bundle + Go guard) evaluates
 // the requester as recorded with the request's server decision; a missing
-// snapshot is a policy evaluation error and emergency needs a recorded admin.
+// snapshot is a policy evaluation error and emergency needs a recorded admin
+// (the worker's own hard guard denies a non-admin one before OPA runs).
 func TestPolicyAuthorizerProvision(t *testing.T) {
 	e := jobstest.New(t, "")
 	engine, err := policy.Load(ctx, policies.Bundle, 2*time.Second)
@@ -69,12 +74,13 @@ func TestPolicyAuthorizerProvision(t *testing.T) {
 		grant      func(edge string) db.Grant
 		want       domain.GrantState
 		wantReason domain.ReasonCode
+		guardDeny  bool
 	}{
-		"requester snapshot": {func(edge string) db.Grant { return snapshotGrant(t, e, edge, []string{"requester"}, false) }, domain.GrantActive, ""},
-		"no snapshot":        {func(edge string) db.Grant { return e.Grant(edge, time.Hour) }, domain.GrantBlocked, domain.ReasonPolicyEvaluationError},
-		"auditor only":       {func(edge string) db.Grant { return snapshotGrant(t, e, edge, []string{"auditor"}, false) }, domain.GrantBlocked, domain.ReasonPolicyDenied},
-		"emergency no admin": {func(edge string) db.Grant { return snapshotGrant(t, e, edge, []string{"requester"}, true) }, domain.GrantBlocked, domain.ReasonPolicyDenied},
-		"emergency admin":    {func(edge string) db.Grant { return snapshotGrant(t, e, edge, []string{"requester", "admin"}, true) }, domain.GrantActive, ""},
+		"requester snapshot": {func(edge string) db.Grant { return snapshotGrant(t, e, edge, []string{"requester"}, false) }, domain.GrantActive, "", false},
+		"no snapshot":        {func(edge string) db.Grant { return e.Grant(edge, time.Hour) }, domain.GrantBlocked, domain.ReasonPolicyEvaluationError, false},
+		"auditor only":       {func(edge string) db.Grant { return snapshotGrant(t, e, edge, []string{"auditor"}, false) }, domain.GrantBlocked, domain.ReasonPolicyDenied, false},
+		"emergency no admin": {func(edge string) db.Grant { return snapshotGrant(t, e, edge, []string{"requester"}, true) }, domain.GrantBlocked, domain.ReasonPolicyDenied, true},
+		"emergency admin":    {func(edge string) db.Grant { return snapshotGrant(t, e, edge, []string{"requester", "admin"}, true) }, domain.GrantActive, "", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			before := e.Mock.Calls("Apply")
@@ -88,6 +94,13 @@ func TestPolicyAuthorizerProvision(t *testing.T) {
 			applied := e.Mock.Calls("Apply") - before
 			if (c.want == domain.GrantActive) != (applied == 1) {
 				t.Fatalf("Apply calls %d for %s", applied, c.want)
+			}
+			if c.guardDeny {
+				if n := e.Count(`SELECT count(*) FROM policy_decisions WHERE NOT allow AND guard_result = 'DENY' AND guard_error LIKE '%admin%'
+					AND id IN (SELECT decision_id FROM audit_events WHERE entity_type = 'grant' AND entity_id = $1)`, g.ID); n != 1 {
+					t.Fatal("hard-guard admin denial not recorded")
+				}
+				return
 			}
 			if n := e.Count(`SELECT count(*) FROM policy_decisions WHERE entrypoint = $1 AND action = $2 AND actor_id = $3 AND bundle_sha256 = $4
 				AND id IN (SELECT decision_id FROM audit_events WHERE entity_type = 'grant' AND entity_id = $5)`,
@@ -136,6 +149,37 @@ func TestGuardRecheckBeforeApply(t *testing.T) {
 			}
 			if s := e.Str(`SELECT state FROM provider_operations WHERE grant_id = $1 AND kind = 'APPLY'`, g.ID); s != "NOT_APPLIED" {
 				t.Fatalf("APPLY op %s", s)
+			}
+		})
+	}
+}
+
+// The worker's own guard derives Admin from the request's recorded, allowed
+// server decision (the actor's admin role), never from the grant's emergency
+// flag: even an allow-all provision policy cannot carry a non-admin emergency
+// grant past the hard guard.
+func TestWorkerGuardAdminFromRecordedDecision(t *testing.T) {
+	e := jobstest.New(t, "")
+	w := e.Worker(jobstest.Fast) // AllowAll authorizer: only the Go guard stands
+	for name, c := range map[string]struct {
+		roles      []string
+		want       domain.GrantState
+		wantReason domain.ReasonCode
+	}{
+		"emergency no admin": {[]string{"requester"}, domain.GrantBlocked, domain.ReasonPolicyDenied},
+		"emergency admin":    {[]string{"requester", "admin"}, domain.GrantActive, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			before := e.Mock.Calls("Apply")
+			g := snapshotGrant(t, e, e.ManageableEdge(uuid.NewString()[:8]), c.roles, true)
+			if err := w.Provision(ctx, g.ID); err != nil {
+				t.Fatal(err)
+			}
+			if s, r := e.State(g.ID); s != string(c.want) || r != string(c.wantReason) {
+				t.Fatalf("grant %s/%s, want %s/%s", s, r, c.want, c.wantReason)
+			}
+			if applied := e.Mock.Calls("Apply") - before; (c.want == domain.GrantActive) != (applied == 1) {
+				t.Fatalf("Apply calls %d for %s", applied, c.want)
 			}
 		})
 	}

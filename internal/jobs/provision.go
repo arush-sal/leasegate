@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -56,12 +57,34 @@ func (w *Worker) Provision(ctx context.Context, id uuid.UUID) error {
 	return fmt.Errorf("jobs: provision %s: no progress after %d steps", id, maxSteps)
 }
 
-func (w *Worker) guardOp(g db.Grant, t providers.Target, req db.Request) guard.Operation {
-	// Emergency grants were admin-authorized with a reason at the API (ID-004,
-	// emergency cap CHECKed in the DB); the worker re-runs the same hard guard
-	// from that stored, server-written request.
-	return guard.Operation{ResourceKeys: t.ResourceKeys, EdgeKey: g.EdgeKey, Emergency: g.Emergency, Admin: g.Emergency,
-		Reason: req.Reason, Duration: time.Duration(g.ApprovedDurationSeconds) * time.Second}
+// guardOp is the hard-guard input for g. Admin comes only from the request's
+// recorded, allowed server decision (the actor held the admin role; for an
+// emergency, the emergency.create decision), never from the grant's emergency
+// flag: no recorded decision is not admin, so an emergency grant fails closed.
+func (w *Worker) guardOp(ctx context.Context, g db.Grant, t providers.Target, req db.Request) (guard.Operation, error) {
+	admin, err := w.q().RequestAdminAuthorized(ctx, req.ID)
+	if err != nil && !noRows(err) {
+		return guard.Operation{}, err
+	}
+	return guard.Operation{ResourceKeys: t.ResourceKeys, EdgeKey: g.EdgeKey, Emergency: g.Emergency, Admin: admin,
+		Reason: req.Reason, Duration: time.Duration(g.ApprovedDurationSeconds) * time.Second}, nil
+}
+
+// edgeBusy reports another grant's APPLY in flight on g's edge: provisioning
+// is serialized per edge, so g waits (snooze) and later shares the verified
+// assignment (T-05). An in-flight op on a held grant never clears by itself,
+// so g blocks SCOPE_CONFLICT instead of waiting forever.
+func (w *Worker) edgeBusy(ctx context.Context, q *db.Queries, g db.Grant) (held bool, err error) {
+	other, err := q.InflightApplyForEdge(ctx, db.InflightApplyForEdgeParams{EdgeKey: g.EdgeKey, GrantID: g.ID})
+	switch {
+	case noRows(err):
+		return false, nil
+	case err != nil:
+		return false, err
+	case other.ReasonCode != nil && slices.Contains(heldReasons, *other.ReasonCode):
+		return true, nil
+	}
+	return false, river.JobSnooze(w.verifyPoll())
 }
 
 func denyRecord(code string, guardResult string, snap guard.Snapshot, guardErr error, reasons ...string) audit.DecisionRecord {
@@ -81,11 +104,23 @@ func (w *Worker) preflight(ctx context.Context, g db.Grant) error {
 	case err != nil:
 		return err
 	}
+	// Before reading the edge: a present edge another grant is still writing
+	// is that grant's, not preexisting access.
+	if held, err := w.edgeBusy(ctx, w.q(), g); held || err != nil {
+		if held {
+			return w.block(ctx, g, domain.ReasonScopeConflict, nil, nil)
+		}
+		return err
+	}
 	obs, err := p.Inspect(ctx, t)
 	if err != nil {
 		return w.providerFailure(ctx, g, err, nil)
 	}
-	snap, gerr := w.Guard.Check(ctx, w.guardOp(g, t, req))
+	gop, err := w.guardOp(ctx, g, t, req)
+	if err != nil {
+		return err
+	}
+	snap, gerr := w.Guard.Check(ctx, gop)
 	if gerr != nil && !errors.Is(gerr, guard.ErrEdgeExists) {
 		w.countGuardBlock(gerr)
 		return w.block(ctx, g, guardReason(gerr), ptr(denyRecord("DENY", "DENY", snap, gerr, "GUARD_DENIED")), nil)
@@ -157,6 +192,11 @@ func (w *Worker) preflight(ctx context.Context, g db.Grant) error {
 		}
 		if _, err := q.GetAssignmentForUpdate(ctx, db.GetAssignmentForUpdateParams{Provider: g.Provider, EdgeKey: g.EdgeKey}); !noRows(err) {
 			return fmt.Errorf("jobs: edge %s gained an assignment during preflight: %w", g.EdgeKey, errors.Join(err, domain.ErrConcurrentStateChanged))
+		}
+		// Serialized under the edge lock: a concurrent grant's APPLY wins.
+		if held, err := w.edgeBusy(ctx, q, g); err != nil || held {
+			return errors.Join(err, fmt.Errorf("jobs: edge %s has another grant's APPLY in flight: %w", g.EdgeKey,
+				domain.ErrConcurrentStateChanged))
 		}
 		if err := audit.RecordDecision(ctx, q, rec); err != nil {
 			return err
@@ -300,6 +340,11 @@ func notApplied(op db.ProviderOperation, cause error) func(context.Context, *db.
 	}
 }
 
+// apply writes the edge. The op row goes INTENT -> SENT (the write marker)
+// in its own committed tx before Apply is called, so ownership is decided by
+// marker + readback, never by inference: a present edge with no write sent is
+// someone else's (SEC-003). A retry or recovery reads back first and only
+// writes again when the edge is absent (T-25).
 func (w *Worker) apply(ctx context.Context, g db.Grant) error {
 	q := w.q()
 	p, t, req, ent, err := w.target(ctx, q, g)
@@ -310,31 +355,61 @@ func (w *Worker) apply(ctx context.Context, g db.Grant) error {
 	if err != nil {
 		return fmt.Errorf("jobs: grant %s PROVISIONING without an APPLY operation: %w", g.ID, err)
 	}
+	opRow, release, err := w.claim(ctx, opRow)
+	defer release()
+	if err != nil {
+		return err
+	}
+	if opRow.State != "INTENT" && opRow.State != "SENT" {
+		return fmt.Errorf("jobs: APPLY operation for grant %s is %s: %w", g.ID, opRow.State, domain.ErrConcurrentStateChanged)
+	}
 	op := w.operation(opRow, providers.OpApply, t, ent, g)
-	// Readback first: a write that landed before a crash is not repeated (T-25).
 	obs, err := p.Inspect(ctx, t)
 	if err != nil {
 		return err
 	}
 	res := providers.OperationResult{Outcome: providers.OutcomeNoopAlreadyPresent}
-	if !obs.Present {
+	switch {
+	case obs.Present && opRow.State == "INTENT":
+		// Appeared out of band after preflight; we never wrote.
+		return w.refuseAdoption(ctx, g, opRow, obs, "NOT_APPLIED")
+	case obs.Present:
+		// Our write was sent before a crash or retry: verification decides.
+	default:
 		// TF-001: the hard guard runs again immediately before the write.
-		if _, gerr := w.Guard.Check(ctx, w.guardOp(g, t, req)); gerr != nil {
+		gop, err := w.guardOp(ctx, g, t, req)
+		if err != nil {
+			return err
+		}
+		if _, gerr := w.Guard.Check(ctx, gop); gerr != nil {
 			w.countGuardBlock(gerr)
 			return w.block(ctx, g, guardReason(gerr), ptr(denyRecord("DENY", "DENY", guard.Snapshot{}, gerr, "GUARD_DENIED")),
 				notApplied(opRow, gerr))
 		}
+		if opRow.State == "INTENT" {
+			if opRow, err = q.UpdateOperationState(ctx, db.UpdateOperationStateParams{ToState: "SENT", ID: opRow.ID,
+				FromState: "INTENT"}); err != nil {
+				return err
+			}
+		}
 		if res, err = p.Apply(ctx, op); err != nil {
 			return w.providerFailure(ctx, g, err, notApplied(opRow, err))
+		}
+		if res.Outcome == providers.OutcomeNoopAlreadyPresent {
+			// The provider had the edge before our write: not ours.
+			if obs, err = p.Inspect(ctx, t); err != nil {
+				return err
+			}
+			return w.refuseAdoption(ctx, g, opRow, obs, "AMBIGUOUS")
 		}
 	}
 	return w.Store.InTx(ctx, func(ctx context.Context, _ pgx.Tx, q *db.Queries) error {
 		if err := q.LockEdge(ctx, g.EdgeKey); err != nil {
 			return err
 		}
-		if opRow.State == "INTENT" {
+		if res.ProviderRequestID != "" {
 			if _, err := q.UpdateOperationState(ctx, db.UpdateOperationStateParams{ToState: "SENT",
-				ProviderRequestID: &res.ProviderRequestID, ID: opRow.ID, FromState: "INTENT"}); err != nil {
+				ProviderRequestID: &res.ProviderRequestID, ID: opRow.ID, FromState: "SENT"}); err != nil {
 				return err
 			}
 		}
@@ -350,6 +425,38 @@ func (w *Worker) apply(ctx context.Context, g db.Grant) error {
 		_, err := w.move(ctx, q, g.ID, g.Version, domain.EventApplied, domain.ActorWorker, audit.OriginWorker, postgres.GrantPatch{}, nil)
 		return err
 	})
+}
+
+// refuseAdoption handles an edge LeaseGate cannot prove it created: the edge
+// is recorded OBSERVED (never owned, never removable), the APPLY op is closed
+// as opState, a drift event opens, and the grant is held AMBIGUOUS_OWNERSHIP
+// with an alert for manual review. It is never ACTIVE and nothing is removed.
+func (w *Worker) refuseAdoption(ctx context.Context, g db.Grant, opRow db.ProviderOperation, obs providers.ObservedState, opState string) error {
+	cause := fmt.Errorf("jobs: edge %s present but not written by this grant's operation", g.EdgeKey)
+	err := w.Store.InTx(ctx, func(ctx context.Context, _ pgx.Tx, q *db.Queries) error {
+		if obs.Present {
+			if err := recordObserved(ctx, q, g, obs); err != nil {
+				return err
+			}
+		} else if err := q.LockEdge(ctx, g.EdgeKey); err != nil {
+			return err
+		}
+		msg := cause.Error()
+		if _, err := q.UpdateOperationState(ctx, db.UpdateOperationStateParams{ToState: opState, LastError: &msg, ID: opRow.ID,
+			FromState: opRow.State}); err != nil {
+			return err
+		}
+		if err := q.InsertDriftEvent(ctx, db.InsertDriftEventParams{Provider: g.Provider, EdgeKey: g.EdgeKey,
+			Kind: string(domain.ReasonAmbiguousOwnership), Expected: opRow.ExpectedPost, Observed: jsonb(obs.Attributes)}); err != nil {
+			return err
+		}
+		return w.setReason(ctx, q, g.ID, domain.ReasonAmbiguousOwnership, audit.TopicRevokeOverdue, cause)
+	})
+	if err != nil {
+		return err
+	}
+	w.log().Error("edge ownership ambiguous; manual review required", "grant_id", g.ID)
+	return river.JobCancel(cause)
 }
 
 func (w *Worker) inviteTTL() time.Duration {
@@ -404,10 +511,19 @@ func (w *Worker) verifyApply(ctx context.Context, g db.Grant) error {
 		if opRow, err = q.LatestOperation(ctx, db.LatestOperationParams{GrantID: g.ID, Kind: string(providers.OpApply)}); err != nil {
 			return err
 		}
+		var release func()
+		opRow, release, err = w.claim(ctx, opRow)
+		defer release()
+		if err != nil {
+			return err
+		}
 	}
 	v, err := p.VerifyApply(ctx, w.operation(opRow, providers.OpApply, t, ent, g))
 	if err != nil {
 		return err
+	}
+	if v.Present && v.MatchesExpected && !shared && !writeSent(opRow) {
+		return w.refuseAdoption(ctx, g, opRow, v.Observed, "NOT_APPLIED")
 	}
 	if v.Present && v.MatchesExpected {
 		now := w.now()
@@ -436,9 +552,18 @@ func (w *Worker) verifyApply(ctx context.Context, g db.Grant) error {
 	return river.JobSnooze(w.verifyPoll())
 }
 
+// writeSent reports an APPLY whose write marker was persisted before the
+// provider call: the only operation whose edge may be recorded as ours.
+func writeSent(op db.ProviderOperation) bool { return op.State == "SENT" || op.State == "CONFIRMED" }
+
 // recordOwned stores the verified broker-created edge, this grant's reference
-// and confirms the APPLY operation.
+// and confirms the APPLY operation. Callers pass a verified exact readback; an
+// operation without a sent write is refused here as well (SEC-003).
 func recordOwned(ctx context.Context, q *db.Queries, g db.Grant, opRow db.ProviderOperation, v providers.Verification, now time.Time) error {
+	if !writeSent(opRow) || !v.Present || !v.MatchesExpected {
+		return fmt.Errorf("jobs: refusing to own edge %s: operation %s, verified %t: %w", g.EdgeKey, opRow.State,
+			v.Present && v.MatchesExpected, domain.ErrConcurrentStateChanged)
+	}
 	a, err := q.InsertAssignment(ctx, db.InsertAssignmentParams{Provider: g.Provider, EdgeKey: g.EdgeKey, BrokerCreated: true,
 		State: "PRESENT_VERIFIED", Removable: true, OriginalSnapshotHash: opRow.ExpectedPreHash,
 		PostState: jsonb(v.Observed.Attributes), PostStateHash: &v.Observed.Hash, ProviderIds: []byte(`{}`),

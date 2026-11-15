@@ -392,8 +392,9 @@ func TestCrashAfterApply(t *testing.T) {
 	if s, _ := e.State(g.ID); s != string(domain.GrantProvisioning) {
 		t.Fatalf("after crash %s, want PROVISIONING", s)
 	}
-	if s := e.Str(`SELECT state FROM provider_operations`); s != "INTENT" {
-		t.Fatalf("op %s, want INTENT (DB write lost)", s)
+	// The write marker was persisted before Apply; the post-write DB update was lost.
+	if s := e.Str(`SELECT state FROM provider_operations`); s != "SENT" {
+		t.Fatalf("op %s, want SENT (marker before the write)", s)
 	}
 	o := jobstest.Fast
 	o.ReconcileEvery, o.JobTimeout, o.RescueAfter = 500*time.Millisecond, 2*time.Second, 3*time.Second
