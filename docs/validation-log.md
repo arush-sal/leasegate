@@ -60,3 +60,30 @@ Policy digest unchanged: `sha256:06f0926f6fe98566f8ad75a3b59ec17adc34ae925f90560
 ## Earlier Phase 0 runs (per workstream)
 
 Per-workstream command logs and exit codes are recorded in `docs/phase-reports/phase-0.md`.
+
+## 2026-11-15 Phase 1 runs
+
+Fresh clone of `phase-1` at `8dad2de` (after hardening + residual rounds): `go mod verify` (root and every
+`tools/*` module), `make setup`, `check-generated`, `lint`, `lint-workflows`, `test`, `test-embedded`,
+`test-policy`, `test-migrations`, `test-integration`, `test-dex`, `security`, `build`, `dist/leasegate version`,
+`dist/leasegate-headless version`, `release-proof`, `docs`: all exit 0.
+
+Final core run at `b733f1f` (Codex fix merges), in the `phase-1` worktree:
+
+| Command | Exit |
+|---|---|
+| `make check-generated` | 0 |
+| `make lint` | 0 |
+| `make lint-workflows` | 0 |
+| `make test` | 0 |
+| `make test-embedded` | 0 |
+| `make test-policy` | 0 |
+| `make test-migrations` | 0 |
+| `make test-integration` | 0 |
+| `make test-dex` | 0 |
+| `make security` | 0 |
+| `make build` | 0 |
+
+`leasegate version` / `leasegate-headless version`: commit `b733f1f`, policy
+`sha256:8849315756df20da36effb6e87b69c9b4ad2353751daf705c622c75525dd6ae2`, `ui=embedded` / `ui=headless`.
+`release-proof` and `docs` were not rerun after the Codex fix merges (no release/docs inputs changed).
