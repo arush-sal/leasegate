@@ -32,14 +32,14 @@ const mailpitImage = "axllent/mailpit:v1.33.1@sha256:aef2aacc11f075ec0fb6874275e
 // the SMTP address and API base URL; the container is removed on cleanup.
 func mailpit(t *testing.T) (smtpAddr, api string) {
 	t.Helper()
-	name := fmt.Sprintf("leasegate-mailpit-%d-%d", os.Getpid(), rand.IntN(1<<30)) //nolint:gosec // G404: container name only
-	out, err := exec.Command("docker", "run", "-d", "--rm", "--name", name, "-p", "127.0.0.1::1025", "-p", "127.0.0.1::8025", mailpitImage).CombinedOutput()
+	name := fmt.Sprintf("leasegate-mailpit-%d-%d", os.Getpid(), rand.IntN(1<<30))                                                                            //nolint:gosec // G404: container name only
+	out, err := exec.Command("docker", "run", "-d", "--rm", "--name", name, "-p", "127.0.0.1::1025", "-p", "127.0.0.1::8025", mailpitImage).CombinedOutput() //nolint:gosec // G204: docker CLI, generated name, pinned image
 	if err != nil {
 		t.Fatalf("docker run mailpit: %v: %s", err, out)
 	}
-	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", name).Run() })
+	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", name).Run() }) //nolint:gosec // G204: generated container name
 	port := func(p string) string {
-		out, err := exec.Command("docker", "port", name, p+"/tcp").Output()
+		out, err := exec.Command("docker", "port", name, p+"/tcp").Output() //nolint:gosec // G204: generated container name
 		if err != nil {
 			t.Fatalf("docker port: %v", err)
 		}
