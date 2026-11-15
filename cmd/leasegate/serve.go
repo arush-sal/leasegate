@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -107,9 +108,12 @@ func serve(args []string, stdout, stderr io.Writer) int {
 		Version: version, Commit: commit, UIMode: uiMode,
 		DefaultDuration: cfg.Policy.DefaultRequestDuration, WritesPerMinute: cfg.RateLimit.WritesPerActorPerMinute,
 		EvidenceTTL: cfg.Guard.EvidenceTTL, Catalog: catalog,
-	}
-	if err := cfg.ValidateChannels(getenv); err != nil {
-		return fail(err)
+		PublicURL: strings.TrimRight(cfg.PublicURL.String(), "/"), ApprovalTimeout: cfg.Approval.Timeout,
+		EmergencyMaxPerDay: cfg.Emergency.MaxPerDay,
+		AdminConfig: api.AdminConfig{PolicyDigest: engine.Digest(),
+			ApprovalReminderSeconds: int64(cfg.Approval.ReminderEvery / time.Second),
+			Channels: api.ChannelsState{Slack: cfg.Slack.Enabled, Jira: cfg.Jira.Enabled, Email: cfg.Email.Enabled,
+				JiraStatusTracking: cfg.Jira.StatusTracking}},
 	}
 	if cfg.Slack.Enabled || cfg.Jira.Enabled {
 		if cfg.Slack.BotToken != "" || cfg.Jira.APIToken != "" {

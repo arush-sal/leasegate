@@ -181,6 +181,7 @@ func Load(getenv func(string) string) (Config, error) {
 		slog.Warn("config: LEASEGATE_SESSION_AUDIT_PSEUDONYM_KEY unset; using a per-process dev key, denial pseudonyms will not correlate across restarts")
 	}
 	errs = append(errs, c.validate()...)
+	errs = append(errs, c.ValidateChannels(getenv))
 	if err := errors.Join(errs...); err != nil {
 		return Config{}, fmt.Errorf("config: %w", err)
 	}

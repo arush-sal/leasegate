@@ -15,7 +15,7 @@ Companion files: `THIRD_PARTY_NOTICES.md` (DRAFT), `docs/adr/0007-license-bsl.md
 | Go modules linked into the `leasegate` binary (third-party, excl. LeaseGate) | **38** (MIT 20, Apache-2.0 6 (two also carry BSD-3-Clause files), BSD-3-Clause 6, MPL-2.0 5, MIT AND Apache-2.0 1 (`go.yaml.in/yaml/v3`)) plus Go stdlib (BSD-3-Clause) |
 | Go packages reported by go-licenses (incl. vendored/internal sub-licenses) | 43 (8 Apache-2.0, 9 BSD-3-Clause, 21 MIT, 5 MPL-2.0) |
 | npm packages bundled into the web `dist` | **8** (7 MIT, 1 Apache-2.0); lockfile marks 10 as prod; the other 2 (`@types/react`, `csstype`, MIT) are type-only and not in `dist` |
-| npm packages in lockfile (dev included, not redistributed) | 285: MIT 226, Apache-2.0 19, MPL-2.0 12, ISC 11, BSD-2 8, BlueOak 4, BSD-3 3, 0BSD 2, CC-BY-4.0 1 |
+| npm packages in lockfile (dev included, not redistributed) | 310: MIT 245, Apache-2.0 20, MPL-2.0 13 (incl. dev-only `axe-core` 4.14.0, test-time a11y checks, not bundled), ISC 12, BSD-2 8, BlueOak 4, BSD-3 3, 0BSD 2, Python-2.0 1, CC-BY-4.0 1, MIT OR CC0-1.0 1 |
 | Copyleft in linked Go deps | **MPL-2.0: `github.com/riverqueue/river` and 4 sub-modules** (file-level, weak copyleft) |
 | Copyleft or unknown in bundled npm | **none** |
 | Unknown / NOASSERTION in linked or bundled | **none** (all 42 npm "unknown" rows were uninstalled optional platform packages; lockfile `license` field gives MIT/MPL-2.0/0BSD) |

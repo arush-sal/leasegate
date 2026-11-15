@@ -2077,6 +2077,10 @@ export interface operations {
                 before?: components["parameters"]["before"];
                 entity_type?: string;
                 entity_id?: string;
+                actor_id?: string;
+                action?: string;
+                since?: string;
+                until?: string;
             };
             header?: never;
             path?: never;

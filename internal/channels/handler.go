@@ -306,7 +306,7 @@ func (h handler) interactions(w http.ResponseWriter, r *http.Request) {
 		channelhttp.JSON(w, 200, map[string]any{})
 		return
 	}
-	result, err := h.d.Core.Decide(r.Context(), p, h.intake(r, Slack, key, key), id, Decision{Approve: action == "approve", Version: version, Reason: reason})
+	_, err = h.d.Core.Decide(r.Context(), p, h.intake(r, Slack, key, key), id, Decision{Approve: action == "approve", Version: version, Reason: reason})
 	if err != nil {
 		if b.Type == "view_submission" {
 			channelhttp.JSON(w, 200, map[string]any{"response_action": "errors", "errors": map[string]string{"reason": safeError(err)}})
@@ -319,7 +319,12 @@ func (h handler) interactions(w http.ResponseWriter, r *http.Request) {
 		channelhttp.JSON(w, 200, map[string]any{})
 		return
 	}
-	ephemeral(w, result.Status)
+	// the accepted write carries the grant state (PLANNED); say what the approver did
+	if action == "approve" {
+		ephemeral(w, "APPROVED")
+		return
+	}
+	ephemeral(w, "REJECTED")
 }
 func (h handler) jira(w http.ResponseWriter, r *http.Request) {
 	c := h.d.Config.Jira

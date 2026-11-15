@@ -158,14 +158,7 @@ func channelRequestID(t *testing.T, out map[string]any) uuid.UUID {
 }
 func (e *channelLifecycle) dispatch(t *testing.T, sinks ...notify.Sink) {
 	t.Helper()
-	// Workstream A supplies Sinks; these tests intentionally exercise that
-	// merge contract, rather than invoking notification sinks directly.
-	// MERGE: until workstream A adds jobs.Dispatcher.Sinks, skip. After merge replace
-	// this block with: d := &jobs.Dispatcher{Store: e.e.Store, Sinks: sinks}
-	if len(sinks) >= 0 {
-		t.Skip("needs workstream A jobs.Dispatcher.Sinks (apply MERGE note in dispatch)")
-	}
-	d := &jobs.Dispatcher{Store: e.e.Store}
+	d := &jobs.Dispatcher{Store: e.e.Store, Sinks: sinks, PublicURL: "http://127.0.0.1"}
 	for i := 0; i < 100; i++ {
 		n, err := d.DispatchOnce(context.Background())
 		if err != nil {

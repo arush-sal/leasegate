@@ -20,6 +20,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/iam"
 	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/arush-sal/leasegate/internal/channels/jira"
+	"github.com/arush-sal/leasegate/internal/channels/slack"
 	"github.com/arush-sal/leasegate/internal/config"
 	"github.com/arush-sal/leasegate/internal/domain"
 	"github.com/arush-sal/leasegate/internal/guard"
@@ -98,6 +100,12 @@ func worker(args []string, _, stderr io.Writer) int {
 		PublicURL: cfg.PublicURL.String()}
 	if m := cfg.Email; m.Enabled { // SMTP credentials stay in the worker
 		d.Sinks = append(d.Sinks, &email.Sink{Addr: m.SMTPAddr, From: m.From, Username: m.Username, Password: m.Password, StartTLS: m.StartTLS})
+	}
+	if cfg.Slack.Enabled { // bot and API tokens stay in the worker
+		d.Sinks = append(d.Sinks, slack.NewSink(cfg.Slack.Endpoint, cfg.Slack.BotToken))
+	}
+	if j := cfg.Jira; j.Enabled {
+		d.Sinks = append(d.Sinks, jira.NewSink(j.BaseURL, j.APIUser, j.APIToken, j.StatusTracking))
 	}
 
 	health := observability.NewHealth(map[string]observability.Check{
