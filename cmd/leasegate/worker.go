@@ -59,7 +59,7 @@ func worker(args []string, _, stderr io.Writer) int {
 		log.Error("schema not at head; run leasegate migrate", "status", s.String(), "error", err)
 		return 1
 	}
-	g, err := guard.New(guard.DerivedParents{Store: postgres.NewGuardStore(db.New(st.Pool)), Derive: awsiam.DeriveParents},
+	g, err := guard.New(guard.DerivedParents{Store: postgres.NewGuardStore(db.New(st.Pool)), Derive: deriveParents},
 		cfg.Guard.EvidenceTTL, nil)
 	if err != nil {
 		log.Error("guard", "error", err)

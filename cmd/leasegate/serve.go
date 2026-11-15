@@ -26,7 +26,6 @@ import (
 	"github.com/arush-sal/leasegate/internal/jobs"
 	"github.com/arush-sal/leasegate/internal/observability"
 	"github.com/arush-sal/leasegate/internal/policy"
-	"github.com/arush-sal/leasegate/internal/providers/awsiam"
 	"github.com/arush-sal/leasegate/internal/storage/postgres"
 	"github.com/arush-sal/leasegate/internal/storage/postgres/db"
 	"github.com/arush-sal/leasegate/internal/webui"
@@ -71,8 +70,8 @@ func serve(args []string, stdout, stderr io.Writer) int {
 	if policyDigest != "none" && engine.Digest() != policyDigest {
 		return fail(fmt.Errorf("embedded policy digest %s != build digest %s", engine.Digest(), policyDigest))
 	}
-	// IAM edges are requestable before they exist: their parents come from the key grammar.
-	g, err := guard.New(guard.DerivedParents{Store: postgres.NewGuardStore(db.New(store.Pool)), Derive: awsiam.DeriveParents},
+	// IAM and EKS edges are requestable before they exist: their parents come from the key grammar.
+	g, err := guard.New(guard.DerivedParents{Store: postgres.NewGuardStore(db.New(store.Pool)), Derive: deriveParents},
 		cfg.Guard.EvidenceTTL, nil)
 	if err != nil {
 		return fail(err)

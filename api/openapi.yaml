@@ -206,6 +206,92 @@ components:
         kind: {type: string, minLength: 1, maxLength: 128}
         permission: {type: string, minLength: 1, maxLength: 128}
         iam: {$ref: '#/components/schemas/IAMEntitlement'}
+        eks: {$ref: '#/components/schemas/EKSEntitlement'}
+    EKSEntitlement:
+      type: object
+      additionalProperties: false
+      description: |
+        Provider eks, kind eks_access_policy_association. The permission is the access scope type
+        (cluster | namespace); namespaces are literal (no wildcards), required for namespace scope and
+        forbidden for cluster scope. Immutable with the request scope.
+      properties:
+        namespaces:
+          type: array
+          maxItems: 25
+          items: {type: string, pattern: '^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$'}
+    EKSAccessScope:
+      type: object
+      required: [type]
+      properties:
+        type: {type: string, enum: [cluster, namespace]}
+        namespaces: {type: array, items: {type: string}}
+    EKSClusterConfig:
+      type: object
+      additionalProperties: false
+      description: A registered cluster's allowlist (eks.ClusterConfig).
+      required: [allowed_policy_arns, allowed_namespaces, allow_cluster_scope]
+      properties:
+        allowed_policy_arns:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items: {type: string, pattern: '^arn:aws:eks::aws:cluster-access-policy/[A-Za-z0-9]{1,128}$'}
+        allowed_namespaces:
+          type: array
+          maxItems: 200
+          items: {type: string, pattern: '^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$'}
+        allow_cluster_scope: {type: boolean}
+    EKSCluster:
+      type: object
+      description: A registered, approved cluster a requester may target.
+      required: [scope_id, cluster_key, account, region, name, allowlist, access_entries_supported]
+      properties:
+        scope_id: {type: string, format: uuid}
+        cluster_key: {type: string, description: 'aws/<acct>/eks/<region>/<cluster>'}
+        account: {type: string}
+        region: {type: string}
+        name: {type: string}
+        authentication_mode: {type: [string, 'null'], description: From discovery; null until discovered.}
+        access_entries_supported: {type: boolean, description: 'authentication_mode is API or API_AND_CONFIG_MAP.'}
+        allowlist: {$ref: '#/components/schemas/EKSClusterConfig'}
+        request_entry_key:
+          type: [string, 'null']
+          description: >-
+            The access entry key for the beneficiary's mapped IAM user (null without an active mapping);
+            the request edge_key is request_entry_key + "/assoc/" + policy ARN.
+    EKSClusterPage:
+      type: object
+      required: [items]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/EKSCluster'}}
+    EKSWarning:
+      type: object
+      required: [code, detail]
+      properties:
+        code:
+          type: string
+          enum: [NAMESPACE_UNVERIFIED, PREEXISTING_ENTRY, EXISTING_ASSOCIATION, ACCESS_MODE_UNSUPPORTED]
+        detail: {type: string}
+    EKSReview:
+      type: object
+      description: What the approver sees for an EKS request, from current discovery evidence.
+      required: [cluster_key, principal_arn, policy_arn, scope, entry_present, warnings]
+      properties:
+        cluster_key: {type: string}
+        principal_arn: {type: string}
+        policy_arn: {type: string}
+        scope: {$ref: '#/components/schemas/EKSAccessScope'}
+        entry_present: {type: boolean, description: An access entry for the principal already exists (preserved; never deleted).}
+        entry_broker_created: {type: boolean}
+        entry_type: {type: string}
+        warnings: {type: array, items: {$ref: '#/components/schemas/EKSWarning'}}
+    EKSAllowlistUpdate:
+      type: object
+      additionalProperties: false
+      required: [eks, reason]
+      properties:
+        eks: {$ref: '#/components/schemas/EKSClusterConfig'}
+        reason: {type: string, minLength: 1, maxLength: 2000}
     IAMEntitlement:
       type: object
       additionalProperties: false
@@ -399,6 +485,9 @@ components:
         iam_review:
           description: 'Provider aws, GET /requests/{id} only: the review rebuilt from current discovery evidence (what an approver acknowledges now); absent when it cannot be built.'
           allOf: [{$ref: '#/components/schemas/IAMReview'}]
+        eks_review:
+          description: 'Provider eks, GET /requests/{id} only: scope, namespace warning and preexisting-entry notice.'
+          allOf: [{$ref: '#/components/schemas/EKSReview'}]
     Grant:
       type: object
       description: |
@@ -537,6 +626,7 @@ components:
         protect_tag_key: {type: string}
         protect_tag_value: {type: string}
         allowed_catalogs: {type: array, items: {type: string}}
+        eks: {$ref: '#/components/schemas/EKSClusterConfig'}
         approved_by: {type: string, format: uuid}
         approved_at: {type: string, format: date-time}
         created_at: {type: string, format: date-time}
@@ -550,8 +640,14 @@ components:
       additionalProperties: false
       required: [provider, scope_key, protect_tag_key, protect_tag_value, reason]
       properties:
-        provider: {type: string, enum: [aws]}
-        scope_key: {type: string, pattern: '^[0-9]{12}$', description: AWS account ID.}
+        provider: {type: string, enum: [aws, eks]}
+        scope_key:
+          type: string
+          maxLength: 256
+          description: 'aws: the 12-digit account ID. eks: the cluster key aws/<acct>/eks/<region>/<cluster>.'
+        eks:
+          description: Required for provider eks, forbidden otherwise.
+          allOf: [{$ref: '#/components/schemas/EKSClusterConfig'}]
         protect_tag_key: {type: string, minLength: 1, maxLength: 128}
         protect_tag_value: {type: string, maxLength: 256}
         allowed_catalogs: {type: array, items: {type: string, maxLength: 128}}
@@ -1075,7 +1171,7 @@ paths:
     post:
       operationId: registerScope
       tags: [configuration]
-      summary: Register and approve an AWS account scope with its protect tag (admin; configuration policy)
+      summary: Register and approve an AWS account or EKS cluster scope with its protect tag (admin; configuration policy)
       parameters:
         - {$ref: '#/components/parameters/IdempotencyKey'}
         - {$ref: '#/components/parameters/CSRFToken'}
@@ -1094,6 +1190,52 @@ paths:
         "413": {$ref: '#/components/responses/TooLarge'}
         "429": {$ref: '#/components/responses/RateLimited'}
         "503": {$ref: '#/components/responses/Unavailable'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/admin/scopes/{id}/eks-allowlist:
+    post:
+      operationId: updateEKSAllowlist
+      tags: [configuration]
+      summary: Replace a registered EKS cluster's allowlist (admin; configuration policy; audited)
+      parameters:
+        - {$ref: '#/components/parameters/id'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/CSRFToken'}
+        - {$ref: '#/components/parameters/CorrelationID'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/EKSAllowlistUpdate'}
+      responses:
+        "202": {$ref: '#/components/responses/Accepted'}
+        "400": {$ref: '#/components/responses/BadRequest'}
+        "401": {$ref: '#/components/responses/Unauthorized'}
+        "403": {$ref: '#/components/responses/Forbidden'}
+        "404": {$ref: '#/components/responses/NotFound'}
+        "409": {$ref: '#/components/responses/Conflict'}
+        "413": {$ref: '#/components/responses/TooLarge'}
+        "429": {$ref: '#/components/responses/RateLimited'}
+        "503": {$ref: '#/components/responses/Unavailable'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/eks/clusters:
+    get:
+      operationId: listEKSClusters
+      tags: [catalog]
+      summary: Registered EKS clusters with their allowlists and the caller's access entry key
+      parameters:
+        - name: beneficiary_id
+          in: query
+          description: Admin only; fills request_entry_key for that identity.
+          schema: {type: string, format: uuid}
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/EKSClusterPage'}
+        "400": {$ref: '#/components/responses/BadRequest'}
+        "401": {$ref: '#/components/responses/Unauthorized'}
+        "403": {$ref: '#/components/responses/Forbidden'}
         default: {$ref: '#/components/responses/Error'}
   /api/v1/admin/identities:
     get:

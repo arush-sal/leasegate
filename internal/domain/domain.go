@@ -226,11 +226,21 @@ var ErrorCodes = []ErrorCode{ErrCodeNotAuthorized, ErrCodePolicyDenied, ErrCodeP
 	ErrCodeNotFound, ErrCodeRateLimited, ErrCodeIdempotencyConflict}
 
 // Entitlement is the requested permission on the target. IAM is set only for
-// provider aws (Phase 2); omitted when nil so existing scope hashes are unchanged.
+// provider aws (Phase 2), EKS only for provider eks (Phase 3); both are
+// omitted when nil so existing scope hashes are unchanged.
 type Entitlement struct {
 	Kind       string          `json:"kind"`
 	Permission string          `json:"permission"`
 	IAM        *IAMEntitlement `json:"iam,omitzero"`
+	EKS        *EKSEntitlement `json:"eks,omitzero"`
+}
+
+// EKSEntitlement is the caller's EKS detail, immutable with the request
+// scope. For kind eks_access_policy_association the Permission is the access
+// scope type (cluster | namespace); Namespaces lists a namespace scope's
+// literal namespaces (canonicalized by eks.ScopeOf).
+type EKSEntitlement struct {
+	Namespaces []string `json:"namespaces,omitzero"`
 }
 
 // IAMEntitlement is the caller's IAM detail, immutable with the request scope.

@@ -119,6 +119,7 @@ type Entitlement struct {
 	Kind       string                 `json:"kind"`
 	Permission string                 `json:"permission"`
 	IAM        *domain.IAMEntitlement `json:"iam,omitzero"`
+	EKS        *domain.EKSEntitlement `json:"eks,omitzero"` // provider eks (Phase 3); schema bump owned by workstream B
 }
 
 // IAMContext is the server-derived IAM review handed to policy for provider

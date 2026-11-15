@@ -38,6 +38,7 @@ type ApprovedProviderScope struct {
 	ProtectTagValue *string
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
+	EksConfig       []byte
 }
 
 type AuditEvent struct {
