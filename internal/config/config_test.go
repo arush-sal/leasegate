@@ -1,0 +1,181 @@
+package config_test
+
+import (
+	"log/slog"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/arush-sal/leasegate/internal/config"
+)
+
+func env(kv map[string]string) func(string) string {
+	return func(k string) string { return kv[k] }
+}
+
+func dev() map[string]string {
+	return map[string]string{
+		"LEASEGATE_ENV":          "dev",
+		"LEASEGATE_DATABASE_URL": "postgres://lg@127.0.0.1/lg",
+		"LEASEGATE_PUBLIC_URL":   "http://127.0.0.1:8080",
+	}
+}
+
+func TestDefaults(t *testing.T) {
+	c, err := config.Load(env(dev()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	checks := []struct {
+		name      string
+		got, want any
+	}{
+		{"Env", c.Env, "dev"},
+		{"HTTPAddr", c.HTTPAddr, ":8080"},
+		{"LogLevel", c.LogLevel, slog.LevelInfo},
+		{"DefaultRequestDuration", c.Policy.DefaultRequestDuration, 6 * time.Hour},
+		{"Grace", c.Jobs.Grace, 5 * time.Minute},
+		{"OverdueEvery", c.Jobs.OverdueEvery, 30 * time.Second},
+		{"JobTimeout", c.Jobs.JobTimeout, time.Minute},
+		{"RescueAfter", c.Jobs.RescueAfter, 2 * time.Minute},
+		{"DiscardedRetention", c.Jobs.DiscardedRetention, 30 * 24 * time.Hour},
+		{"IdleTTL", c.Session.IdleTTL, 30 * time.Minute},
+		{"AbsoluteTTL", c.Session.AbsoluteTTL, 12 * time.Hour},
+		{"EvidenceTTL", c.Guard.EvidenceTTL, 24 * time.Hour},
+		{"MaxRoleAge", c.Policy.MaxRoleAge, 5 * time.Minute},
+		{"Providers.Mode", c.Providers.Mode, "mock"},
+		{"Directory.Mode", c.Directory.Mode, "google"},
+		{"InsecureDevCookies", c.Session.InsecureDevCookies, false},
+		{"AllowAnyDomainUser", c.Auth.AllowAnyDomainUser, false},
+		{"PublicURL", c.PublicURL.String(), "http://127.0.0.1:8080"},
+	}
+	for _, x := range checks {
+		if x.got != x.want {
+			t.Errorf("%s = %v, want %v", x.name, x.got, x.want)
+		}
+	}
+	if c.Jobs.JobTimeout >= c.Jobs.RescueAfter {
+		t.Error("JobTimeout must be below RescueAfter")
+	}
+}
+
+func TestParsing(t *testing.T) {
+	e := dev()
+	e["LEASEGATE_AUTH_ADMIN_GROUPS"] = " admins@example.com , ops@example.com,,"
+	e["LEASEGATE_JOBS_GRACE"] = "90s"
+	e["LEASEGATE_JOBS_MAX_WORKERS"] = "3"
+	e["LEASEGATE_AUTH_ALLOW_ANY_DOMAIN_USER"] = "true"
+	e["LEASEGATE_AUTH_ALLOWED_DOMAINS"] = "example.com"
+	e["LEASEGATE_LOG_LEVEL"] = "debug"
+	e["LEASEGATE_OIDC_CLIENT_ID"] = "leasegate"
+	e["LEASEGATE_RATE_LIMIT_WRITES_PER_ACTOR_PER_MINUTE"] = "7"
+	c, err := config.Load(env(e))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(c.Auth.AdminGroups, []string{"admins@example.com", "ops@example.com"}) || c.Jobs.Grace != 90*time.Second ||
+		c.Jobs.MaxWorkers != 3 || !c.Auth.AllowAnyDomainUser || c.LogLevel != slog.LevelDebug || c.OIDC.ClientID != "leasegate" ||
+		c.RateLimit.WritesPerActorPerMinute != 7 {
+		t.Errorf("parsed %+v", c)
+	}
+}
+
+func TestFileSecrets(t *testing.T) {
+	dir := t.TempDir()
+	f := filepath.Join(dir, "secret")
+	if err := os.WriteFile(f, []byte("s3cr3t\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e := dev()
+	e["LEASEGATE_OIDC_CLIENT_SECRET_FILE"] = f
+	delete(e, "LEASEGATE_DATABASE_URL")
+	e["LEASEGATE_DATABASE_URL_FILE"] = f
+	c, err := config.Load(env(e))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.OIDC.ClientSecret != "s3cr3t" || c.DatabaseURL != "s3cr3t" {
+		t.Errorf("file secrets %q %q", c.OIDC.ClientSecret, c.DatabaseURL)
+	}
+	e["LEASEGATE_OIDC_CLIENT_SECRET"] = "inline"
+	if _, err := config.Load(env(e)); err == nil || !strings.Contains(err.Error(), "LEASEGATE_OIDC_CLIENT_SECRET") {
+		t.Errorf("value and _FILE both set: %v", err)
+	}
+	delete(e, "LEASEGATE_OIDC_CLIENT_SECRET")
+	e["LEASEGATE_OIDC_CLIENT_SECRET_FILE"] = filepath.Join(dir, "missing")
+	if _, err := config.Load(env(e)); err == nil {
+		t.Error("missing secret file accepted")
+	}
+}
+
+func TestRejects(t *testing.T) {
+	cases := map[string]struct {
+		set  map[string]string
+		want string
+	}{
+		"bad duration":          {map[string]string{"LEASEGATE_JOBS_GRACE": "soon"}, "LEASEGATE_JOBS_GRACE"},
+		"negative duration":     {map[string]string{"LEASEGATE_SESSION_IDLE_TTL": "-1m"}, "LEASEGATE_SESSION_IDLE_TTL"},
+		"zero duration":         {map[string]string{"LEASEGATE_JOBS_OVERDUE_EVERY": "0s"}, "LEASEGATE_JOBS_OVERDUE_EVERY"},
+		"bad int":               {map[string]string{"LEASEGATE_JOBS_MAX_WORKERS": "many"}, "LEASEGATE_JOBS_MAX_WORKERS"},
+		"bad bool":              {map[string]string{"LEASEGATE_AUTH_ALLOW_ANY_DOMAIN_USER": "yes please"}, "LEASEGATE_AUTH_ALLOW_ANY_DOMAIN_USER"},
+		"bad level":             {map[string]string{"LEASEGATE_LOG_LEVEL": "loud"}, "LEASEGATE_LOG_LEVEL"},
+		"bad env":               {map[string]string{"LEASEGATE_ENV": "staging"}, "LEASEGATE_ENV"},
+		"no database":           {map[string]string{"LEASEGATE_DATABASE_URL": ""}, "LEASEGATE_DATABASE_URL"},
+		"relative public url":   {map[string]string{"LEASEGATE_PUBLIC_URL": "/x"}, "LEASEGATE_PUBLIC_URL"},
+		"evidence ttl > 24h":    {map[string]string{"LEASEGATE_GUARD_EVIDENCE_TTL": "25h"}, "LEASEGATE_GUARD_EVIDENCE_TTL"},
+		"job timeout >= rescue": {map[string]string{"LEASEGATE_JOBS_JOB_TIMEOUT": "2m"}, "LEASEGATE_JOBS_JOB_TIMEOUT"},
+		"absolute < idle":       {map[string]string{"LEASEGATE_SESSION_ABSOLUTE_TTL": "10m"}, "LEASEGATE_SESSION_ABSOLUTE_TTL"},
+		"unknown provider":      {map[string]string{"LEASEGATE_PROVIDERS_MODE": "aws"}, "LEASEGATE_PROVIDERS_MODE"},
+		"unknown directory":     {map[string]string{"LEASEGATE_DIRECTORY_MODE": "ldap"}, "LEASEGATE_DIRECTORY_MODE"},
+		"static dir no file":    {map[string]string{"LEASEGATE_DIRECTORY_MODE": "static"}, "LEASEGATE_DIRECTORY_STATIC_FILE"},
+		"any domain no domain":  {map[string]string{"LEASEGATE_AUTH_ALLOW_ANY_DOMAIN_USER": "true"}, "LEASEGATE_AUTH_ALLOWED_DOMAINS"},
+		"insecure cookies off loopback": {map[string]string{"LEASEGATE_SESSION_INSECURE_DEV_COOKIES": "true",
+			"LEASEGATE_PUBLIC_URL": "http://leasegate.example.com"}, "LEASEGATE_SESSION_INSECURE_DEV_COOKIES"},
+		"zero rate limit": {map[string]string{"LEASEGATE_RATE_LIMIT_WRITES_PER_ACTOR_PER_MINUTE": "0"}, "LEASEGATE_RATE_LIMIT_WRITES_PER_ACTOR_PER_MINUTE"},
+	}
+	for name, c := range cases {
+		e := dev()
+		for k, v := range c.set {
+			e[k] = v
+		}
+		_, err := config.Load(env(e))
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: err = %v, want mention of %s", name, err, c.want)
+		}
+	}
+	e := dev()
+	e["LEASEGATE_SESSION_INSECURE_DEV_COOKIES"] = "true"
+	if _, err := config.Load(env(e)); err != nil {
+		t.Errorf("insecure cookies on dev loopback: %v", err)
+	}
+}
+
+// TestProductionRejectsDevKnobs: Phase 1 cannot start in production by construction.
+func TestProductionRejectsDevKnobs(t *testing.T) {
+	e := map[string]string{
+		"LEASEGATE_ENV":                          "production",
+		"LEASEGATE_DATABASE_URL":                 "postgres://lg@db/lg",
+		"LEASEGATE_PUBLIC_URL":                   "http://leasegate.example.com",
+		"LEASEGATE_SESSION_INSECURE_DEV_COOKIES": "true",
+		"LEASEGATE_DIRECTORY_MODE":               "static",
+		"LEASEGATE_DIRECTORY_STATIC_FILE":        "/groups.json",
+	}
+	_, err := config.Load(env(e))
+	if err == nil {
+		t.Fatal("production config with dev knobs accepted")
+	}
+	for _, want := range []string{"LEASEGATE_PROVIDERS_MODE", "LEASEGATE_SESSION_INSECURE_DEV_COOKIES", "LEASEGATE_DIRECTORY_MODE", "LEASEGATE_PUBLIC_URL"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("production error lacks %s: %v", want, err)
+		}
+	}
+	if strings.Contains(err.Error(), "postgres://") {
+		t.Errorf("error leaks the database URL: %v", err)
+	}
+	if _, err := config.Load(env(map[string]string{})); err == nil {
+		t.Error("empty environment accepted (default env must be production)")
+	}
+}

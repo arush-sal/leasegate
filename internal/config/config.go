@@ -1,0 +1,275 @@
+// Package config loads LeaseGate's process configuration from the
+// environment. Every field F is read from LEASEGATE_<UPPER_SNAKE_PATH> (for
+// example Jobs.JobTimeout -> LEASEGATE_JOBS_JOB_TIMEOUT); lists are
+// comma-separated; any string may instead come from <NAME>_FILE (secrets).
+// Defaults are safe and validation fails closed: Env defaults to production,
+// and production rejects every dev-only knob, including the mock provider,
+// so Phase 1 cannot start in production by construction.
+package config
+
+import (
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/url"
+	"os"
+	"reflect"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/arush-sal/leasegate/internal/guard"
+)
+
+// Environments.
+const (
+	EnvDev        = "dev"
+	EnvProduction = "production"
+)
+
+// Config is the whole process configuration.
+type Config struct {
+	Env                   string // "dev" | "production"; dev-only knobs below fail validation in production
+	DatabaseURL           string
+	PublicURL             *url.URL
+	HTTPAddr, MetricsAddr string
+	LogLevel              slog.Level
+	OIDC                  struct{ Issuer, ClientID, ClientSecret, RedirectURL string }
+	Auth                  struct {
+		AllowedDomains, AllowedConnectors, AllowedUsers, AllowedGroups, AdminUsers, AdminGroups, ApproverUsers,
+		ApproverGroups, AuditorUsers, AuditorGroups, SelfApproveUsers []string
+		AllowAnyDomainUser             bool
+		GroupCacheTTL, GroupStaleGrace time.Duration
+	}
+	Directory struct {
+		Mode                                                  string // google | static (dev)
+		ServiceAccountFile, AdminSubject, BaseURL, StaticFile string
+	}
+	Session struct {
+		IdleTTL, AbsoluteTTL time.Duration
+		InsecureDevCookies   bool // dev + loopback PublicURL only
+	}
+	Guard  struct{ EvidenceTTL time.Duration }
+	Policy struct {
+		EvalTimeout, MaxRoleAge time.Duration
+		DefaultRequestDuration  time.Duration // FLOW-001
+	}
+	Jobs struct {
+		Grace, ReconcileEvery, OverdueEvery, JobTimeout, RescueAfter, DiscardedRetention, VerifyTimeout time.Duration
+		MaxWorkers                                                                                      int
+	}
+	Outbox struct {
+		PollEvery, Lease time.Duration
+		MaxAttempts      int
+	}
+	Providers struct {
+		Mode          string // "mock" only in Phase 1
+		MockStatePath string
+	}
+	RateLimit struct{ WritesPerActorPerMinute int }
+}
+
+func defaults() Config {
+	var c Config
+	c.Env = EnvProduction
+	c.HTTPAddr, c.MetricsAddr, c.LogLevel = ":8080", ":9090", slog.LevelInfo
+	c.Auth.AllowedConnectors = []string{"google"}
+	c.Auth.GroupCacheTTL, c.Auth.GroupStaleGrace = 5*time.Minute, time.Hour
+	c.Directory.Mode = "google"
+	c.Session.IdleTTL, c.Session.AbsoluteTTL = 30*time.Minute, 12*time.Hour
+	c.Guard.EvidenceTTL = guard.MaxEvidenceTTL
+	c.Policy.EvalTimeout, c.Policy.MaxRoleAge, c.Policy.DefaultRequestDuration = time.Second, 5*time.Minute, 6*time.Hour
+	c.Jobs.Grace, c.Jobs.ReconcileEvery, c.Jobs.OverdueEvery = 5*time.Minute, time.Minute, 30*time.Second
+	c.Jobs.JobTimeout, c.Jobs.RescueAfter, c.Jobs.VerifyTimeout = time.Minute, 2*time.Minute, 5*time.Minute
+	c.Jobs.DiscardedRetention, c.Jobs.MaxWorkers = 30*24*time.Hour, 10
+	c.Outbox.PollEvery, c.Outbox.Lease, c.Outbox.MaxAttempts = time.Second, 30*time.Second, 10
+	c.Providers.Mode = "mock"
+	c.RateLimit.WritesPerActorPerMinute = 30
+	return c
+}
+
+// Load reads LEASEGATE_* through getenv, applies defaults and validates.
+// Errors name the variable, never its value.
+func Load(getenv func(string) string) (Config, error) {
+	c := defaults()
+	var errs []error
+	load(reflect.ValueOf(&c).Elem(), "LEASEGATE", getenv, &errs)
+	errs = append(errs, c.validate()...)
+	if err := errors.Join(errs...); err != nil {
+		return Config{}, fmt.Errorf("config: %w", err)
+	}
+	return c, nil
+}
+
+var (
+	durationType = reflect.TypeFor[time.Duration]()
+	levelType    = reflect.TypeFor[slog.Level]()
+	urlType      = reflect.TypeFor[*url.URL]()
+)
+
+func load(v reflect.Value, prefix string, getenv func(string) string, errs *[]error) {
+	for i := range v.NumField() {
+		f, name := v.Field(i), prefix+"_"+snake(v.Type().Field(i).Name)
+		if f.Kind() == reflect.Struct {
+			load(f, name, getenv, errs)
+			continue
+		}
+		raw, err := lookup(name, getenv)
+		if err != nil {
+			*errs = append(*errs, err)
+			continue
+		}
+		if raw == "" {
+			continue
+		}
+		if err := set(f, raw); err != nil {
+			*errs = append(*errs, fmt.Errorf("%s: %w", name, err))
+		}
+	}
+}
+
+func lookup(name string, getenv func(string) string) (string, error) {
+	raw, file := getenv(name), getenv(name+"_FILE")
+	switch {
+	case file == "":
+		return strings.TrimSpace(raw), nil
+	case raw != "":
+		return "", fmt.Errorf("%s and %s_FILE are both set", name, name)
+	}
+	b, err := os.ReadFile(file) //nolint:gosec // G304: path comes from the operator's environment by design
+	if err != nil {
+		return "", fmt.Errorf("%s_FILE: cannot read file", name)
+	}
+	return strings.TrimRight(string(b), "\r\n"), nil
+}
+
+var errInvalid = errors.New("invalid value")
+
+func set(f reflect.Value, raw string) error {
+	switch f.Type() {
+	case durationType:
+		d, err := time.ParseDuration(raw)
+		if err != nil || d <= 0 {
+			return fmt.Errorf("%w: positive duration required", errInvalid)
+		}
+		f.SetInt(int64(d))
+		return nil
+	case levelType:
+		var l slog.Level
+		if l.UnmarshalText([]byte(raw)) != nil {
+			return fmt.Errorf("%w: debug|info|warn|error", errInvalid)
+		}
+		f.Set(reflect.ValueOf(l))
+		return nil
+	case urlType:
+		u, err := url.Parse(raw)
+		if err != nil {
+			return errInvalid
+		}
+		f.Set(reflect.ValueOf(u))
+		return nil
+	}
+	switch f.Kind() {
+	case reflect.String:
+		f.SetString(raw)
+	case reflect.Bool:
+		b, err := strconv.ParseBool(raw)
+		if err != nil {
+			return fmt.Errorf("%w: true|false", errInvalid)
+		}
+		f.SetBool(b)
+	case reflect.Int:
+		n, err := strconv.Atoi(raw)
+		if err != nil || n <= 0 {
+			return fmt.Errorf("%w: positive integer required", errInvalid)
+		}
+		f.SetInt(int64(n))
+	case reflect.Slice:
+		var out []string
+		for s := range strings.SplitSeq(raw, ",") {
+			if s = strings.TrimSpace(s); s != "" {
+				out = append(out, s)
+			}
+		}
+		f.Set(reflect.ValueOf(out))
+	default:
+		return fmt.Errorf("unsupported field kind %s", f.Kind())
+	}
+	return nil
+}
+
+// snake converts a Go field name to UPPER_SNAKE (HTTPAddr -> HTTP_ADDR).
+func snake(s string) string {
+	r := []rune(s)
+	var b strings.Builder
+	for i, c := range r {
+		if i > 0 && unicode.IsUpper(c) && (unicode.IsLower(r[i-1]) || (i+1 < len(r) && unicode.IsLower(r[i+1]))) {
+			b.WriteByte('_')
+		}
+		b.WriteRune(unicode.ToUpper(c))
+	}
+	return b.String()
+}
+
+func (c Config) validate() []error {
+	var errs []error
+	bad := func(name, msg string) { errs = append(errs, fmt.Errorf("LEASEGATE_%s: %s", name, msg)) }
+	prod := c.Env == EnvProduction
+	if c.Env != EnvDev && !prod {
+		bad("ENV", "must be dev or production")
+	}
+	if c.DatabaseURL == "" {
+		bad("DATABASE_URL", "required")
+	}
+	switch u := c.PublicURL; {
+	case u == nil || !u.IsAbs() || u.Host == "":
+		bad("PUBLIC_URL", "absolute URL required")
+	case prod && u.Scheme != "https":
+		bad("PUBLIC_URL", "https required in production")
+	}
+	if c.Guard.EvidenceTTL > guard.MaxEvidenceTTL {
+		bad("GUARD_EVIDENCE_TTL", fmt.Sprintf("must not exceed %v (raise only by ADR)", guard.MaxEvidenceTTL))
+	}
+	if c.Jobs.JobTimeout >= c.Jobs.RescueAfter {
+		bad("JOBS_JOB_TIMEOUT", "must be below LEASEGATE_JOBS_RESCUE_AFTER")
+	}
+	if c.Session.AbsoluteTTL < c.Session.IdleTTL {
+		bad("SESSION_ABSOLUTE_TTL", "must not be below LEASEGATE_SESSION_IDLE_TTL")
+	}
+	switch {
+	case c.Providers.Mode != "mock":
+		bad("PROVIDERS_MODE", `only "mock" exists in Phase 1`)
+	case prod:
+		bad("PROVIDERS_MODE", "mock provider is not allowed in production")
+	}
+	switch c.Directory.Mode {
+	case "google":
+	case "static":
+		if prod {
+			bad("DIRECTORY_MODE", "static directory is dev-only")
+		}
+		if c.Directory.StaticFile == "" {
+			bad("DIRECTORY_STATIC_FILE", "required for static directory")
+		}
+	default:
+		bad("DIRECTORY_MODE", "must be google or static")
+	}
+	if c.Auth.AllowAnyDomainUser && len(c.Auth.AllowedDomains) == 0 {
+		bad("AUTH_ALLOWED_DOMAINS", "required with LEASEGATE_AUTH_ALLOW_ANY_DOMAIN_USER")
+	}
+	if c.Session.InsecureDevCookies && (prod || !loopback(c.PublicURL)) {
+		bad("SESSION_INSECURE_DEV_COOKIES", "allowed only with LEASEGATE_ENV=dev and a loopback public URL")
+	}
+	return errs
+}
+
+func loopback(u *url.URL) bool {
+	if u == nil {
+		return false
+	}
+	h := u.Hostname()
+	ip := net.ParseIP(h)
+	return h == "localhost" || (ip != nil && ip.IsLoopback())
+}
