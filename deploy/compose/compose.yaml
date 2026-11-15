@@ -1,0 +1,29 @@
+# DEV ONLY: local PostgreSQL 18.7 and Dex for `make dev` (scripts/dev.sh). Nothing here is for production.
+# Both ports bind to 127.0.0.1 only. Variables are set by scripts/dev.sh; there are no defaults on purpose.
+name: ${LG_DEV_PROJECT:?run via scripts/dev.sh}
+services:
+  postgres:
+    image: postgres:18.7@sha256:9f4fd4aa918f52ae3d6f3b687f1de90d8f867cd4d520021545a9a50c120eae3b
+    environment:
+      POSTGRES_USER: leasegate
+      POSTGRES_PASSWORD: ${LG_DEV_PG_PASSWORD:?}
+      POSTGRES_DB: leasegate
+    ports:
+      - "127.0.0.1:${LG_DEV_PG_PORT:?}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      # TCP login: the image restarts postgres once after init, so pg_isready on the socket is not enough.
+      test: ["CMD-SHELL", "PGPASSWORD=$$POSTGRES_PASSWORD psql -h 127.0.0.1 -U leasegate -d leasegate -tAc 'select 1'"]
+      interval: 1s
+      timeout: 3s
+      retries: 60
+  dex:
+    image: ghcr.io/dexidp/dex:v2.46.1@sha256:65b72ca0f4b0bf6d4ada84ec21da8851782563404ac7b8f926923d27ceced9ab
+    command: ["dex", "serve", "/etc/dex/config.yaml"]
+    ports:
+      - "127.0.0.1:${LG_DEV_DEX_PORT:?}:5556"
+    volumes:
+      - ${LG_DEV_DEX_CONFIG:?}:/etc/dex/config.yaml:ro
+volumes:
+  pgdata:

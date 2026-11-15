@@ -17,6 +17,7 @@ spec:
     spec:
       serviceAccountName: {{ include "leasegate.sa" . }}
       {{- include "leasegate.common" . | nindent 6 }}
+      {{- include "leasegate.volumes" . | nindent 6 }}
       containers:
         - name: worker
           image: {{ include "leasegate.image" . | quote }}
@@ -24,6 +25,9 @@ spec:
           command: [{{ include "leasegate.binary" . | quote }}]
           args: ["worker"]
           env: {{ include "leasegate.env" . | nindent 12 }}
+          ports:
+            - {name: metrics, containerPort: 9090}
+          {{- include "leasegate.volumeMounts" . | nindent 10 }}
           securityContext: {{ include "leasegate.containerSecurity" . | nindent 12 }}
           {{- with .Values.worker.resources }}
           resources: {{ toYaml . | nindent 12 }}

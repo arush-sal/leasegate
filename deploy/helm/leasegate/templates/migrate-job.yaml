@@ -34,6 +34,7 @@ spec:
       restartPolicy: Never
       serviceAccountName: {{ include "leasegate.name" . }}-migrate
       {{- include "leasegate.common" . | nindent 6 }}
+      {{- include "leasegate.volumes" . | nindent 6 }}
       containers:
         - name: migrate
           image: {{ include "leasegate.image" . | quote }}
@@ -41,6 +42,7 @@ spec:
           command: [{{ include "leasegate.binary" . | quote }}]
           args: ["migrate"]
           env: {{ include "leasegate.env" . | nindent 12 }}
+          {{- include "leasegate.volumeMounts" . | nindent 10 }}
           securityContext: {{ include "leasegate.containerSecurity" . | nindent 12 }}
           {{- with .Values.migrate.resources }}
           resources: {{ toYaml . | nindent 12 }}

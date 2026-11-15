@@ -1,33 +1,111 @@
 // Package observability is LeaseGate's logging, metrics and health API
-// (spec 13.2). F contract; W4 owns the full implementation (nested and URL
-// redaction, DB collector).
+// (spec 13.2): a redacting JSON logger, the leasegate_* metrics, a SQL-backed
+// gauge collector and readiness checks.
 package observability
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"slices"
+	"sort"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
+const redacted = "[REDACTED]"
+
 var (
-	redactContains = []string{"token", "secret", "password", "cookie", "authorization"}
-	redactExact    = []string{"code", "state", "nonce", "verifier", "database_url"}
+	redactContains = []string{"token", "secret", "password", "cookie", "authorization", "verifier", "nonce"}
+	redactExact    = []string{"code", "state", "database_url"}
+	// ?a=b&c=d style pairs inside any logged string (URLs, wrapped errors) and user:password@ userinfo.
+	queryPair = regexp.MustCompile(`([?&;])([^=&#\s"']+)=([^&#\s"']*)`)
+	userinfo  = regexp.MustCompile(`(://[^/\s:@]+:)[^@/\s]+@`)
 )
 
-// NewLogger returns a JSON logger that redacts sensitive top-level keys.
+func sensitive(key string) bool {
+	k := strings.ToLower(key)
+	return slices.Contains(redactExact, k) || slices.ContainsFunc(redactContains, func(s string) bool { return strings.Contains(k, s) })
+}
+
+func scrubString(s string) string {
+	s = userinfo.ReplaceAllString(s, "${1}"+redacted+"@")
+	return queryPair.ReplaceAllStringFunc(s, func(m string) string {
+		p := queryPair.FindStringSubmatch(m)
+		if sensitive(p[2]) {
+			return p[1] + p[2] + "=" + redacted
+		}
+		return m
+	})
+}
+
+// scrub redacts sensitive map keys and URL secrets inside string, error, map and slice values.
+func scrub(v any) any {
+	switch x := v.(type) {
+	case string:
+		return scrubString(x)
+	case error:
+		return scrubString(x.Error())
+	case []string:
+		return slices.Collect(func(yield func(string) bool) {
+			for _, e := range x {
+				if !yield(scrubString(e)) {
+					return
+				}
+			}
+		})
+	case []any:
+		out := make([]any, len(x))
+		for i, e := range x {
+			out[i] = scrub(e)
+		}
+		return out
+	case map[string]string:
+		out := make(map[string]string, len(x))
+		for k, e := range x {
+			if sensitive(k) {
+				e = redacted
+			}
+			out[k] = scrubString(e)
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, e := range x {
+			if sensitive(k) {
+				out[k] = redacted
+			} else {
+				out[k] = scrub(e)
+			}
+		}
+		return out
+	}
+	return v
+}
+
+// NewLogger returns a JSON logger that redacts sensitive keys at any group depth,
+// sensitive group names, secrets in URL query strings and userinfo, and sensitive keys in map values.
 func NewLogger(w io.Writer, level slog.Level) *slog.Logger {
 	return slog.New(slog.NewJSONHandler(w, &slog.HandlerOptions{Level: level,
-		ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
-			k := strings.ToLower(a.Key)
-			if slices.Contains(redactExact, k) || slices.ContainsFunc(redactContains, func(s string) bool { return strings.Contains(k, s) }) {
-				return slog.String(a.Key, "[REDACTED]")
+		ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
+			if sensitive(a.Key) || slices.ContainsFunc(groups, sensitive) {
+				return slog.String(a.Key, redacted)
+			}
+			switch a.Value.Kind() {
+			case slog.KindString:
+				return slog.String(a.Key, scrubString(a.Value.String()))
+			case slog.KindAny:
+				return slog.Any(a.Key, scrub(a.Value.Any()))
 			}
 			return a
 		}}))
@@ -66,10 +144,58 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 	return m
 }
 
+type dbCollector struct {
+	pool  *pgxpool.Pool
+	descs [7]*prometheus.Desc
+}
+
+// Names, in query column order.
+var gaugeNames = [7]string{"requests_pending", "grants_active", "grants_expired_unrevoked", "revocation_overdue",
+	"jobs_deadlettered", "drift_events", "orphaned_temporary_resources"}
+
+const gaugeSQL = `SELECT
+ (SELECT count(*) FROM requests WHERE status = 'PENDING_APPROVAL'),
+ (SELECT count(*) FROM grants WHERE state = 'ACTIVE'),
+ (SELECT count(*) FROM grants WHERE expires_at < now() AND state IN ('ACTIVE', 'EXPIRED', 'REVOKING', 'VERIFY_REVOKE', 'REVOKE_OVERDUE')),
+ (SELECT count(*) FROM grants WHERE state = 'REVOKE_OVERDUE'),
+ (SELECT count(*) FROM job_dead_letters WHERE acknowledged_at IS NULL),
+ (SELECT count(*) FROM drift_events WHERE review_status = 'OPEN'),
+ (SELECT count(*) FROM provider_assignments pa WHERE pa.broker_created AND pa.state <> 'REMOVED_VERIFIED'
+    AND NOT EXISTS (SELECT 1 FROM grant_assignment_refs r WHERE r.assignment_id = pa.id AND r.state = 'ACTIVE'))`
+
+func (c *dbCollector) Describe(ch chan<- *prometheus.Desc) {
+	for _, d := range c.descs {
+		ch <- d
+	}
+}
+
+// Collect queries on every scrape. A failed query yields an invalid metric so the scrape errors
+// instead of reporting misleading zeros.
+func (c *dbCollector) Collect(ch chan<- prometheus.Metric) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var v [7]int64
+	if err := c.pool.QueryRow(ctx, gaugeSQL).Scan(&v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6]); err != nil {
+		for _, d := range c.descs {
+			ch <- prometheus.NewInvalidMetric(d, err)
+		}
+		return
+	}
+	for i, d := range c.descs {
+		ch <- prometheus.MustNewConstMetric(d, prometheus.GaugeValue, float64(v[i]))
+	}
+}
+
 // RegisterDBCollector registers the SQL-backed gauges (requests_pending,
 // grants_active, grants_expired_unrevoked, revocation_overdue,
-// jobs_deadlettered, drift_events, orphaned_temporary_resources). Stub: W4.
-func RegisterDBCollector(_ prometheus.Registerer, _ *pgxpool.Pool) {}
+// jobs_deadlettered, drift_events, orphaned_temporary_resources), evaluated per scrape.
+func RegisterDBCollector(reg prometheus.Registerer, pool *pgxpool.Pool) {
+	c := &dbCollector{pool: pool}
+	for i, n := range gaugeNames {
+		c.descs[i] = prometheus.NewDesc("leasegate_"+n, "Current "+strings.ReplaceAll(n, "_", " ")+" (SQL, per scrape).", nil, nil)
+	}
+	reg.MustRegister(c)
+}
 
 // Check is one readiness probe.
 type Check func(ctx context.Context) error
@@ -82,26 +208,94 @@ func NewHealth(checks map[string]Check) *Health { return &Health{checks: checks}
 
 // Live always reports 200 while the process serves HTTP.
 func (h *Health) Live() http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"status":"ok"}`)
+	})
 }
 
-// Ready reports 200 only when there is at least one check and all pass.
+// Ready reports 200 only when there is at least one check and all pass. A failing
+// response names the failed checks, never their errors.
 func (h *Health) Ready() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		code := http.StatusOK
-		if len(h.checks) == 0 {
-			code = http.StatusServiceUnavailable
-		}
-		for _, c := range h.checks {
-			if c(r.Context()) != nil {
-				code = http.StatusServiceUnavailable
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		defer cancel()
+		var failed []string
+		for n, c := range h.checks {
+			if c(ctx) != nil {
+				failed = append(failed, n)
 			}
 		}
-		w.WriteHeader(code)
+		sort.Strings(failed)
+		w.Header().Set("Content-Type", "application/json")
+		if len(h.checks) == 0 || len(failed) > 0 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = fmt.Fprintf(w, `{"status":"unavailable","failed":%s}`, strconv.Quote(strings.Join(failed, ",")))
+			return
+		}
+		_, _ = io.WriteString(w, `{"status":"ok"}`)
 	})
+}
+
+// DBCheck fails when PostgreSQL does not answer.
+func DBCheck(pool *pgxpool.Pool) Check {
+	return func(ctx context.Context) error { return pool.Ping(ctx) }
+}
+
+// PolicyCheck fails until the OPA bundle is loaded and verified.
+func PolicyCheck(loaded func() bool) Check {
+	return func(context.Context) error {
+		if !loaded() {
+			return errors.New("policy bundle not loaded")
+		}
+		return nil
+	}
+}
+
+// MigrationsCheck fails while the applied goose version is below latest (or goose has never run).
+func MigrationsCheck(pool *pgxpool.Pool, latest int64) Check {
+	return func(ctx context.Context) error {
+		var applied int64
+		if err := pool.QueryRow(ctx, `SELECT coalesce(max(version_id), 0) FROM goose_db_version WHERE is_applied`).Scan(&applied); err != nil {
+			return fmt.Errorf("migration state unreadable: %w", err)
+		}
+		if applied < latest {
+			return fmt.Errorf("migrations behind: applied %d, want %d", applied, latest)
+		}
+		return nil
+	}
+}
+
+var migrationFile = regexp.MustCompile(`^(\d+)_.*\.sql$`)
+
+// LatestMigration returns the highest NNNNN_name.sql version in fsys.
+func LatestMigration(fsys fs.FS) (int64, error) {
+	names, err := fs.Glob(fsys, "*.sql")
+	if err != nil {
+		return 0, err
+	}
+	var latest int64
+	for _, n := range names {
+		if m := migrationFile.FindStringSubmatch(n); m != nil {
+			v, _ := strconv.ParseInt(m[1], 10, 64)
+			latest = max(latest, v)
+		}
+	}
+	if latest == 0 {
+		return 0, errors.New("no migrations found")
+	}
+	return latest, nil
 }
 
 // MetricsHandler serves g. Mount it ONLY on Config.MetricsAddr, never the public mux.
 func MetricsHandler(g prometheus.Gatherer) http.Handler {
 	return promhttp.HandlerFor(g, promhttp.HandlerOpts{})
+}
+
+// NewMetricsServer is the dedicated metrics listener: GET /metrics only, everything else 404.
+func NewMetricsServer(addr string, g prometheus.Gatherer) *http.Server {
+	mux := http.NewServeMux()
+	mux.Handle("GET /metrics", MetricsHandler(g))
+	return &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 10 * time.Second,
+		WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second}
 }
