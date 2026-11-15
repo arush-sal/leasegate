@@ -17,7 +17,7 @@ Source: branch `phase-0` at `c738695` (post review-fix merges), then `b688816`
 | `make test-policy` | 0 | `opa fmt --list --fail`, `opa check --strict`, `opa test` (24/24), `regal lint` (0 violations) |
 | `make test-integration` | 0 | throwaway `postgres:18.7` container on 127.0.0.1, River suite `ok` (33.7s), container removed |
 | `make lint` | 0 | gofmt, go vet, golangci-lint v2.15.0 (0 issues) |
-| `make security` | 2 | govulncheck clean; osv-scanner: app `go.mod` and `apps/web/package-lock.json` clean; 3 advisories across 4 package/module entries, all in build-tool modules only (see below) |
+| `make security` | 2 | govulncheck clean; osv-scanner: app `go.mod` and `apps/web/package-lock.json` clean; 3 advisories across 4 package/module entries, all in build-tool modules only (see below). Superseded by final run |
 | `make build` | 0 | `leasegate` (embedded_ui) + `leasegate-headless` |
 | `make build-chart` | 0 | helm lint both modes, `scripts/chart-test.sh`, package to `dist/chart` (not pushed) |
 | `make snapshot` | 0 | GoReleaser v2.20.2 `release --snapshot --clean --skip=sign,publish` |
@@ -36,8 +36,26 @@ Policy bundle digest (Go `policy.Digest(policies.Bundle)` == `scripts/policy-dig
 | GO-2026-6225 | github.com/chrismellard/docker-credential-acr-env | tools/goreleaser/go.mod |
 | GO-2026-5932 | golang.org/x/crypto/openpgp | tools/goreleaser/go.mod |
 
-Not linked into any LeaseGate artifact. Exception (time-limited osv-scanner ignore) is
-PROPOSED, awaiting owner approval; `make security` stays red until then.
+Not linked into any LeaseGate artifact. Owner approved time-limited exceptions on
+2026-11-15 (`tools/osv-scanner.toml`, `tools/goreleaser/osv-scanner.toml`, expire 2027-02-15).
+
+## 2026-11-15 Phase 0 final run (after Codex review fixes)
+
+Source: `phase-0` at `8b63bf3` (merges of guard2/jobs2/release2), clean `dist/` and web dist dirs.
+
+| Command | Exit | Notes |
+|---|---|---|
+| `npm ci`, `go mod verify` | 0 | |
+| `make test`, `test-embedded`, `test-policy` | 0 | opa test 24/24, regal 0 violations |
+| `make test-integration` | 2 | build failure: integration fake lacked new `guard.Store.EdgeParents` (merge interaction guard2 x jobs2). Fixed in `c4cc910` |
+| `make test-integration` (at `c4cc910`) | 0 | River suite `ok` 38.9s |
+| `make lint` | 0 | |
+| `make security` | 0 | exceptions filtered 4 entries (3 advisories); app scans clean |
+| `make build`, `build-chart` | 0 | |
+| `make release-proof` (at `8b63bf3` with untracked report) | 2 | correct: "worktree has modified or untracked files" |
+| `make test`, `make lint`, `make release-proof` (at `7c8ad99`, clean) | 0 | "OK: 5 binaries, 6 images, chart and web bundles match the source SHA, version and policy digest"; arm64 images `executed:false` (no qemu) |
+
+Policy digest unchanged: `sha256:06f0926f6fe98566f8ad75a3b59ec17adc34ae925f90560662476d1aaa66928a`.
 
 ## Earlier Phase 0 runs (per workstream)
 
