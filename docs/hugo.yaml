@@ -1,0 +1,68 @@
+baseURL: https://arush-sal.github.io/leasegate/
+title: LeaseGate
+locale: en-US
+enableRobotsTXT: true
+
+module:
+  hugoVersion:
+    extended: true
+    min: "0.169.0"
+  imports:
+    - path: github.com/imfing/hextra
+
+markup:
+  goldmark:
+    renderer:
+      unsafe: true
+  highlight:
+    noClasses: false
+
+menu:
+  main:
+    - name: Documentation
+      pageRef: /docs
+      weight: 1
+    - name: API reference
+      pageRef: /docs/api
+      weight: 2
+    - name: Security
+      pageRef: /docs/security
+      weight: 3
+    - name: Runbooks
+      pageRef: /docs/runbooks
+      weight: 4
+    - name: Releases
+      url: https://github.com/arush-sal/leasegate/releases
+      weight: 5
+    - name: Search
+      weight: 6
+      params:
+        type: search
+    - name: GitHub
+      url: https://github.com/arush-sal/leasegate
+      weight: 7
+      params:
+        icon: github
+
+params:
+  description: "Time-bound, policy-driven access requests and approvals for AWS IAM, Amazon EKS and GitHub."
+  navbar:
+    displayTitle: true
+    displayLogo: true
+    logo:
+      path: images/logo.svg
+      dark: images/logo.svg
+      width: 36
+      height: 36
+  footer:
+    displayCopyright: true
+    displayPoweredBy: true
+  search:
+    enable: true
+    type: flexsearch
+  theme:
+    default: system
+    displayToggle: true
+  editURL:
+    enable: true
+    base: https://github.com/arush-sal/leasegate/edit/master/docs/content
