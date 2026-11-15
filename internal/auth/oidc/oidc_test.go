@@ -167,3 +167,10 @@ func TestCompleteRejectsIncompleteAuthRequest(t *testing.T) {
 		})
 	}
 }
+
+func TestIssuerAccessor(t *testing.T) {
+	m := newMockIssuer(t)
+	if c := newClient(t, m); c.Issuer() != m.URL() {
+		t.Errorf("Issuer() = %q", c.Issuer())
+	}
+}

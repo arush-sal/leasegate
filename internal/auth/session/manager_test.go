@@ -1,0 +1,499 @@
+//go:build integration
+
+package session
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/arush-sal/leasegate/internal/auth/oidc"
+	authpolicy "github.com/arush-sal/leasegate/internal/auth/policy"
+	"github.com/arush-sal/leasegate/internal/domain"
+	"github.com/arush-sal/leasegate/internal/storage/postgres"
+	"github.com/arush-sal/leasegate/internal/storage/postgres/pgtest"
+)
+
+type fakeAuth struct {
+	id     *oidc.Identity
+	err    error
+	starts int
+}
+
+func (f *fakeAuth) AuthStart() (oidc.AuthRequest, error) {
+	f.starts++
+	n := string(rune('a'+f.starts)) + "-" + time.Now().Format("150405.000000000")
+	return oidc.AuthRequest{URL: "https://dex.test/auth?state=st" + n, State: "st" + n, Nonce: "no" + n, Verifier: "ve" + n}, nil
+}
+
+func (f *fakeAuth) Complete(_ context.Context, ar oidc.AuthRequest, gotState, _ string) (*oidc.Identity, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	if gotState != ar.State {
+		return nil, errors.New("oidc: state mismatch")
+	}
+	return f.id, nil
+}
+
+type env struct {
+	t   *testing.T
+	m   *Manager
+	st  *postgres.Store
+	fa  *fakeAuth
+	gv  *authpolicy.FakeGroupVerifier
+	now time.Time
+	h   http.Handler
+}
+
+func (e *env) clock() time.Time { return e.now }
+
+func newEnv(t *testing.T, mut func(*authpolicy.Config, *Config)) *env {
+	t.Helper()
+	e := &env{t: t, now: time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC),
+		st: &postgres.Store{Pool: pgtest.Migrated(t)}, gv: &authpolicy.FakeGroupVerifier{Members: map[string]bool{}},
+		fa: &fakeAuth{id: &oidc.Identity{Subject: "sub-alice", Email: "alice@example.com", Connector: "google", UpstreamSubject: "u1"}}}
+	pc := authpolicy.Config{AllowedDomains: []string{"example.com"}, AllowedConnectors: []string{"google"},
+		AllowedUsers: []string{"alice@example.com"}, AllowedGroups: []string{"eng@example.com"},
+		AdminUsers: []string{"root@example.com"}, AdminGroups: []string{"admins@example.com"},
+		AuditorUsers: []string{"aud@example.com"}, AuditorGroups: []string{"auditors@example.com"},
+		CacheTTL: time.Minute, StaleGrace: time.Hour, Now: e.clock}
+	sc := Config{IdleTTL: 30 * time.Minute, AbsoluteTTL: 12 * time.Hour}
+	if mut != nil {
+		mut(&pc, &sc)
+	}
+	pub, _ := url.Parse("https://leasegate.example.com")
+	e.m = newManager(e.st, e.fa, authpolicy.New(pc, e.gv), sc, pub, e.clock)
+	mux := http.NewServeMux()
+	e.m.Routes(mux)
+	mux.Handle("GET /api/v1/me", e.m.RequireSession(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p, _ := FromContext(r.Context())
+		_ = json.NewEncoder(w).Encode(map[string]any{"email": p.Email, "roles": p.Roles, "csrf": e.m.CSRFToken(r.Context())})
+	})))
+	mux.Handle("POST /api/v1/thing", e.m.RequireSession(e.m.RequireCSRF(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))))
+	e.h = mux
+	return e
+}
+
+func (e *env) do(method, path string, cookies []*http.Cookie, hdr map[string]string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, "https://leasegate.example.com"+path, nil)
+	for _, c := range cookies {
+		r.AddCookie(c)
+	}
+	for k, v := range hdr {
+		r.Header.Set(k, v)
+	}
+	w := httptest.NewRecorder()
+	e.h.ServeHTTP(w, r)
+	return w
+}
+
+func cookie(w *httptest.ResponseRecorder, name string) *http.Cookie {
+	for _, c := range w.Result().Cookies() {
+		if c.Name == name {
+			return c
+		}
+	}
+	return nil
+}
+
+// loginStart returns the pre-login cookie and the state sent to the issuer.
+func (e *env) loginStart(path string) (*http.Cookie, string) {
+	e.t.Helper()
+	w := e.do("GET", path, nil, nil)
+	if w.Code != http.StatusFound {
+		e.t.Fatalf("login status %d: %s", w.Code, w.Body)
+	}
+	loc, _ := url.Parse(w.Header().Get("Location"))
+	c := cookie(w, LoginCookie(false))
+	if c == nil {
+		e.t.Fatal("no pre-login cookie")
+	}
+	return c, loc.Query().Get("state")
+}
+
+// login runs the full flow and returns the callback response and session cookie.
+func (e *env) login() (*httptest.ResponseRecorder, *http.Cookie) {
+	e.t.Helper()
+	c, state := e.loginStart("/auth/login")
+	w := e.do("GET", "/auth/callback?code=abc&state="+url.QueryEscape(state), []*http.Cookie{c}, nil)
+	return w, cookie(w, SessionCookie(false))
+}
+
+func (e *env) mustLogin() *http.Cookie {
+	e.t.Helper()
+	w, c := e.login()
+	if w.Code != http.StatusFound || c == nil {
+		e.t.Fatalf("login failed: %d %s", w.Code, w.Body)
+	}
+	return c
+}
+
+func (e *env) sessionCount() int {
+	var n int
+	if err := e.st.Pool.QueryRow(context.Background(), "SELECT count(*) FROM sessions").Scan(&n); err != nil {
+		e.t.Fatal(err)
+	}
+	return n
+}
+
+func TestCookieAttributes(t *testing.T) {
+	e := newEnv(t, nil)
+	pre, _ := e.loginStart("/auth/login")
+	w, sc := e.login()
+	for _, c := range []*http.Cookie{pre, sc} {
+		if !strings.HasPrefix(c.Name, "__Host-") || !c.HttpOnly || !c.Secure || c.SameSite != http.SameSiteLaxMode || c.Path != "/" || c.Domain != "" {
+			t.Errorf("cookie attrs: %+v", c)
+		}
+	}
+	if sc.Name != "__Host-leasegate_session" {
+		t.Errorf("name %q", sc.Name)
+	}
+	if got := cookie(w, LoginCookie(false)); got == nil || got.MaxAge >= 0 {
+		t.Errorf("pre-login cookie not cleared: %+v", got)
+	}
+}
+
+func TestInsecureDevCookies(t *testing.T) {
+	e := newEnv(t, func(_ *authpolicy.Config, s *Config) { s.InsecureDevCookies = true })
+	w := e.do("GET", "/auth/login", nil, nil)
+	c := cookie(w, LoginCookie(true))
+	if c == nil || c.Secure || strings.HasPrefix(c.Name, "__Host-") || !c.HttpOnly {
+		t.Errorf("dev cookie: %+v", c)
+	}
+}
+
+func TestSessionFixation(t *testing.T) {
+	e := newEnv(t, nil)
+	pre, state := e.loginStart("/auth/login")
+	w := e.do("GET", "/auth/callback?code=x&state="+state, []*http.Cookie{pre}, nil)
+	sc := cookie(w, SessionCookie(false))
+	if sc == nil || sc.Value == pre.Value {
+		t.Fatalf("session token not rotated: %+v", sc)
+	}
+	// The pre-login token must not authenticate as a session.
+	as := &http.Cookie{Name: SessionCookie(false), Value: pre.Value}
+	if w := e.do("GET", "/api/v1/me", []*http.Cookie{as}, nil); w.Code != 401 {
+		t.Errorf("pre-login token accepted: %d", w.Code)
+	}
+	// An attacker-planted session cookie presented at callback is not reused.
+	pre2, state2 := e.loginStart("/auth/login")
+	planted := &http.Cookie{Name: SessionCookie(false), Value: "attacker-chosen"}
+	w = e.do("GET", "/auth/callback?code=x&state="+state2, []*http.Cookie{pre2, planted}, nil)
+	if sc2 := cookie(w, SessionCookie(false)); sc2 == nil || sc2.Value == "attacker-chosen" {
+		t.Errorf("planted cookie reused: %+v", sc2)
+	}
+	if w := e.do("GET", "/api/v1/me", []*http.Cookie{planted}, nil); w.Code != 401 {
+		t.Errorf("planted token accepted: %d", w.Code)
+	}
+}
+
+func TestCallbackReplayAndStateMismatch(t *testing.T) {
+	e := newEnv(t, nil)
+	pre, state := e.loginStart("/auth/login")
+	if w := e.do("GET", "/auth/callback?code=x&state="+state, []*http.Cookie{pre}, nil); w.Code != http.StatusFound {
+		t.Fatalf("first callback %d", w.Code)
+	}
+	if w := e.do("GET", "/auth/callback?code=x&state="+state, []*http.Cookie{pre}, nil); w.Code != 400 {
+		t.Errorf("replay = %d, want 400", w.Code)
+	}
+	n := e.sessionCount()
+	pre, _ = e.loginStart("/auth/login")
+	if w := e.do("GET", "/auth/callback?code=x&state=wrong", []*http.Cookie{pre}, nil); w.Code != 400 {
+		t.Errorf("state mismatch = %d", w.Code)
+	}
+	if e.sessionCount() != n {
+		t.Error("session created on state mismatch")
+	}
+	// the failed attempt consumed the row too: the right state no longer works
+	if w := e.do("GET", "/auth/callback?code=x&state=whatever", []*http.Cookie{pre}, nil); w.Code != 400 {
+		t.Errorf("reuse after failure = %d", w.Code)
+	}
+	// no cookie at all
+	if w := e.do("GET", "/auth/callback?code=x&state="+state, nil, nil); w.Code != 400 {
+		t.Errorf("no pre-login cookie = %d", w.Code)
+	}
+}
+
+func TestCallbackExpiredAuthRequest(t *testing.T) {
+	e := newEnv(t, nil)
+	pre, state := e.loginStart("/auth/login")
+	e.now = e.now.Add(11 * time.Minute)
+	if w := e.do("GET", "/auth/callback?code=x&state="+state, []*http.Cookie{pre}, nil); w.Code != 400 {
+		t.Errorf("expired auth request = %d", w.Code)
+	}
+}
+
+func TestReturnToOnlyRelative(t *testing.T) {
+	for in, want := range map[string]string{"": "/", "/requests": "/requests", "//evil.com": "/", "https://evil.com": "/",
+		"/\\evil.com": "/", "evil": "/", "/a?b=c": "/a?b=c", "/\r\nX: y": "/"} {
+		if got := safeReturnTo(in); got != want {
+			t.Errorf("safeReturnTo(%q) = %q, want %q", in, got, want)
+		}
+	}
+	e := newEnv(t, nil)
+	pre, state := e.loginStart("/auth/login?return_to=/requests")
+	w := e.do("GET", "/auth/callback?code=x&state="+state, []*http.Cookie{pre}, nil)
+	if w.Header().Get("Location") != "/requests" {
+		t.Errorf("Location = %q", w.Header().Get("Location"))
+	}
+}
+
+func TestMeAndExpiry(t *testing.T) {
+	e := newEnv(t, nil)
+	sc := e.mustLogin()
+	w := e.do("GET", "/api/v1/me", []*http.Cookie{sc}, nil)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "alice@example.com") {
+		t.Fatalf("me: %d %s", w.Code, w.Body)
+	}
+	// idle: activity keeps the session alive past the idle TTL since login
+	e.now = e.now.Add(20 * time.Minute)
+	if w := e.do("GET", "/api/v1/me", []*http.Cookie{sc}, nil); w.Code != 200 {
+		t.Fatalf("within idle: %d", w.Code)
+	}
+	e.now = e.now.Add(20 * time.Minute)
+	if w := e.do("GET", "/api/v1/me", []*http.Cookie{sc}, nil); w.Code != 200 {
+		t.Fatalf("sliding idle: %d", w.Code)
+	}
+	e.now = e.now.Add(31 * time.Minute)
+	w = e.do("GET", "/api/v1/me", []*http.Cookie{sc}, nil)
+	assertNotAuthorized(t, w)
+	// absolute
+	e2 := newEnv(t, func(_ *authpolicy.Config, s *Config) { s.AbsoluteTTL = time.Hour })
+	sc = e2.mustLogin()
+	for range 5 { // keep the session active every 20 minutes
+		e2.now = e2.now.Add(20 * time.Minute)
+		if e2.now.Sub(time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)) >= time.Hour {
+			break
+		}
+		if w := e2.do("GET", "/api/v1/me", []*http.Cookie{sc}, nil); w.Code != 200 {
+			t.Fatalf("active session died early: %d", w.Code)
+		}
+	}
+	e2.now = e2.now.Add(time.Minute)
+	assertNotAuthorized(t, e2.do("GET", "/api/v1/me", []*http.Cookie{sc}, nil))
+}
+
+func assertNotAuthorized(t *testing.T, w *httptest.ResponseRecorder) {
+	t.Helper()
+	var body struct{ Code, Message string }
+	if w.Code != 401 || json.Unmarshal(w.Body.Bytes(), &body) != nil || body.Code != "NOT_AUTHORIZED" || body.Message == "" ||
+		w.Header().Get("Content-Type") != "application/json" {
+		t.Errorf("want 401 NOT_AUTHORIZED json, got %d %q %v", w.Code, w.Body, w.Header())
+	}
+}
+
+func TestNoCookieIs401(t *testing.T) {
+	assertNotAuthorized(t, newEnv(t, nil).do("GET", "/api/v1/me", nil, nil))
+}
+
+func TestStoresOnlyHashes(t *testing.T) {
+	e := newEnv(t, nil)
+	sc := e.mustLogin()
+	var n int
+	err := e.st.Pool.QueryRow(context.Background(), "SELECT count(*) FROM sessions WHERE token_hash = convert_to($1, 'UTF8')", sc.Value).Scan(&n)
+	if err != nil || n != 0 {
+		t.Errorf("raw token stored? n=%d err=%v", n, err)
+	}
+	if err := e.st.Pool.QueryRow(context.Background(), "SELECT count(*) FROM sessions WHERE token_hash = sha256(convert_to($1, 'UTF8'))", sc.Value).Scan(&n); err != nil || n != 1 {
+		t.Errorf("sha256(token) not stored: n=%d err=%v", n, err)
+	}
+}
+
+func TestLogoutRevokes(t *testing.T) {
+	e := newEnv(t, nil)
+	sc := e.mustLogin()
+	csrf := e.csrf(sc)
+	if w := e.do("POST", "/auth/logout", []*http.Cookie{sc}, nil); w.Code != 403 {
+		t.Fatalf("logout w/o csrf = %d", w.Code)
+	}
+	w := e.do("POST", "/auth/logout", []*http.Cookie{sc}, map[string]string{"X-CSRF-Token": csrf})
+	if w.Code != 204 && w.Code != 302 {
+		t.Fatalf("logout = %d", w.Code)
+	}
+	if c := cookie(w, SessionCookie(false)); c == nil || c.MaxAge >= 0 {
+		t.Errorf("cookie not cleared: %+v", c)
+	}
+	var revoked bool
+	if err := e.st.Pool.QueryRow(context.Background(), "SELECT revoked_at IS NOT NULL FROM sessions").Scan(&revoked); err != nil || !revoked {
+		t.Errorf("row not revoked: %v %v", revoked, err)
+	}
+	assertNotAuthorized(t, e.do("GET", "/api/v1/me", []*http.Cookie{sc}, nil))
+}
+
+func (e *env) csrf(sc *http.Cookie) string {
+	e.t.Helper()
+	w := e.do("GET", "/api/v1/me", []*http.Cookie{sc}, nil)
+	var b struct{ CSRF string }
+	if json.Unmarshal(w.Body.Bytes(), &b) != nil || b.CSRF == "" {
+		e.t.Fatalf("no csrf in %s", w.Body)
+	}
+	return b.CSRF
+}
+
+func TestCSRF(t *testing.T) {
+	e := newEnv(t, nil)
+	sc := e.mustLogin()
+	good := e.csrf(sc)
+	ck := []*http.Cookie{sc}
+	for name, tc := range map[string]struct {
+		hdr  map[string]string
+		code int
+	}{
+		"missing token":       {nil, 403},
+		"wrong token":         {map[string]string{"X-CSRF-Token": good + "x"}, 403},
+		"empty token":         {map[string]string{"X-CSRF-Token": ""}, 403},
+		"good token":          {map[string]string{"X-CSRF-Token": good}, 204},
+		"cross-site fetch":    {map[string]string{"X-CSRF-Token": good, "Sec-Fetch-Site": "cross-site"}, 403},
+		"foreign origin":      {map[string]string{"X-CSRF-Token": good, "Origin": "https://evil.example"}, 403},
+		"same-origin fetch":   {map[string]string{"X-CSRF-Token": good, "Sec-Fetch-Site": "same-origin"}, 204},
+		"public origin":       {map[string]string{"X-CSRF-Token": good, "Origin": "https://leasegate.example.com"}, 204},
+		"other session token": {map[string]string{"X-CSRF-Token": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}, 403},
+	} {
+		if w := e.do("POST", "/api/v1/thing", ck, tc.hdr); w.Code != tc.code {
+			t.Errorf("%s: %d, want %d", name, w.Code, tc.code)
+		}
+	}
+	// token is bound to its session
+	e.fa.id = &oidc.Identity{Subject: "sub-alice", Email: "alice@example.com", Connector: "google"}
+	sc2 := e.mustLogin()
+	if w := e.do("POST", "/api/v1/thing", []*http.Cookie{sc2}, map[string]string{"X-CSRF-Token": good}); w.Code != 403 {
+		t.Errorf("csrf of another session accepted: %d", w.Code)
+	}
+	// no session: 401 before CSRF
+	if w := e.do("POST", "/api/v1/thing", nil, map[string]string{"X-CSRF-Token": good}); w.Code != 401 {
+		t.Errorf("no session = %d", w.Code)
+	}
+}
+
+func TestOutsideAllowedGroupsForbidden(t *testing.T) {
+	e := newEnv(t, nil)
+	e.fa.id = &oidc.Identity{Subject: "sub-bob", Email: "bob@example.com", Connector: "google"}
+	w, sc := e.login()
+	if w.Code != 403 || sc != nil || e.sessionCount() != 0 {
+		t.Errorf("bob: %d cookie=%v sessions=%d", w.Code, sc, e.sessionCount())
+	}
+	e.fa.id = &oidc.Identity{Subject: "sub-x", Email: "alice@example.com", Connector: "local"}
+	if w, sc := e.login(); w.Code != 403 || sc != nil {
+		t.Errorf("wrong connector: %d", w.Code)
+	}
+	e.fa.err = errors.New("oidc: nonce mismatch")
+	if w, sc := e.login(); w.Code != 401 && w.Code != 400 || sc != nil {
+		t.Errorf("oidc failure: %d", w.Code)
+	}
+}
+
+func TestDisabledIdentity(t *testing.T) {
+	e := newEnv(t, nil)
+	sc := e.mustLogin()
+	if _, err := e.st.Pool.Exec(context.Background(), "UPDATE identities SET status='disabled'"); err != nil {
+		t.Fatal(err)
+	}
+	assertNotAuthorized(t, e.do("GET", "/api/v1/me", []*http.Cookie{sc}, nil))
+	if w, sc := e.login(); w.Code != 403 || sc != nil {
+		t.Errorf("disabled login: %d", w.Code)
+	}
+}
+
+func roles(t *testing.T, e *env, sc *http.Cookie) []domain.Role {
+	t.Helper()
+	w := e.do("GET", "/api/v1/me", []*http.Cookie{sc}, nil)
+	var b struct{ Roles []domain.Role }
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &b) != nil {
+		t.Fatalf("me: %d %s", w.Code, w.Body)
+	}
+	return b.Roles
+}
+
+func TestRolesByEmailAndGroup(t *testing.T) {
+	e := newEnv(t, nil)
+	e.gv.Members["admins@example.com|carol@example.com"] = true
+	e.gv.Members["auditors@example.com|dave@example.com"] = true
+	for email, want := range map[string][]domain.Role{
+		"alice@example.com": {domain.RoleRequester},
+		"root@example.com":  {domain.RoleRequester, domain.RoleAdmin},
+		"aud@example.com":   {domain.RoleRequester, domain.RoleAuditor},
+		"carol@example.com": {domain.RoleRequester, domain.RoleAdmin},
+		"dave@example.com":  {domain.RoleRequester, domain.RoleAuditor},
+	} {
+		e.fa.id = &oidc.Identity{Subject: "sub-" + email, Email: email, Connector: "google"}
+		got := roles(t, e, e.mustLogin())
+		slices.Sort(got)
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Errorf("%s roles = %v, want %v", email, got, want)
+		}
+	}
+}
+
+func TestDirectoryErrorDropsPrivilegeKeepsRequester(t *testing.T) {
+	e := newEnv(t, nil)
+	e.fa.id = &oidc.Identity{Subject: "sub-carol", Email: "carol@example.com", Connector: "google"}
+	e.gv.Members["admins@example.com|carol@example.com"] = true
+	e.gv.Members["eng@example.com|carol@example.com"] = true
+	sc := e.mustLogin()
+	if r := roles(t, e, sc); !slices.Contains(r, domain.RoleAdmin) {
+		t.Fatalf("roles %v", r)
+	}
+	e.now = e.now.Add(2 * time.Minute) // past group cache TTL: re-verification due
+	e.gv.Err = errors.New("directory 503")
+	r := roles(t, e, sc)
+	if slices.Contains(r, domain.RoleAdmin) || !slices.Contains(r, domain.RoleRequester) {
+		t.Errorf("after outage roles = %v, want requester only", r)
+	}
+	// the downgrade is persisted, not just per-request
+	var stored []string
+	if err := e.st.Pool.QueryRow(context.Background(), "SELECT roles FROM sessions").Scan(&stored); err != nil || slices.Contains(stored, "admin") {
+		t.Errorf("stored roles %v %v", stored, err)
+	}
+	// beyond StaleGrace the requester-by-group right is gone too: session ends
+	e.now = e.now.Add(3 * time.Hour)
+	if w := e.do("GET", "/api/v1/me", []*http.Cookie{sc}, nil); w.Code != 401 {
+		t.Errorf("no verifiable allow after grace: %d", w.Code)
+	}
+}
+
+func TestGroupRemovalAppliedOnRefresh(t *testing.T) {
+	e := newEnv(t, nil)
+	e.fa.id = &oidc.Identity{Subject: "sub-carol", Email: "carol@example.com", Connector: "google"}
+	e.gv.Members["admins@example.com|carol@example.com"] = true
+	e.gv.Members["eng@example.com|carol@example.com"] = true
+	sc := e.mustLogin()
+	e.gv.Members["admins@example.com|carol@example.com"] = false
+	e.now = e.now.Add(2 * time.Minute)
+	if r := roles(t, e, sc); slices.Contains(r, domain.RoleAdmin) {
+		t.Errorf("removed from group but still %v", r)
+	}
+	e.gv.Members["eng@example.com|carol@example.com"] = false
+	e.now = e.now.Add(2 * time.Minute)
+	if w := e.do("GET", "/api/v1/me", []*http.Cookie{sc}, nil); w.Code != 401 {
+		t.Errorf("removed from every allowed group: %d", w.Code)
+	}
+}
+
+func TestPrincipalCarriesVerifiedGroups(t *testing.T) {
+	e := newEnv(t, nil)
+	e.fa.id = &oidc.Identity{Subject: "sub-carol", Email: "carol@example.com", Connector: "google"}
+	e.gv.Members["eng@example.com|carol@example.com"] = true
+	sc := e.mustLogin()
+	var got Principal
+	h := e.m.RequireSession(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { got, _ = FromContext(r.Context()) }))
+	r := httptest.NewRequest("GET", "/", nil)
+	r.AddCookie(sc)
+	h.ServeHTTP(httptest.NewRecorder(), r)
+	if got.Email != "carol@example.com" || !slices.Equal(got.Groups, []string{"group:eng@example.com"}) ||
+		!got.GroupsVerifiedAt.Equal(e.now) || got.SessionID.String() == "" || got.IdentityID == [16]byte{} {
+		t.Errorf("principal = %+v", got)
+	}
+}
+
+func (f *fakeAuth) Issuer() string { return "https://dex.test" }
