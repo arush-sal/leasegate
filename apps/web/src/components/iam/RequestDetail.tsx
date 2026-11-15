@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api, ApiError, type LeaseRequest } from "@/api/client";
 import { Button } from "@/components/ui/button";
 import { IamReview } from "./IamReview";
+import { GitHubReview } from "../github/GitHubReview";
 import { EksReview } from "../eks/EksReview";
 
 export function RequestDetail({ id, csrf, canApprove, onBack }: { id: string; csrf: string; canApprove: boolean; onBack: () => void }) {
@@ -25,7 +26,10 @@ export function RequestDetail({ id, csrf, canApprove, onBack }: { id: string; cs
     if (!req) return;
     const body: Record<string, unknown> = { version: req.version };
     if (kind === "reject") body.reason = reason.trim();
-    else if (req.iam_review?.requires_ack) body.acknowledged_review_digest = req.iam_review.digest;
+    else {
+      const review = req.iam_review?.requires_ack ? req.iam_review : req.github_review;
+      if (review?.requires_ack) body.acknowledged_review_digest = review.digest;
+    }
     setErr("");
     try {
       await api("POST", `/api/v1/requests/${id}/${kind}`, { csrf, body });
@@ -39,7 +43,7 @@ export function RequestDetail({ id, csrf, canApprove, onBack }: { id: string; cs
 
   if (!req) return err ? <p role="alert">{err}</p> : <p>Loading...</p>;
   const rv = req.iam_review;
-  const needAck = !!rv?.requires_ack;
+  const needAck = !!(rv?.requires_ack || req.github_review?.requires_ack);
   const pending = req.status === "PENDING_APPROVAL";
   return (
     <section aria-label="Request detail" className="mt-4">
@@ -55,6 +59,7 @@ export function RequestDetail({ id, csrf, canApprove, onBack }: { id: string; cs
       <p className="text-sm">Reason: {req.reason}</p>
       {rv && <IamReview review={rv} />}
       {req.eks_review && <EksReview review={req.eks_review} />}
+      {req.github_review && <GitHubReview review={req.github_review} />}
       {err && <p role="alert">{err}</p>}
       {msg && <p role="status">{msg}</p>}
       {canApprove && pending && (

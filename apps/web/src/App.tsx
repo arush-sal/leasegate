@@ -11,6 +11,11 @@ import { Grants } from "@/components/iam/Grants";
 import { IamRequestForm } from "@/components/iam/IamRequestForm";
 import { RequestDetail } from "@/components/iam/RequestDetail";
 
+import { GitHubLink } from "@/components/github/GitHubLink";
+import { GitHubRequestForm } from "@/components/github/GitHubRequestForm";
+import { GitHubOrgs } from "@/components/admin/GitHubOrgs";
+import { DriftEvents } from "@/components/admin/DriftEvents";
+
 type Session = { state: "loading" } | { state: "out" } | { state: "in"; me: Me } | { state: "error"; msg: string };
 
 export default function App() {
@@ -20,7 +25,10 @@ export default function App() {
   const [listError, setListError] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
   const [logoutError, setLogoutError] = useState(false);
-  const [view, setView] = useState<"list" | "new" | "new-eks" | "admin" | { request: string }>("list");
+  const [view, setView] = useState<"list" | "new" | "new-eks" | "new-github" | "admin" | { request: string }>(() => new URLSearchParams(window.location.search).get("github_link") === "callback" ? "new-github" : "list");
+
+  const [githubCallback, setGithubCallback] = useState(() => new URLSearchParams(window.location.search).get("github_link") === "callback");
+  const githubReady = useCallback(() => setGithubCallback(false), []);
 
   const load = useCallback(async (live: () => boolean) => {
     try {
@@ -102,6 +110,7 @@ export default function App() {
           <Button variant="outline" onClick={() => setView("list")}>Requests</Button>
           <Button variant="outline" onClick={() => setView("new")}>New AWS request</Button>
           <Button variant="outline" onClick={() => setView("new-eks")}>New EKS request</Button>
+          <Button variant="outline" onClick={() => setView("new-github")}>New GitHub request</Button>
           {session.me.roles.includes("admin") && <Button variant="outline" onClick={() => setView("admin")}>Admin</Button>}
         </nav>
       )}
@@ -123,10 +132,18 @@ export default function App() {
           }}
         />
       )}
+      {session.state === "in" && view === "new-github" && (
+        <>
+          <GitHubLink csrf={session.me.csrf_token} onReady={githubReady} />
+          {!githubCallback && <GitHubRequestForm csrf={session.me.csrf_token} onDone={() => { setView("list"); void load(() => true); }} />}
+        </>
+      )}
       {session.state === "in" && view === "admin" && (
         <div className="mt-4 space-y-6">
           <Scopes csrf={session.me.csrf_token} />
           <EksClusters csrf={session.me.csrf_token} />
+          <GitHubOrgs csrf={session.me.csrf_token} />
+          <DriftEvents csrf={session.me.csrf_token} />
           <ResourceSelection csrf={session.me.csrf_token} />
           <IdentityMappings csrf={session.me.csrf_token} />
         </div>

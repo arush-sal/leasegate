@@ -172,3 +172,33 @@ it("IAM navigation: new request, request detail, and admin only for admins", asy
   fireEvent.click(await screen.findByRole("button", { name: "Admin" }));
   expect(screen.getByRole("region", { name: "Scopes" })).toBeInTheDocument();
 });
+
+it("opens the GitHub view for OAuth callbacks while signed in", async () => {
+  window.history.replaceState(null, "", "/?github_link=callback&code=abc&state=xyz");
+  const f = stub({ "/api/v1/me": json(200, me), "/api/v1/requests": json(200, { items: [] }), "/api/v1/github/orgs": json(200, { items: [] }), "/api/v1/github/link/complete": json(202, {}), "/api/v1/github/link": json(200, { linked: true, login: "alice", github_user_id: 42 }) });
+  render(<App />);
+  expect(await screen.findByText(/alice.*42/)).toBeInTheDocument();
+  expect(screen.getByRole("region", { name: "New GitHub request" })).toBeInTheDocument();
+  expect(f.mock.calls.some(([u]) => u === "/api/v1/github/link/complete")).toBe(true);
+  expect(window.location.search).toBe("");
+  window.history.replaceState(null, "", "/");
+});
+
+it("loads requestable orgs after OAuth completion so the linked identity is current", async () => {
+  window.history.replaceState(null, "", "/?github_link=callback&code=abc&state=xyz");
+  let release: (value: unknown) => void = () => {};
+  const pending = new Promise((r) => { release = r; });
+  const f = vi.fn(async (url: string) => url === "/api/v1/me" ? json(200, me)
+    : url === "/api/v1/requests" ? json(200, { items: [] })
+    : url === "/api/v1/github/link/complete" ? pending
+    : url === "/api/v1/github/link" ? json(200, { linked: true, login: "alice", github_user_id: 42 })
+    : json(200, { items: [] }));
+  vi.stubGlobal("fetch", f);
+  render(<App />);
+  await waitFor(() => expect(f.mock.calls.some(([u]) => u === "/api/v1/github/link/complete")).toBe(true));
+  expect(f.mock.calls.some(([u]) => u === "/api/v1/github/orgs")).toBe(false);
+  release(json(202, {}));
+  expect(await screen.findByRole("region", { name: "New GitHub request" })).toBeInTheDocument();
+  await waitFor(() => expect(f.mock.calls.some(([u]) => u === "/api/v1/github/orgs")).toBe(true));
+  window.history.replaceState(null, "", "/");
+});
