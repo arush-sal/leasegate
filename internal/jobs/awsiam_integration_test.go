@@ -77,7 +77,9 @@ func newAWS(t *testing.T, mapped bool) *awsEnv {
 	return a
 }
 
-func edgeOf(kind awsiam.EdgeKind, b string) string { return "aws/" + acct + "/iam/" + string(kind) + "/" + b }
+func edgeOf(kind awsiam.EdgeKind, b string) string {
+	return "aws/" + acct + "/iam/" + string(kind) + "/" + b
+}
 
 func (a *awsEnv) target(edge string) providers.Target {
 	e, err := awsiam.ParseEdgeKey(edge)
