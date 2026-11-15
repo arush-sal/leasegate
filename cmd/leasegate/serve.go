@@ -15,6 +15,10 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/arush-sal/leasegate/internal/api"
+	"github.com/arush-sal/leasegate/internal/auth"
+	"github.com/arush-sal/leasegate/internal/auth/oidc"
+	authpolicy "github.com/arush-sal/leasegate/internal/auth/policy"
+	"github.com/arush-sal/leasegate/internal/auth/session"
 	"github.com/arush-sal/leasegate/internal/config"
 	"github.com/arush-sal/leasegate/internal/guard"
 	"github.com/arush-sal/leasegate/internal/httpserver"
@@ -72,7 +76,7 @@ func serve(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(err)
 	}
-	sessions, authHandler, err := newSessions()
+	sessions, authHandler, err := newSessions(ctx, cfg, store)
 	if err != nil {
 		return fail(err)
 	}
@@ -80,7 +84,8 @@ func serve(args []string, stdout, stderr io.Writer) int {
 	metrics := observability.NewMetrics(reg)
 	observability.RegisterDBCollector(reg, store.Pool)
 	health := observability.NewHealth(map[string]observability.Check{
-		"database": func(ctx context.Context) error { return store.Pool.Ping(ctx) },
+		"database":   func(ctx context.Context) error { return store.Pool.Ping(ctx) },
+		"migrations": migrationsAtHead(store),
 	})
 
 	apiHandler := api.New(api.Deps{
@@ -116,21 +121,27 @@ func serve(args []string, stdout, stderr io.Writer) int {
 	return code
 }
 
-// newSessions is the W2 seam. Until internal/auth/session.Manager is wired
-// here (NewManager(...), Routes on an /auth mux), serve fails closed: every
-// /api/v1 call is 401 and /auth/* is the reserved 404.
-func newSessions() (api.Sessions, http.Handler, error) { return denySessions{}, nil, nil }
-
-type denySessions struct{}
-
-func deny(code int) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(code)
-		_, _ = io.WriteString(w, `{"code":"NOT_AUTHORIZED","message":"session layer not configured"}`+"\n")
-	})
+// newSessions builds the session layer (W2's session.Manager) and its /auth
+// routes. OIDC discovery and the group directory must be reachable and valid
+// at startup; there is no fallback.
+func newSessions(ctx context.Context, cfg config.Config, store *postgres.Store) (api.Sessions, http.Handler, error) {
+	oc, err := oidc.New(ctx, oidc.Config{Issuer: cfg.OIDC.Issuer, ClientID: cfg.OIDC.ClientID,
+		ClientSecret: cfg.OIDC.ClientSecret, RedirectURL: cfg.OIDC.RedirectURL})
+	if err != nil {
+		return nil, nil, err
+	}
+	gv, err := auth.NewGroupVerifier(cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	a := cfg.Auth
+	pol := authpolicy.New(authpolicy.Config{AllowedDomains: a.AllowedDomains, AllowedConnectors: a.AllowedConnectors,
+		AllowAnyDomainUser: a.AllowAnyDomainUser, AllowedUsers: a.AllowedUsers, AllowedGroups: a.AllowedGroups,
+		AdminUsers: a.AdminUsers, AdminGroups: a.AdminGroups, ApproverUsers: a.ApproverUsers, ApproverGroups: a.ApproverGroups,
+		AuditorUsers: a.AuditorUsers, AuditorGroups: a.AuditorGroups, SelfApproveUsers: a.SelfApproveUsers,
+		CacheTTL: a.GroupCacheTTL, StaleGrace: a.GroupStaleGrace}, gv)
+	m := session.NewManager(store, oc, pol, cfg.Session, cfg.PublicURL, nil)
+	mux := http.NewServeMux()
+	m.Routes(mux)
+	return m, mux, nil
 }
-
-func (denySessions) RequireSession(http.Handler) http.Handler { return deny(http.StatusUnauthorized) }
-func (denySessions) RequireCSRF(http.Handler) http.Handler    { return deny(http.StatusForbidden) }
-func (denySessions) CSRFToken(context.Context) string         { return "" }

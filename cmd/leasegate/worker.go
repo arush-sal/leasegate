@@ -80,14 +80,8 @@ func worker(args []string, _, stderr io.Writer) int {
 	d := &jobs.Dispatcher{Store: st, Lease: cfg.Outbox.Lease, MaxAttempts: cfg.Outbox.MaxAttempts, Log: log}
 
 	health := observability.NewHealth(map[string]observability.Check{
-		"database": st.Pool.Ping,
-		"migrations": func(ctx context.Context) error {
-			s, err := jobs.Status(ctx, st.Pool)
-			if err == nil && !s.AtHead() {
-				err = errors.New(s.String())
-			}
-			return err
-		},
+		"database":   st.Pool.Ping,
+		"migrations": migrationsAtHead(st),
 	})
 	mux := http.NewServeMux()
 	mux.Handle("GET /metrics", observability.MetricsHandler(reg))
@@ -121,4 +115,15 @@ func worker(args []string, _, stderr io.Writer) int {
 		log.Error("metrics shutdown", "error", err)
 	}
 	return code
+}
+
+// migrationsAtHead is the readiness check that goose and River schemas are current.
+func migrationsAtHead(st *postgres.Store) observability.Check {
+	return func(ctx context.Context) error {
+		s, err := jobs.Status(ctx, st.Pool)
+		if err == nil && !s.AtHead() {
+			err = errors.New(s.String())
+		}
+		return err
+	}
 }
