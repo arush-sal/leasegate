@@ -1,1 +1,7 @@
 @import "tailwindcss";
+
+@layer base {
+  :focus-visible { outline: 2px solid #1d4ed8; outline-offset: 3px; }
+  input:not([type="checkbox"]), textarea, select { display: block; width: 100%; max-width: 100%; border: 1px solid #737373; padding: 0.35rem; border-radius: 0.25rem; }
+  h2 { font-size: 1.25rem; font-weight: 600; }
+}
