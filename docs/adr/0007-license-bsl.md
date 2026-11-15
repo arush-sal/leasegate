@@ -16,7 +16,7 @@ open to legal review. The author of this ADR is not a lawyer.
 Keep BUSL-1.1 as the licence of LeaseGate's original source, provisionally, because the Phase 0
 inventory found no technical blocker:
 
-- 38 linked Go modules: MIT 21, Apache-2.0 6, BSD-3-Clause 6, MPL-2.0 5 (River). No GPL/LGPL/AGPL/EPL/CDDL,
+- 38 linked Go modules: MIT 20, Apache-2.0 6, BSD-3-Clause 6, MPL-2.0 5 (River), MIT AND Apache-2.0 1 (`go.yaml.in/yaml/v3`, dual-licensed; ship both texts and its NOTICE). No GPL/LGPL/AGPL/EPL/CDDL,
   no unknown licence.
 - 8 bundled npm packages: MIT 7, Apache-2.0 1. No copyleft, no unknown.
 - Apache-2.0 and MIT/BSD are compatible with GPLv3 at the Change Date; MPL-2.0 is GPL-compatible through its
@@ -43,6 +43,9 @@ and updates to `LICENSE`, README, docs, SBOMs and release assets.
   production use before conversion). Contributor policy is DCO sign-off (`git commit -s`), no CLA.
 - Owner confirmed (2026-11-15): Licensor `Arush Salil <leasegate@aru.sh>`, Change Date 2030-11-15,
   Change License GPLv3 (not AGPL). All committed LICENSE parameters are owner-approved.
+- `LICENSE` was corrected on 2026-11-15 to the verbatim canonical BSL 1.1 text (mariadb.com/bsl11 / SPDX
+  BUSL-1.1); an earlier copy had reworded covenants and lacked the Change Date covenant. Only the Parameters
+  block is project-specific and no parameter value changed. Legal review should confirm this.
 - Still open: README "source available, not open source" wording (Phase 1 README), legal review,
   final SBOM-based audit of release images.
 - Re-run `scripts/license-inventory.sh` and Syft SPDX on final images and the docs site before release.
