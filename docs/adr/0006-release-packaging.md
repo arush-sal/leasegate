@@ -1,0 +1,51 @@
+# ADR-0006: Release packaging (GoReleaser v2, images, Helm, Makefile)
+
+Status: Accepted (Phase 0 proof; nothing published or signed)
+
+## Decisions
+
+- **GoReleaser v2.20.2**, pinned as a Go tool in its own module (`tools/goreleaser`), run with
+  `go tool -modfile=tools/goreleaser/go.mod goreleaser`. `golangci-lint` (v2.15.0) and `osv-scanner`
+  live in their own modules (`tools/golangci-lint`, `tools/osv-scanner`) because adding them to
+  `tools/go.mod` fails to build (MVS conflict on `gobwas/glob`). The stale entries in `tools/go.mod` should be removed.
+- **Web assets are built by the Makefile / CI before GoReleaser** (`make build-web`: `npm ci`, both Vite builds,
+  `scripts/stage-web-embed.sh`). The GoReleaser `before.hook` only re-stages and fails if the build is missing.
+  Reason: Node setup differs between local (nvm) and CI (setup-node), and GoReleaser stays a pure Go packager.
+- **Single policy digest source**: `scripts/policy-digest.sh`. Callers export `POLICY_DIGEST`; the config reads
+  `{{ .Env.POLICY_DIGEST }}` so a missing value fails the build. ldflags set `main.version`, `main.commit`
+  (`.FullCommit`), `main.policyDigest` for all three binaries.
+- **Builds**: `leasegate-embedded` (tag `embedded_ui`), `leasegate-headless`, both linux/darwin/windows x amd64/arm64
+  (all six combinations build with CGO off; no combination dropped). `leasegate-web` (linux only) is the static
+  server used inside the web image.
+- **Web bundle**: a `meta: true` archive `leasegate-web_<version>.tar.gz` whose `files` entry is the directory
+  `apps/web/dist-standalone` with `dst: .` (index.html at archive root). Glob sources (`dir/**/*`) flatten directories and drop
+  `index.html`; use the directory form.
+- **Images** via `dockers_v2` (valid keys verified with `goreleaser check`): `ghcr.io/arush-sal/leasegate:<v>-embedded`,
+  `...:<v>-headless`, `ghcr.io/arush-sal/leasegate-web:<v>`, platforms linux/amd64 + linux/arm64. All three use
+  `gcr.io/distroless/static-debian13:nonroot` pinned by index digest (no shell, no package manager, no GPL packages;
+  an alpine/nginx base was rejected for busybox/apk GPL source-offer obligations). The web image runs
+  `cmd/leasegate-web`, a stdlib server that reuses `internal/httpserver` (CSP, cache, SPA fallback), so there is no second
+  implementation of those rules. It also answers `/health/*` and `/api/v1/version` (ui=`standalone-web`); the Ingress never routes
+  `/api` or `/health` to it. Labels: `org.opencontainers.image.{revision,version,source,licenses,title}`, `io.leasegate.policy-digest`.
+- **Signing**: three `signs` blocks (archive, checksum, sbom: cosign `sign-blob --bundle`) exist and are skipped by `--skip=sign`.
+  Images and chart are signed by OCI digest in CI with `cosign sign`; GoReleaser v2 does not do that here.
+- **SBOMs**: `sboms` runs syft (SPDX JSON) on every archive through the PATH shim `tools/goreleaser/bin/syft`, which execs the syft
+  pinned in `tools/go.mod`. Chart SBOM: `make sbom`. Image SBOMs are a CI step (buildx attestation / `syft scan`).
+- **release-manifest.json** is generated after GoReleaser (it needs checksums and the chart package) by
+  `scripts/release-manifest.sh` and uploaded by the publish job; it cannot be a GoReleaser `extra_files` input of the same run.
+  The script fails if any binary `version` output, image label or goreleaser metadata disagrees on source SHA or policy digest.
+- **Helm chart** `deploy/helm/leasegate` 0.1.0: `frontend.mode` embedded|standalone, separate api/worker Deployments,
+  `pre-install,pre-upgrade` migrate Job, web Deployment only in standalone, Ingress path split in standalone,
+  nonroot/readOnlyRootFilesystem/drop ALL, default-deny NetworkPolicy, `image.digest` overrides tag, secrets referenced only by name,
+  `values.schema.json`. Env variable names (`LEASEGATE_*`) are provisional until Phase 1 defines config.
+  Intended publication (NOT executed in Phase 0): `helm push leasegate-0.1.0.tgz oci://ghcr.io/arush-sal/charts`.
+- No GitHub workflows in Phase 0.
+
+## Pinned base images (2026-11-15)
+
+- `gcr.io/distroless/static-debian13:nonroot@sha256:aafe993665bf6200db38a02c11a9351e782a84b6a45e7f33b6695638c88e3931`
+
+## Not proven in Phase 0
+
+Cosign signing and attestation, registry push, multi-arch manifest lists (snapshot builds one image per platform, loaded locally),
+Trivy image scan, chart signing, and arm64 runtime execution.

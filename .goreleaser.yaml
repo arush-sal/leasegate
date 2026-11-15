@@ -1,0 +1,152 @@
+# yaml-language-server: $schema=https://goreleaser.com/static/schema.json
+# GoReleaser v2 (pinned in tools/goreleaser/go.mod). See docs/adr/0006-release-packaging.md.
+# Callers (Makefile / CI) must export POLICY_DIGEST=$(scripts/policy-digest.sh) and have built the
+# Vite bundles first (make build-web); the hook below only stages and refuses to run on missing assets.
+version: 2
+project_name: leasegate
+
+before:
+  hooks:
+    - scripts/stage-web-embed.sh
+
+builds:
+  - id: leasegate-embedded
+    main: ./cmd/leasegate
+    binary: leasegate
+    tags: [embedded_ui]
+    env: [CGO_ENABLED=0]
+    flags: [-trimpath]
+    mod_timestamp: "{{ .CommitTimestamp }}"
+    ldflags:
+      - -s -w -X main.version={{ .Version }} -X main.commit={{ .FullCommit }} -X main.policyDigest={{ .Env.POLICY_DIGEST }}
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+  - id: leasegate-headless
+    main: ./cmd/leasegate
+    binary: leasegate-headless
+    env: [CGO_ENABLED=0]
+    flags: [-trimpath]
+    mod_timestamp: "{{ .CommitTimestamp }}"
+    ldflags:
+      - -s -w -X main.version={{ .Version }} -X main.commit={{ .FullCommit }} -X main.policyDigest={{ .Env.POLICY_DIGEST }}
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+
+  # Static server for the web image only (linux; no archive, no SBOM).
+  - id: leasegate-web
+    main: ./cmd/leasegate-web
+    binary: leasegate-web
+    env: [CGO_ENABLED=0]
+    flags: [-trimpath]
+    mod_timestamp: "{{ .CommitTimestamp }}"
+    ldflags:
+      - -s -w -X main.version={{ .Version }} -X main.commit={{ .FullCommit }} -X main.policyDigest={{ .Env.POLICY_DIGEST }}
+    goos: [linux]
+    goarch: [amd64, arm64]
+
+archives:
+  - id: leasegate
+    ids: [leasegate-embedded]
+    name_template: "leasegate_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    files: [LICENSE, README.md]
+  - id: leasegate-headless
+    ids: [leasegate-headless]
+    name_template: "leasegate-headless_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    files: [LICENSE, README.md]
+  # Platform-independent static UI bundle: files only, no binaries (meta archive).
+  - id: leasegate-web
+    meta: true
+    name_template: "leasegate-web_{{ .Version }}"
+    formats: [tar.gz]
+    files:
+      - src: apps/web/dist-standalone
+        dst: .
+      - LICENSE
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+# SBOMs: SPDX JSON per archive (binaries and the web bundle). Image SBOMs come from dockers_v2 `sbom`.
+sboms:
+  - id: archive
+    artifacts: archive
+    cmd: syft
+    documents: ["${artifact}.spdx.json"]
+    args: ["scan", "${artifact}", "--output", "spdx-json=${document}"]
+
+# Keyless cosign blob bundles. Skipped in snapshot (--skip=sign); never run locally with a real identity.
+signs:
+  - id: archive
+    cmd: cosign
+    artifacts: archive
+    signature: "${artifact}.sigstore.json"
+    args: ["sign-blob", "--yes", "--bundle=${signature}", "${artifact}"]
+    output: true
+  - id: checksum
+    cmd: cosign
+    artifacts: checksum
+    signature: "${artifact}.sigstore.json"
+    args: ["sign-blob", "--yes", "--bundle=${signature}", "${artifact}"]
+    output: true
+  - id: sbom
+    cmd: cosign
+    artifacts: sbom
+    signature: "${artifact}.sigstore.json"
+    args: ["sign-blob", "--yes", "--bundle=${signature}", "${artifact}"]
+    output: true
+
+# Images: multi-arch via buildx. Signed by digest in CI (cosign sign <image>@sha256:...), not here.
+dockers_v2:
+  - id: leasegate-embedded
+    ids: [leasegate-embedded]
+    dockerfile: deploy/docker/Dockerfile.embedded
+    images: [ghcr.io/arush-sal/leasegate]
+    tags: ["{{ .Version }}-embedded"]
+    platforms: [linux/amd64, linux/arm64]
+    build_args:
+      VERSION: "{{ .Version }}"
+      REVISION: "{{ .FullCommit }}"
+      POLICY_DIGEST: "{{ .Env.POLICY_DIGEST }}"
+  - id: leasegate-headless
+    ids: [leasegate-headless]
+    dockerfile: deploy/docker/Dockerfile.headless
+    images: [ghcr.io/arush-sal/leasegate]
+    tags: ["{{ .Version }}-headless"]
+    platforms: [linux/amd64, linux/arm64]
+    build_args:
+      VERSION: "{{ .Version }}"
+      REVISION: "{{ .FullCommit }}"
+      POLICY_DIGEST: "{{ .Env.POLICY_DIGEST }}"
+  - id: leasegate-web
+    ids: [leasegate-web]
+    dockerfile: deploy/docker/Dockerfile.web
+    images: [ghcr.io/arush-sal/leasegate-web]
+    tags: ["{{ .Version }}"]
+    platforms: [linux/amd64, linux/arm64]
+    extra_files:
+      - apps/web/dist-standalone
+    build_args:
+      VERSION: "{{ .Version }}"
+      REVISION: "{{ .FullCommit }}"
+      POLICY_DIGEST: "{{ .Env.POLICY_DIGEST }}"
+
+changelog:
+  use: git
+  sort: asc
+  filters:
+    exclude: ["^docs:", "^test:", "^chore:", "^ci:"]
+
+release:
+  github:
+    owner: arush-sal
+    name: leasegate
+  prerelease: auto

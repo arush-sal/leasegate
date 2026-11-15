@@ -1,0 +1,22 @@
+# Standalone UI image: Vite static bundle served by the stdlib leasegate-web server (cmd/leasegate-web)
+# on distroless (no shell, no GPL packages). Not an authorization point: the Ingress routes /api, /auth,
+# /health to the backend (ADR-0003). Context from GoReleaser dockers_v2 or `make docker-local`.
+FROM gcr.io/distroless/static-debian13:nonroot@sha256:aafe993665bf6200db38a02c11a9351e782a84b6a45e7f33b6695638c88e3931
+ARG TARGETPLATFORM
+ARG VERSION=dev
+ARG REVISION=unknown
+ARG POLICY_DIGEST=none
+LABEL org.opencontainers.image.title="leasegate-web" \
+      org.opencontainers.image.description="LeaseGate standalone static UI (no secrets, same-origin API via ingress)" \
+      org.opencontainers.image.source="https://github.com/arush-sal/leasegate" \
+      org.opencontainers.image.licenses="BUSL-1.1" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${REVISION}" \
+      io.leasegate.policy-digest="${POLICY_DIGEST}" \
+      io.leasegate.ui-mode="standalone"
+COPY --chmod=0555 ${TARGETPLATFORM}/leasegate-web /leasegate-web
+COPY --chmod=a=rX apps/web/dist-standalone/ /web/
+USER 65532:65532
+EXPOSE 8080
+ENTRYPOINT ["/leasegate-web"]
+CMD ["-dir=/web"]

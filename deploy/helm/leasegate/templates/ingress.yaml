@@ -1,0 +1,39 @@
+{{- if .Values.ingress.enabled }}
+{{- $api := printf "%s-api" (include "leasegate.name" .) }}
+{{- $web := printf "%s-web" (include "leasegate.name" .) }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "leasegate.name" . }}
+  labels: {{ include "leasegate.labels" . | nindent 4 }}
+  {{- with .Values.ingress.annotations }}
+  annotations: {{ toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .Values.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- if .Values.ingress.tls.secretName }}
+  tls:
+    - hosts: [{{ .Values.ingress.host | quote }}]
+      secretName: {{ .Values.ingress.tls.secretName }}
+  {{- end }}
+  rules:
+    - host: {{ .Values.ingress.host | quote }}
+      http:
+        paths:
+          {{- if eq .Values.frontend.mode "standalone" }}
+          {{- range $p := list "/api" "/auth" "/health" }}
+          - path: {{ $p }}
+            pathType: Prefix
+            backend: {service: {name: {{ $api }}, port: {name: http}}}
+          {{- end }}
+          - path: /
+            pathType: Prefix
+            backend: {service: {name: {{ $web }}, port: {name: http}}}
+          {{- else }}
+          - path: /
+            pathType: Prefix
+            backend: {service: {name: {{ $api }}, port: {name: http}}}
+          {{- end }}
+{{- end }}

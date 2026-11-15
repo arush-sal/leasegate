@@ -1,0 +1,20 @@
+# Embedded-UI image: leasegate built with -tags embedded_ui. Context comes from GoReleaser dockers_v2
+# (binary at $TARGETPLATFORM/leasegate) or `make docker-local`. Base pinned by digest (multi-arch index).
+FROM gcr.io/distroless/static-debian13:nonroot@sha256:aafe993665bf6200db38a02c11a9351e782a84b6a45e7f33b6695638c88e3931
+ARG TARGETPLATFORM
+ARG VERSION=dev
+ARG REVISION=unknown
+ARG POLICY_DIGEST=none
+LABEL org.opencontainers.image.title="leasegate" \
+      org.opencontainers.image.description="LeaseGate with embedded UI (Dex and PostgreSQL remain external)" \
+      org.opencontainers.image.source="https://github.com/arush-sal/leasegate" \
+      org.opencontainers.image.licenses="BUSL-1.1" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${REVISION}" \
+      io.leasegate.policy-digest="${POLICY_DIGEST}" \
+      io.leasegate.ui-mode="embedded"
+COPY --chmod=0555 ${TARGETPLATFORM}/leasegate /leasegate
+USER 65532:65532
+EXPOSE 8080
+ENTRYPOINT ["/leasegate"]
+CMD ["serve"]

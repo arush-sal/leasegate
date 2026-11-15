@@ -1,0 +1,34 @@
+{{- if .Values.migrate.enabled }}
+# Runs before api/worker on install and upgrade, so schema is never mutated concurrently by serving pods.
+# The referenced Secrets must already exist (hooks run before regular chart resources).
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "leasegate.name" . }}-migrate
+  labels: {{ include "leasegate.labels" . | nindent 4 }}
+    app.kubernetes.io/component: migrate
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "0"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: {{ .Values.migrate.backoffLimit }}
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels: {{ include "leasegate.selector" (dict "Release" .Release "component" "migrate") | nindent 8 }}
+    spec:
+      restartPolicy: Never
+      {{- include "leasegate.common" . | nindent 6 }}
+      containers:
+        - name: migrate
+          image: {{ include "leasegate.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: [{{ include "leasegate.binary" . | quote }}]
+          args: ["migrate"]
+          env: {{ include "leasegate.env" . | nindent 12 }}
+          securityContext: {{ include "leasegate.containerSecurity" . | nindent 12 }}
+          {{- with .Values.migrate.resources }}
+          resources: {{ toYaml . | nindent 12 }}
+          {{- end }}
+{{- end }}
