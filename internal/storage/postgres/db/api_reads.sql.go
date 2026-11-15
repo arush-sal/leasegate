@@ -7,6 +7,7 @@ package db
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -67,19 +68,26 @@ func (q *Queries) GetGrantByRequest(ctx context.Context, requestID uuid.UUID) (G
 
 const getIdempotencyKey = `-- name: GetIdempotencyKey :one
 
-SELECT id, actor_id, idempotency_key, operation_type, request_hash, response_status, response_body, created_at, expires_at FROM idempotency_keys WHERE actor_id = $1 AND idempotency_key = $2 AND operation_type = $3
+SELECT id, actor_id, idempotency_key, operation_type, request_hash, response_status, response_body, created_at, expires_at FROM idempotency_keys WHERE actor_id = $1 AND idempotency_key = $2 AND operation_type = $3 AND expires_at > $4::timestamptz
 `
 
 type GetIdempotencyKeyParams struct {
 	ActorID        uuid.UUID
 	IdempotencyKey string
 	OperationType  string
+	Now            time.Time
 }
 
 // API queries (W1). Despite the file name it also holds the two API-only
 // writes that no F query file covers (InsertApproval, LockIdentity).
+// An expired key never replays: the next write with it is fresh.
 func (q *Queries) GetIdempotencyKey(ctx context.Context, arg GetIdempotencyKeyParams) (IdempotencyKey, error) {
-	row := q.db.QueryRow(ctx, getIdempotencyKey, arg.ActorID, arg.IdempotencyKey, arg.OperationType)
+	row := q.db.QueryRow(ctx, getIdempotencyKey,
+		arg.ActorID,
+		arg.IdempotencyKey,
+		arg.OperationType,
+		arg.Now,
+	)
 	var i IdempotencyKey
 	err := row.Scan(
 		&i.ID,

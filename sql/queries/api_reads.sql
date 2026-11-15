@@ -2,7 +2,8 @@
 -- writes that no F query file covers (InsertApproval, LockIdentity).
 
 -- name: GetIdempotencyKey :one
-SELECT * FROM idempotency_keys WHERE actor_id = $1 AND idempotency_key = $2 AND operation_type = $3;
+-- An expired key never replays: the next write with it is fresh.
+SELECT * FROM idempotency_keys WHERE actor_id = $1 AND idempotency_key = $2 AND operation_type = $3 AND expires_at > @now::timestamptz;
 
 -- name: GetIdempotencyKeyByID :one
 SELECT * FROM idempotency_keys WHERE id = $1;
