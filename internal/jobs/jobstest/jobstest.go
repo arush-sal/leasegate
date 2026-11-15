@@ -1,5 +1,6 @@
 // Package jobstest seeds integration tests of the worker against a real,
-// migrated PostgreSQL (pgtest) and the mock provider.
+// migrated PostgreSQL (pgtest) and the mock provider or the AWS IAM adapter
+// over iamfake (never AWS).
 package jobstest
 
 import (
@@ -7,6 +8,8 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -21,6 +24,8 @@ import (
 	"github.com/arush-sal/leasegate/internal/jobs"
 	"github.com/arush-sal/leasegate/internal/policy"
 	"github.com/arush-sal/leasegate/internal/providers"
+	"github.com/arush-sal/leasegate/internal/providers/awsiam"
+	"github.com/arush-sal/leasegate/internal/providers/awsiam/iamfake"
 	"github.com/arush-sal/leasegate/internal/providers/mock"
 	"github.com/arush-sal/leasegate/internal/storage/postgres"
 	"github.com/arush-sal/leasegate/internal/storage/postgres/db"
@@ -301,4 +306,100 @@ type Broken struct{}
 // AuthorizeProvision implements jobs.Authorizer.
 func (Broken) AuthorizeProvision(context.Context, jobs.Provision) (audit.DecisionRecord, error) {
 	return audit.DecisionRecord{Code: "DENY_POLICY_ERROR", EvalError: "bundle corrupt"}, fmt.Errorf("%w: bundle corrupt", policy.ErrPolicyError)
+}
+
+// AWS approves the aws scope for f's account (protect tag ProtectKey=ProtectValue),
+// registers the adapter on w, discovers the account through w and selects
+// every discovered non-edge resource MANAGEABLE except the keys in exclude.
+func (e *Env) AWS(w *jobs.Worker, f *iamfake.Fake, exclude ...string) *awsiam.Provider {
+	e.T.Helper()
+	ctx := context.Background()
+	if _, err := e.Pool.Exec(ctx, `INSERT INTO approved_provider_scopes (provider, scope_key, status, approved_by, approved_at,
+		protect_tag_key, protect_tag_value) VALUES ('aws', $1, 'approved', $2, now(), $3, $4)`, f.Account, e.Admin, ProtectKey, ProtectValue); err != nil {
+		e.T.Fatal(err)
+	}
+	p := awsiam.New(f.Account, f)
+	w.Providers[domain.ProviderAWS] = p
+	e.Rediscover(w)
+	rows, err := e.Pool.Query(ctx, `SELECT key FROM resources WHERE provider = 'aws' AND kind = 'resource'`)
+	if err != nil {
+		e.T.Fatal(err)
+	}
+	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		e.T.Fatal(err)
+	}
+	for _, k := range keys {
+		if !slices.Contains(exclude, k) {
+			e.Select(k, "MANAGEABLE")
+		}
+	}
+	return p
+}
+
+// Rediscover runs one discovery pass of w.
+func (e *Env) Rediscover(w *jobs.Worker) {
+	e.T.Helper()
+	if err := w.Discover(context.Background()); err != nil {
+		e.T.Fatal(err)
+	}
+}
+
+// MapIAM records an active, admin-reviewed mapping of e.User to the IAM user
+// key with its unique ID (ID-003).
+func (e *Env) MapIAM(userKey, uniqueID string) {
+	e.T.Helper()
+	if _, err := e.Pool.Exec(context.Background(), `INSERT INTO identity_mappings (identity_id, provider, provider_principal_id,
+		provider_principal_name, verification_method, reviewer_id, proof_at, status)
+		VALUES ($1, 'aws', $2, $3, 'admin_review', $4, now(), 'active')`, e.User, uniqueID, userKey, e.Admin); err != nil {
+		e.T.Fatal(err)
+	}
+}
+
+// IAMGrant inserts an APPROVED aws request for e.User, its PLANNED grant and
+// the approval bound to the IAM review digest (ack: broader scope acknowledged).
+func (e *Env) IAMGrant(edge string, ent domain.Entitlement, dur time.Duration, digest string, ack bool) db.Grant {
+	e.T.Helper()
+	ctx := context.Background()
+	b, _ := json.Marshal(ent)
+	secs := int64(dur / time.Second)
+	scope := domain.Scope{Provider: domain.ProviderAWS, EdgeKey: edge, Entitlement: ent, BeneficiaryID: e.User}
+	var g db.Grant
+	if err := e.Store.InTx(ctx, func(ctx context.Context, tx pgx.Tx, q *db.Queries) error {
+		req, err := q.InsertRequest(ctx, db.InsertRequestParams{RequesterID: e.User, BeneficiaryID: e.User, SourceChannel: "web",
+			Provider: "aws", EdgeKey: edge, Entitlement: b, ScopeHash: domain.ApprovedDiffHash(scope, 0), DurationSeconds: secs,
+			Reason: "test", Status: string(domain.RequestApproved), RequiredApprovers: []string{}})
+		if err != nil {
+			return err
+		}
+		var d *string
+		if digest != "" {
+			d = &digest
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO approvals (request_id, approver_id, decision, request_version, approved_duration_seconds,
+			policy_revision, iam_review_digest, broader_scope_acknowledged) VALUES ($1, $2, 'APPROVE', 1, $3, 'test', $4, $5)`,
+			req.ID, e.Admin, secs, d, ack); err != nil {
+			return err
+		}
+		g, err = q.InsertGrant(ctx, db.InsertGrantParams{RequestID: req.ID, Provider: "aws", EdgeKey: edge, Entitlement: b,
+			ApprovedDurationSeconds: secs, ApprovedDiffHash: domain.ApprovedDiffHash(scope, secs)})
+		return err
+	}); err != nil {
+		e.T.Fatal(err)
+	}
+	return g
+}
+
+// Recording is an allow-all authorizer that keeps every provision input.
+type Recording struct {
+	mu   sync.Mutex
+	Seen []jobs.Provision
+}
+
+// AuthorizeProvision implements jobs.Authorizer.
+func (r *Recording) AuthorizeProvision(ctx context.Context, p jobs.Provision) (audit.DecisionRecord, error) {
+	r.mu.Lock()
+	r.Seen = append(r.Seen, p)
+	r.mu.Unlock()
+	return AllowAll{}.AuthorizeProvision(ctx, p)
 }
