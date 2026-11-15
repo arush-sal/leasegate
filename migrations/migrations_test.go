@@ -46,8 +46,8 @@ func TestUpDownUpPerStep(t *testing.T) {
 		t.Fatal(err)
 	}
 	sources := p.ListSources()
-	if len(sources) != 9 {
-		t.Fatalf("got %d migrations, want 9", len(sources))
+	if len(sources) != 10 {
+		t.Fatalf("got %d migrations, want 10", len(sources))
 	}
 	for _, s := range sources {
 		before := userTables(t, pool)
@@ -225,6 +225,10 @@ func TestConstraints(t *testing.T) {
 		VALUES($1,$2,'REJECT',1,'sha256:p')`, req2, who), checkViolation)
 	wantCode(t, "APPROVE without duration", f.exec(`INSERT INTO approvals(request_id,approver_id,decision,request_version,policy_revision)
 		VALUES($1,$2,'APPROVE',1,'sha256:p')`, req2, who), checkViolation)
+	wantCode(t, "broader-scope ack without review digest", f.exec(`INSERT INTO approvals(request_id,approver_id,decision,request_version,approved_duration_seconds,policy_revision,broader_scope_acknowledged)
+		VALUES($1,$2,'APPROVE',1,60,'sha256:p',true)`, req2, who), checkViolation)
+	wantCode(t, "malformed review digest", f.exec(`INSERT INTO approvals(request_id,approver_id,decision,request_version,approved_duration_seconds,policy_revision,iam_review_digest)
+		VALUES($1,$2,'APPROVE',1,60,'sha256:p','sha256:short')`, req2, who), checkViolation)
 
 	if err := f.exec(`INSERT INTO provider_assignments(provider,edge_key,broker_created,state) VALUES('mock','mock/s/edge/1',true,'PRESENT_VERIFIED')`); err != nil {
 		t.Fatal(err)

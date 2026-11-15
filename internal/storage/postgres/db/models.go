@@ -11,16 +11,18 @@ import (
 )
 
 type Approval struct {
-	ID                      uuid.UUID
-	RequestID               uuid.UUID
-	ApproverID              uuid.UUID
-	Decision                string
-	RequestVersion          int32
-	ApprovedDurationSeconds *int64
-	RejectionReason         *string
-	DecisionID              *uuid.UUID
-	PolicyRevision          string
-	DecidedAt               time.Time
+	ID                       uuid.UUID
+	RequestID                uuid.UUID
+	ApproverID               uuid.UUID
+	Decision                 string
+	RequestVersion           int32
+	ApprovedDurationSeconds  *int64
+	RejectionReason          *string
+	DecisionID               *uuid.UUID
+	PolicyRevision           string
+	DecidedAt                time.Time
+	IamReviewDigest          *string
+	BroaderScopeAcknowledged bool
 }
 
 type ApprovedProviderScope struct {

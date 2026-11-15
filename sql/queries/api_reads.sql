@@ -18,8 +18,8 @@ SELECT id FROM identities WHERE id = $1 FOR UPDATE;
 
 -- name: InsertApproval :one
 INSERT INTO approvals (request_id, approver_id, decision, request_version, approved_duration_seconds,
-  rejection_reason, decision_id, policy_revision)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+  rejection_reason, decision_id, policy_revision, iam_review_digest, broader_scope_acknowledged)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 RETURNING *;
 
 -- name: GetApprovalByRequest :one

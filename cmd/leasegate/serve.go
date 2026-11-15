@@ -26,6 +26,7 @@ import (
 	"github.com/arush-sal/leasegate/internal/jobs"
 	"github.com/arush-sal/leasegate/internal/observability"
 	"github.com/arush-sal/leasegate/internal/policy"
+	"github.com/arush-sal/leasegate/internal/providers/awsiam"
 	"github.com/arush-sal/leasegate/internal/storage/postgres"
 	"github.com/arush-sal/leasegate/internal/storage/postgres/db"
 	"github.com/arush-sal/leasegate/internal/webui"
@@ -70,7 +71,13 @@ func serve(args []string, stdout, stderr io.Writer) int {
 	if policyDigest != "none" && engine.Digest() != policyDigest {
 		return fail(fmt.Errorf("embedded policy digest %s != build digest %s", engine.Digest(), policyDigest))
 	}
-	g, err := guard.New(postgres.NewGuardStore(db.New(store.Pool)), cfg.Guard.EvidenceTTL, nil)
+	// IAM edges are requestable before they exist: their parents come from the key grammar.
+	g, err := guard.New(guard.DerivedParents{Store: postgres.NewGuardStore(db.New(store.Pool)), Derive: awsiam.DeriveParents},
+		cfg.Guard.EvidenceTTL, nil)
+	if err != nil {
+		return fail(err)
+	}
+	catalog, err := api.LoadCatalog(policies.Bundle)
 	if err != nil {
 		return fail(err)
 	}
@@ -95,6 +102,7 @@ func serve(args []string, stdout, stderr io.Writer) int {
 		Authz:   &policy.Authorizer{Engine: engine, Guard: g, MaxRoleAge: cfg.Policy.MaxRoleAge},
 		Version: version, Commit: commit, UIMode: uiMode,
 		DefaultDuration: cfg.Policy.DefaultRequestDuration, WritesPerMinute: cfg.RateLimit.WritesPerActorPerMinute,
+		EvidenceTTL: cfg.Guard.EvidenceTTL, Catalog: catalog,
 	})
 	ui, _ := webui.FS()
 	srv := httpserver.NewServer(cfg.HTTPAddr, httpserver.New(httpserver.Config{Version: version, Commit: commit, UIMode: uiMode,

@@ -38,7 +38,7 @@ var schemaFile = &fstest.MapFile{Data: []byte("package leasegate.lib\n\ninput_sc
 // bundle builds a test bundle whose entrypoints all use decision.
 func bundle(decision string) fstest.MapFS {
 	m := fstest.MapFS{"leasegate/lib/schema.rego": schemaFile}
-	for _, pkg := range []string{"request", "emergency", "admin", "approval", "provision"} {
+	for _, pkg := range []string{"request", "emergency", "admin", "approval", "provision", "configuration"} {
 		m["leasegate/"+pkg+"/p.rego"] = &fstest.MapFile{Data: []byte("package leasegate." + pkg + "\n\n" + decision + "\n")}
 	}
 	return m
@@ -287,11 +287,12 @@ func strictInput(b []byte) (policy.Input, error) {
 func TestFixtures(t *testing.T) {
 	e := load(t, policies.Bundle)
 	entrypoints := map[string]policy.Entrypoint{
-		"request":   policy.EntrypointRequest,
-		"emergency": policy.EntrypointEmergency,
-		"admin":     policy.EntrypointAdmin,
-		"approval":  policy.EntrypointApproval,
-		"provision": policy.EntrypointProvision,
+		"request":       policy.EntrypointRequest,
+		"emergency":     policy.EntrypointEmergency,
+		"admin":         policy.EntrypointAdmin,
+		"approval":      policy.EntrypointApproval,
+		"provision":     policy.EntrypointProvision,
+		"configuration": policy.EntrypointConfiguration,
 	}
 	files, err := fs.Glob(fixtureFS, "*/*/*/input.json")
 	if err != nil || len(files) == 0 {

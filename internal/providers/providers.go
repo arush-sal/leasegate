@@ -33,12 +33,15 @@ type Target struct {
 }
 
 // Resource is one discovered resource or edge. Tags carry the provider tags
-// discovery compares against the scope protect tag (ADR-0012).
+// discovery compares against the scope protect tag (ADR-0012). Metadata is
+// non-identifying review evidence stored in resources.metadata (for IAM: the
+// awsiam.Meta* keys, such as a policy's default-version document).
 type Resource struct {
 	Key, Kind   string
 	ParentKeys  []string
 	ProviderIDs map[string]string
 	Tags        map[string]string
+	Metadata    map[string]string
 }
 
 // ObservedState is a provider readback of one target.

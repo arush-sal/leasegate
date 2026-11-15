@@ -24,6 +24,8 @@ tags:
   - {name: requests, description: Access requests and their approval.}
   - {name: grants, description: Grants and early surrender.}
   - {name: admin, description: Admin-only emergency grants and early revocation.}
+  - {name: configuration, description: "Admin-only scopes, resource selection and identity mappings (configuration policy)."}
+  - {name: catalog, description: Requestable catalog items and discovered resources.}
   - {name: audit, description: Role-scoped audit log.}
 components:
   securitySchemes:
@@ -149,6 +151,10 @@ components:
           description: Request status or grant state right after the write; never implies verified access.
         request_id: {type: string, format: uuid}
         grant_id: {type: string, format: uuid}
+        entity_id:
+          type: string
+          format: uuid
+          description: Configuration writes only; the resource, scope or identity mapping changed.
     Operation:
       type: object
       required: [operation_id, operation_type, created_at, state]
@@ -157,7 +163,7 @@ components:
         operation_type:
           type: string
           enum: [request.create, emergency.create, request.approve, request.reject, request.cancel, grant.surrender,
-                 grant.admin_revoke]
+                 grant.admin_revoke, resource.select, scope.register, identity_mapping.create, identity_mapping.revoke]
         created_at: {type: string, format: date-time}
         response_status: {type: integer}
         request_id: {type: string, format: uuid}
@@ -177,6 +183,10 @@ components:
         groups: {type: array, items: {type: string}}
         groups_verified_at: {type: string, format: date-time}
         csrf_token: {type: string}
+        identity_mappings:
+          type: array
+          description: The caller's provider principal mappings (ID-003); requests for provider aws need an active one.
+          items: {$ref: '#/components/schemas/IdentityMappingSummary'}
     Version:
       type: object
       required: [version, commit, ui]
@@ -189,9 +199,114 @@ components:
       type: object
       additionalProperties: false
       required: [kind, permission]
+      description: |
+        Provider aws kinds (permission): iam_user_policy (attach), iam_group_member (member),
+        iam_custom_policy (attach, iam.policy_document required), iam_role_assume (assume).
       properties:
         kind: {type: string, minLength: 1, maxLength: 128}
         permission: {type: string, minLength: 1, maxLength: 128}
+        iam: {$ref: '#/components/schemas/IAMEntitlement'}
+    IAMEntitlement:
+      type: object
+      additionalProperties: false
+      description: Immutable with the request scope (part of the scope hash).
+      properties:
+        policy_document:
+          type: string
+          maxLength: 20000
+          description: iam_custom_policy only. Identity-policy JSON, at most 6144 non-whitespace characters, no Principal.
+        requested_actions:
+          type: array
+          maxItems: 100
+          items: {type: string, minLength: 1, maxLength: 256}
+          description: Guided-builder intent; an existing policy broader than this is flagged BROADER_THAN_REQUESTED.
+        requested_resources:
+          type: array
+          maxItems: 100
+          items: {type: string, minLength: 1, maxLength: 2048}
+    IAMWarning:
+      type: object
+      required: [code, statement, detail]
+      properties:
+        code:
+          type: string
+          enum: [WILDCARD_ACTION, WILDCARD_RESOURCE, NOT_ACTION, NOT_RESOURCE, CONDITION_UNVERIFIED, BROADER_THAN_REQUESTED,
+                 PRIVILEGE_ESCALATION, UNVERIFIED_SCOPE, DENY_STATEMENT, SIMULATOR_DENIED, SIMULATOR_UNAVAILABLE]
+        statement: {type: integer, description: 'Statement index; -1 for the whole document.'}
+        detail: {type: string}
+    IAMServiceSummary:
+      type: object
+      required: [service, actions, wildcard]
+      properties:
+        service: {type: string}
+        actions: {type: array, items: {type: string}}
+        wildcard: {type: boolean}
+    IAMAnalysis:
+      type: object
+      description: Static analysis (internal/iampolicy). Advisory, never proof of least privilege.
+      required: [analyzer_version, document_hash, services, resources, warnings, requires_ack, digest]
+      properties:
+        analyzer_version: {type: string}
+        document_hash: {type: string}
+        services: {type: array, items: {$ref: '#/components/schemas/IAMServiceSummary'}}
+        resources: {type: array, items: {type: string}}
+        warnings: {type: array, items: {$ref: '#/components/schemas/IAMWarning'}}
+        requires_ack: {type: boolean}
+        digest: {type: string}
+    IAMChange:
+      type: object
+      required: [operation, principal_key, target_key]
+      properties:
+        operation: {type: string, enum: [ATTACH_USER_POLICY, ADD_USER_TO_GROUP, CREATE_AND_ATTACH_POLICY]}
+        principal_key: {type: string}
+        target_key: {type: string}
+        policy_document: {type: string}
+    IAMSourceAnalysis:
+      type: object
+      required: [source_key, analysis]
+      properties:
+        source_key: {type: string}
+        analysis: {$ref: '#/components/schemas/IAMAnalysis'}
+    IAMTrust:
+      type: object
+      required: [verdict, detail]
+      properties:
+        verdict: {type: string, enum: [DELEGATES_TO_ACCOUNT, NAMES_PRINCIPAL, REJECTS, UNVERIFIED, OUT_OF_SCOPE]}
+        detail: {type: string}
+    ResidualExposure:
+      type: object
+      description: |
+        Estimated exposure after a verified revoke (IAM-005). STS_SESSION: sessions issued before the revoke may stay
+        valid up to max_seconds (no session invalidation is performed). PROPAGATION: IAM eventual consistency only.
+      required: [kind, max_seconds, note]
+      properties:
+        kind: {type: string, enum: [STS_SESSION, PROPAGATION]}
+        max_seconds: {type: integer}
+        until: {type: string, format: date-time, description: 'Grants only: revoke_verified_at + max_seconds.'}
+        note: {type: string}
+    IAMReview:
+      type: object
+      description: What the approver acknowledges; the worker re-derives it from live state and blocks on any change.
+      required: [changes, analyses, residual, requires_ack, digest]
+      properties:
+        changes: {type: array, items: {$ref: '#/components/schemas/IAMChange'}}
+        analyses: {type: array, items: {$ref: '#/components/schemas/IAMSourceAnalysis'}}
+        trust: {$ref: '#/components/schemas/IAMTrust'}
+        residual: {$ref: '#/components/schemas/ResidualExposure'}
+        requires_ack: {type: boolean}
+        digest: {type: string}
+    PolicyAnalysis:
+      type: object
+      required: [analysis]
+      properties:
+        analysis: {$ref: '#/components/schemas/IAMAnalysis'}
+        simulator_warnings: {type: array, items: {$ref: '#/components/schemas/IAMWarning'}}
+        canonical_document: {type: string}
+        edge_key: {type: string, description: "The iam_custom_policy edge for the beneficiary's mapped IAM user."}
+        matches:
+          type: array
+          description: Reserved; not returned yet (existing-policy reuse search).
+          items: {$ref: '#/components/schemas/IAMSourceAnalysis'}
     CreateRequest:
       type: object
       additionalProperties: false
@@ -221,6 +336,9 @@ components:
           minimum: 1
           description: Approve only; may shorten, never lengthen, the requested duration.
         reason: {type: string, description: Required (non-blank) to reject; shown to the requester.}
+        acknowledged_review_digest:
+          type: string
+          description: Approve only. Must equal the request's iam_review.digest when iam_review.requires_ack (else 409 BROADER_SCOPE_REQUIRES_ACK).
     Cancel:
       type: object
       additionalProperties: false
@@ -251,6 +369,8 @@ components:
         rejection_reason: {type: string}
         policy_revision: {type: string}
         decided_at: {type: string, format: date-time}
+        iam_review_digest: {type: string}
+        broader_scope_acknowledged: {type: boolean}
     Request:
       type: object
       required: [id, version, requester_id, beneficiary_id, source_channel, provider, edge_key, entitlement,
@@ -276,6 +396,9 @@ components:
         updated_at: {type: string, format: date-time}
         approval: {$ref: '#/components/schemas/Approval'}
         grant_id: {type: string, format: uuid}
+        iam_review:
+          description: 'Provider aws, GET /requests/{id} only: the review rebuilt from current discovery evidence (what an approver acknowledges now); absent when it cannot be built.'
+          allOf: [{$ref: '#/components/schemas/IAMReview'}]
     Grant:
       type: object
       description: |
@@ -307,6 +430,9 @@ components:
         overdue_at: {type: string, format: date-time}
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
+        residual_exposure:
+          description: 'Provider aws (list and GET /grants/{id}). The 12 h STS maximum once the grant was ever active (historical exposure is not tracked) or when the review cannot be rebuilt.'
+          allOf: [{$ref: '#/components/schemas/ResidualExposure'}]
     AuditEvent:
       type: object
       required: [id, entity_type, entity_id, seq, actor_kind, origin, action, reason, payload, correlation_id,
@@ -345,6 +471,149 @@ components:
       properties:
         items: {type: array, items: {$ref: '#/components/schemas/AuditEvent'}}
         next_cursor: {type: [string, 'null'], format: uuid}
+    CatalogItem:
+      type: object
+      required: [id, provider, title, description, entitlement]
+      properties:
+        id: {type: string}
+        provider: {type: string, enum: [aws, eks, github, mock]}
+        title: {type: string}
+        description: {type: string}
+        target_key: {type: string, description: 'The policy, group or role resource key.'}
+        entitlement: {$ref: '#/components/schemas/Entitlement'}
+        request_edge_key: {type: string, description: "The edge for the caller's (or beneficiary's) mapped principal; absent when unmapped."}
+    Catalog:
+      type: object
+      required: [items]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/CatalogItem'}}
+    Resource:
+      type: object
+      required: [id, provider, key, kind, resource_type, name, parent_keys, eligibility]
+      properties:
+        id: {type: string, format: uuid}
+        provider: {type: string, enum: [aws, eks, github, mock]}
+        key: {type: string}
+        kind: {type: string, enum: [resource, edge]}
+        resource_type: {type: string, description: 'aws: account, user, group, role, policy or an edge kind.'}
+        name: {type: string}
+        parent_keys: {type: array, items: {type: string}}
+        eligibility:
+          type: string
+          enum: [ELIGIBLE, PROTECTED, STALE, UNKNOWN]
+          description: ADR-0012 class at read time; only ELIGIBLE targets can be requested.
+        tag_protected: {type: boolean}
+        admin_selection: {type: [string, 'null'], enum: [MANAGEABLE, EXCLUDED, null]}
+        selection_reason: {type: string}
+        selected_by: {type: string, format: uuid}
+        selected_at: {type: string, format: date-time}
+        observed_at: {type: string, format: date-time}
+        evidence_digest: {type: string}
+        analysis: {$ref: '#/components/schemas/IAMAnalysis'}
+        request_edge_key: {type: string, description: "Edge for the caller's (or beneficiary's) mapped principal; absent when unmapped."}
+        request_entitlement: {$ref: '#/components/schemas/Entitlement'}
+    ResourcePage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/Resource'}}
+        next_cursor: {type: [string, 'null'], format: uuid}
+    ResourceSelection:
+      type: object
+      additionalProperties: false
+      required: [selection, reason, evidence_digest]
+      properties:
+        selection: {type: string, enum: [MANAGEABLE, EXCLUDED]}
+        reason: {type: string, minLength: 1, maxLength: 2000}
+        evidence_digest: {type: string, description: The evidence_digest the admin reviewed (409 when it changed).}
+    ProviderScope:
+      type: object
+      required: [id, provider, scope_key, status, allowed_catalogs, created_at]
+      properties:
+        id: {type: string, format: uuid}
+        provider: {type: string, enum: [aws, eks, github, mock]}
+        scope_key: {type: string}
+        status: {type: string, enum: [pending, approved, revoked]}
+        protect_tag_key: {type: string}
+        protect_tag_value: {type: string}
+        allowed_catalogs: {type: array, items: {type: string}}
+        approved_by: {type: string, format: uuid}
+        approved_at: {type: string, format: date-time}
+        created_at: {type: string, format: date-time}
+    ScopePage:
+      type: object
+      required: [items]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/ProviderScope'}}
+    RegisterScope:
+      type: object
+      additionalProperties: false
+      required: [provider, scope_key, protect_tag_key, protect_tag_value, reason]
+      properties:
+        provider: {type: string, enum: [aws]}
+        scope_key: {type: string, pattern: '^[0-9]{12}$', description: AWS account ID.}
+        protect_tag_key: {type: string, minLength: 1, maxLength: 128}
+        protect_tag_value: {type: string, maxLength: 256}
+        allowed_catalogs: {type: array, items: {type: string, maxLength: 128}}
+        reason: {type: string, minLength: 1, maxLength: 2000}
+    Identity:
+      type: object
+      required: [id, issuer, subject, email, status]
+      properties:
+        id: {type: string, format: uuid}
+        issuer: {type: string}
+        subject: {type: string}
+        email: {type: string}
+        status: {type: string, enum: [active, disabled]}
+    IdentityPage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/Identity'}}
+        next_cursor: {type: [string, 'null'], format: uuid}
+    IdentityMappingSummary:
+      type: object
+      required: [provider, principal_key, status]
+      properties:
+        provider: {type: string, enum: [aws, eks, github, mock]}
+        principal_key: {type: string, description: 'aws: the IAM user resource key.'}
+        status: {type: string, enum: [pending, active, revoked]}
+    IdentityMapping:
+      type: object
+      required: [id, identity_id, provider, principal_key, principal_id, status, verification_method, created_at]
+      properties:
+        id: {type: string, format: uuid}
+        identity_id: {type: string, format: uuid}
+        provider: {type: string, enum: [aws, eks, github, mock]}
+        principal_key: {type: string}
+        principal_id: {type: string, description: 'aws: IAM unique ID (AIDA...); a recreated user does not match.'}
+        status: {type: string, enum: [pending, active, revoked]}
+        verification_method: {type: string}
+        reviewer_id: {type: string, format: uuid}
+        proof_at: {type: string, format: date-time}
+        created_at: {type: string, format: date-time}
+    IdentityMappingPage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/IdentityMapping'}}
+        next_cursor: {type: [string, 'null'], format: uuid}
+    CreateIdentityMapping:
+      type: object
+      additionalProperties: false
+      required: [identity_id, provider, principal_key, reason]
+      description: The principal must be a discovered resource; ambiguity (already mapped either way) is 409.
+      properties:
+        identity_id: {type: string, format: uuid}
+        provider: {type: string, enum: [aws]}
+        principal_key: {type: string, minLength: 1, maxLength: 512}
+        reason: {type: string, minLength: 1, maxLength: 2000}
+    RevokeIdentityMapping:
+      type: object
+      additionalProperties: false
+      required: [reason]
+      properties:
+        reason: {type: string, minLength: 1, maxLength: 2000}
 paths:
   /health/live:
     get:
@@ -672,4 +941,248 @@ paths:
         "400": {$ref: '#/components/responses/BadRequest'}
         "401": {$ref: '#/components/responses/Unauthorized'}
         "404": {$ref: '#/components/responses/NotFound'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/catalog:
+    get:
+      operationId: listCatalog
+      tags: [catalog]
+      summary: Requestable catalog items (policies/data/catalog.json)
+      parameters:
+        - name: beneficiary_id
+          in: query
+          description: Admin only; fills request_edge_key for that identity.
+          schema: {type: string, format: uuid}
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Catalog'}
+        "400": {$ref: '#/components/responses/BadRequest'}
+        "401": {$ref: '#/components/responses/Unauthorized'}
+        "403": {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/resources:
+    get:
+      operationId: listResources
+      tags: [catalog]
+      summary: Discovered resources with their eligibility class (admins also see selection detail)
+      parameters:
+        - {$ref: '#/components/parameters/limit'}
+        - {$ref: '#/components/parameters/before'}
+        - name: provider
+          in: query
+          required: true
+          schema: {type: string, enum: [aws, eks, github, mock]}
+        - name: resource_type
+          in: query
+          schema: {type: string, maxLength: 64}
+        - name: eligibility
+          in: query
+          schema: {type: string, enum: [ELIGIBLE, PROTECTED, STALE, UNKNOWN]}
+        - name: beneficiary_id
+          in: query
+          description: Admin only; fills request_edge_key for that identity.
+          schema: {type: string, format: uuid}
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ResourcePage'}
+        "400": {$ref: '#/components/responses/BadRequest'}
+        "401": {$ref: '#/components/responses/Unauthorized'}
+        "403": {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/iam/policy-analysis:
+    get:
+      operationId: analyzeIAMPolicy
+      tags: [catalog]
+      summary: Static analysis of a custom document or a discovered policy (read-only; no AWS call except the advisory simulator)
+      parameters:
+        - name: account_id
+          in: query
+          required: true
+          schema: {type: string, pattern: '^[0-9]{12}$'}
+        - name: document
+          in: query
+          description: Custom identity-policy JSON (exactly one of document or policy_key).
+          schema: {type: string, maxLength: 20000}
+        - name: policy_key
+          in: query
+          schema: {type: string, maxLength: 512}
+        - name: requested_action
+          in: query
+          schema: {type: array, maxItems: 100, items: {type: string, maxLength: 256}}
+        - name: requested_resource
+          in: query
+          schema: {type: array, maxItems: 100, items: {type: string, maxLength: 2048}}
+        - name: beneficiary_id
+          in: query
+          description: Admin only; edge_key for that identity.
+          schema: {type: string, format: uuid}
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PolicyAnalysis'}
+        "400": {$ref: '#/components/responses/BadRequest'}
+        "401": {$ref: '#/components/responses/Unauthorized'}
+        "403": {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/admin/resources/{id}/selection:
+    post:
+      operationId: selectResource
+      tags: [configuration]
+      summary: Mark a discovered resource MANAGEABLE or EXCLUDED (admin; configuration policy; audited)
+      parameters:
+        - {$ref: '#/components/parameters/id'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/CSRFToken'}
+        - {$ref: '#/components/parameters/CorrelationID'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ResourceSelection'}
+      responses:
+        "202": {$ref: '#/components/responses/Accepted'}
+        "400": {$ref: '#/components/responses/BadRequest'}
+        "401": {$ref: '#/components/responses/Unauthorized'}
+        "403": {$ref: '#/components/responses/Forbidden'}
+        "404": {$ref: '#/components/responses/NotFound'}
+        "409": {$ref: '#/components/responses/Conflict'}
+        "413": {$ref: '#/components/responses/TooLarge'}
+        "429": {$ref: '#/components/responses/RateLimited'}
+        "503": {$ref: '#/components/responses/Unavailable'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/admin/scopes:
+    get:
+      operationId: listScopes
+      tags: [configuration]
+      summary: Approved provider scopes (admin)
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ScopePage'}
+        "400": {$ref: '#/components/responses/BadRequest'}
+        "401": {$ref: '#/components/responses/Unauthorized'}
+        "403": {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      operationId: registerScope
+      tags: [configuration]
+      summary: Register and approve an AWS account scope with its protect tag (admin; configuration policy)
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/CSRFToken'}
+        - {$ref: '#/components/parameters/CorrelationID'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/RegisterScope'}
+      responses:
+        "202": {$ref: '#/components/responses/Accepted'}
+        "400": {$ref: '#/components/responses/BadRequest'}
+        "401": {$ref: '#/components/responses/Unauthorized'}
+        "403": {$ref: '#/components/responses/Forbidden'}
+        "409": {$ref: '#/components/responses/Conflict'}
+        "413": {$ref: '#/components/responses/TooLarge'}
+        "429": {$ref: '#/components/responses/RateLimited'}
+        "503": {$ref: '#/components/responses/Unavailable'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/admin/identities:
+    get:
+      operationId: listIdentities
+      tags: [configuration]
+      summary: Known identities (admin)
+      parameters:
+        - {$ref: '#/components/parameters/limit'}
+        - {$ref: '#/components/parameters/before'}
+        - name: email
+          in: query
+          schema: {type: string, maxLength: 320}
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/IdentityPage'}
+        "400": {$ref: '#/components/responses/BadRequest'}
+        "401": {$ref: '#/components/responses/Unauthorized'}
+        "403": {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/admin/identity-mappings:
+    get:
+      operationId: listIdentityMappings
+      tags: [configuration]
+      summary: Provider principal mappings (admin)
+      parameters:
+        - {$ref: '#/components/parameters/limit'}
+        - {$ref: '#/components/parameters/before'}
+        - name: provider
+          in: query
+          schema: {type: string, enum: [aws, eks, github, mock]}
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/IdentityMappingPage'}
+        "400": {$ref: '#/components/responses/BadRequest'}
+        "401": {$ref: '#/components/responses/Unauthorized'}
+        "403": {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      operationId: createIdentityMapping
+      tags: [configuration]
+      summary: Map an identity to a discovered IAM user (admin-reviewed, unambiguous; ID-003)
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/CSRFToken'}
+        - {$ref: '#/components/parameters/CorrelationID'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CreateIdentityMapping'}
+      responses:
+        "202": {$ref: '#/components/responses/Accepted'}
+        "400": {$ref: '#/components/responses/BadRequest'}
+        "401": {$ref: '#/components/responses/Unauthorized'}
+        "403": {$ref: '#/components/responses/Forbidden'}
+        "409": {$ref: '#/components/responses/Conflict'}
+        "413": {$ref: '#/components/responses/TooLarge'}
+        "429": {$ref: '#/components/responses/RateLimited'}
+        "503": {$ref: '#/components/responses/Unavailable'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/admin/identity-mappings/{id}/revoke:
+    post:
+      operationId: revokeIdentityMapping
+      tags: [configuration]
+      summary: Revoke an identity mapping (admin; new requests for it are refused)
+      parameters:
+        - {$ref: '#/components/parameters/id'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/CSRFToken'}
+        - {$ref: '#/components/parameters/CorrelationID'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/RevokeIdentityMapping'}
+      responses:
+        "202": {$ref: '#/components/responses/Accepted'}
+        "400": {$ref: '#/components/responses/BadRequest'}
+        "401": {$ref: '#/components/responses/Unauthorized'}
+        "403": {$ref: '#/components/responses/Forbidden'}
+        "404": {$ref: '#/components/responses/NotFound'}
+        "409": {$ref: '#/components/responses/Conflict'}
+        "413": {$ref: '#/components/responses/TooLarge'}
+        "429": {$ref: '#/components/responses/RateLimited'}
+        "503": {$ref: '#/components/responses/Unavailable'}
         default: {$ref: '#/components/responses/Error'}

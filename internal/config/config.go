@@ -3,8 +3,8 @@
 // example Jobs.JobTimeout -> LEASEGATE_JOBS_JOB_TIMEOUT); lists are
 // comma-separated; any string may instead come from <NAME>_FILE (secrets).
 // Defaults are safe and validation fails closed: Env defaults to production,
-// and production rejects every dev-only knob, including the mock provider,
-// so Phase 1 cannot start in production by construction.
+// and production rejects every dev-only knob, including the mock provider
+// (production runs with LEASEGATE_PROVIDERS_MODE=none).
 package config
 
 import (
@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -71,8 +72,18 @@ type Config struct {
 		MaxAttempts      int
 	}
 	Providers struct {
-		Mode          string // "mock" only in Phase 1
+		Mode          string // "mock" (dev only) or "none"
 		MockStatePath string
+		// AWS is the IAM provider for one account. Credentials come from the
+		// SDK default chain at runtime, never from LeaseGate configuration.
+		AWS struct {
+			Enabled           bool
+			AccountID, Region string
+			// Endpoint overrides the IAM endpoint for a local LocalStack smoke
+			// test only: dev, loopback, and AllowCustomEndpoint required.
+			Endpoint            string
+			AllowCustomEndpoint bool
+		}
 	}
 	RateLimit struct{ WritesPerActorPerMinute int }
 }
@@ -249,11 +260,12 @@ func (c Config) validate() []error {
 		bad("SESSION_ABSOLUTE_TTL", "must not be below LEASEGATE_SESSION_IDLE_TTL")
 	}
 	switch {
-	case c.Providers.Mode != "mock":
-		bad("PROVIDERS_MODE", `only "mock" exists in Phase 1`)
-	case prod:
+	case c.Providers.Mode != "mock" && c.Providers.Mode != "none":
+		bad("PROVIDERS_MODE", `must be "mock" or "none"`)
+	case prod && c.Providers.Mode == "mock":
 		bad("PROVIDERS_MODE", "mock provider is not allowed in production")
 	}
+	errs = append(errs, c.validateAWS()...)
 	switch c.Directory.Mode {
 	case "google":
 	case "static":
@@ -274,6 +286,36 @@ func (c Config) validate() []error {
 	}
 	if c.Session.InsecureDevCookies && (prod || !loopback(c.PublicURL)) {
 		bad("SESSION_INSECURE_DEV_COOKIES", "allowed only with LEASEGATE_ENV=dev and a loopback public URL")
+	}
+	return errs
+}
+
+var accountRe = regexp.MustCompile(`^[0-9]{12}$`)
+
+func (c Config) validateAWS() []error {
+	a := c.Providers.AWS
+	var errs []error
+	bad := func(name, msg string) { errs = append(errs, fmt.Errorf("LEASEGATE_PROVIDERS_AWS_%s: %s", name, msg)) }
+	if a.AllowCustomEndpoint && c.Env != EnvDev {
+		bad("ALLOW_CUSTOM_ENDPOINT", "dev only (LocalStack smoke tests)")
+	}
+	if a.Endpoint != "" {
+		u, err := url.Parse(a.Endpoint)
+		switch {
+		case !a.AllowCustomEndpoint:
+			bad("ENDPOINT", "requires LEASEGATE_PROVIDERS_AWS_ALLOW_CUSTOM_ENDPOINT=true")
+		case err != nil || !loopback(u):
+			bad("ENDPOINT", "must be a loopback URL")
+		}
+	}
+	if !a.Enabled {
+		return errs
+	}
+	if !accountRe.MatchString(a.AccountID) {
+		bad("ACCOUNT_ID", "12-digit AWS account ID required")
+	}
+	if a.Region == "" {
+		bad("REGION", "required")
 	}
 	return errs
 }

@@ -209,3 +209,43 @@ func TestAuditPseudonymKey(t *testing.T) {
 		t.Errorf("explicit key = %q, %v", c.Session.AuditPseudonymKey, err)
 	}
 }
+
+// The AWS provider: one account, explicit region; a custom endpoint is a
+// dev-only, loopback-only LocalStack knob behind an explicit allow flag.
+func TestAWSProvider(t *testing.T) {
+	aws := func(kv map[string]string) map[string]string {
+		e := dev()
+		e["LEASEGATE_PROVIDERS_AWS_ENABLED"] = "true"
+		e["LEASEGATE_PROVIDERS_AWS_ACCOUNT_ID"] = "111122223333"
+		e["LEASEGATE_PROVIDERS_AWS_REGION"] = "us-east-1"
+		for k, v := range kv {
+			e[k] = v
+		}
+		return e
+	}
+	c, err := config.Load(env(aws(nil)))
+	if err != nil || !c.Providers.AWS.Enabled || c.Providers.AWS.AccountID != "111122223333" || c.Providers.AWS.Region != "us-east-1" {
+		t.Fatalf("%+v %v", c.Providers.AWS, err)
+	}
+	local := map[string]string{"LEASEGATE_PROVIDERS_AWS_ENDPOINT": "http://127.0.0.1:4566", "LEASEGATE_PROVIDERS_AWS_ALLOW_CUSTOM_ENDPOINT": "true"}
+	if c, err := config.Load(env(aws(local))); err != nil || c.Providers.AWS.Endpoint != "http://127.0.0.1:4566" {
+		t.Fatalf("localstack endpoint: %v", err)
+	}
+	for name, kv := range map[string]map[string]string{
+		"bad account":             {"LEASEGATE_PROVIDERS_AWS_ACCOUNT_ID": "1234"},
+		"no region":               {"LEASEGATE_PROVIDERS_AWS_REGION": ""},
+		"endpoint without allow":  {"LEASEGATE_PROVIDERS_AWS_ENDPOINT": "http://127.0.0.1:4566"},
+		"non-loopback endpoint":   {"LEASEGATE_PROVIDERS_AWS_ENDPOINT": "https://iam.example.com", "LEASEGATE_PROVIDERS_AWS_ALLOW_CUSTOM_ENDPOINT": "true"},
+		"custom endpoint in prod": {"LEASEGATE_ENV": "production", "LEASEGATE_PROVIDERS_AWS_ALLOW_CUSTOM_ENDPOINT": "true"},
+	} {
+		if _, err := config.Load(env(aws(kv))); err == nil || !strings.Contains(err.Error(), "LEASEGATE_PROVIDERS_AWS_") {
+			t.Errorf("%s: %v, want a LEASEGATE_PROVIDERS_AWS_* error", name, err)
+		}
+	}
+	// Production runs with the mock disabled (mode none) and AWS enabled.
+	prod := aws(map[string]string{"LEASEGATE_ENV": "production", "LEASEGATE_PUBLIC_URL": "https://leasegate.example.com",
+		"LEASEGATE_PROVIDERS_MODE": "none", "LEASEGATE_SESSION_AUDIT_PSEUDONYM_KEY": strings.Repeat("k", 32)})
+	if _, err := config.Load(env(prod)); err != nil {
+		t.Fatalf("production with AWS: %v", err)
+	}
+}

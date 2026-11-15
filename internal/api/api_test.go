@@ -216,6 +216,8 @@ func TestSmuggledClaimsRejected(t *testing.T) {
 			`{` + good + `,"Edge_Key":"k"}`,
 			`{` + good + `,"edge_key":"other"}`,
 			`{` + good + `,"duration_seconds":"60"}`,
+			// IAM entitlement detail is for provider aws only.
+			`{"provider":"mock","edge_key":"mock/s1/res/a/edge/u1","entitlement":{"kind":"k","permission":"read","iam":{"policy_document":"{}"}},"reason":"r"}`,
 			`{` + good + `} {"x":1}`,
 			`[]`,
 		},

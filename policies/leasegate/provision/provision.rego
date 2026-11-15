@@ -33,6 +33,7 @@ decision := {
 	input.duration_seconds > 0
 	input.duration_seconds <= lib.provider_max_seconds
 	lib.permission_allowed
+	lib.iam_acknowledged
 }
 
 # edge_allowed: a new edge is only written onto an absent one (GH-011, EKS K6b).

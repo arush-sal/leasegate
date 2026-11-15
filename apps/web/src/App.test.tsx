@@ -11,7 +11,8 @@ const json = (status: number, body: unknown) => ({ ok: status < 400, status, jso
 const me = { sub: "u1", email: "a@example.com", roles: ["requester", "approver"], csrf_token: "tok-9" };
 
 function stub(routes: Record<string, unknown>) {
-  const f = vi.fn(async (url: string) => (url in routes ? routes[url] : json(404, {})));
+  const all: Record<string, unknown> = { "/api/v1/grants": json(200, { items: [] }), ...routes };
+  const f = vi.fn(async (url: string) => (url in all ? all[url] : json(404, {})));
   vi.stubGlobal("fetch", f);
   return f;
 }
@@ -112,6 +113,8 @@ it("logout shows progress and disables the button while in flight", async () => 
         ? json(200, { items: [] })
         : url === "/auth/logout"
           ? pending
+          : url === "/api/v1/grants"
+          ? json(200, { items: [] })
           : json(404, {}),
   );
   vi.stubGlobal("fetch", f);
@@ -143,7 +146,9 @@ it("list error offers retry; success clears the error and shows the list", async
         ? ++n === 1
           ? json(500, {})
           : json(200, { items: [{ id: "r1", status: "ACTIVE" }] })
-        : json(404, {}),
+        : url === "/api/v1/grants"
+          ? json(200, { items: [] })
+          : json(404, {}),
   );
   vi.stubGlobal("fetch", f);
   render(<App />);
@@ -151,4 +156,19 @@ it("list error offers retry; success clears the error and shows the list", async
   fireEvent.click(screen.getByRole("button", { name: /retry/i }));
   expect(await screen.findByText("verified active")).toBeInTheDocument();
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+it("IAM navigation: new request, request detail, and admin only for admins", async () => {
+  const mk = (roles: string[]) => ({ ...me, roles, identity_mappings: [] });
+  stub({ "/api/v1/me": json(200, mk(["requester"])), "/api/v1/requests": json(200, { items: [{ id: "r1", status: "PENDING_APPROVAL" }] }) });
+  render(<App />);
+  expect(await screen.findByText("r1")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Admin" })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "New AWS request" }));
+  expect(screen.getByText(/no active aws identity mapping/i)).toBeInTheDocument();
+  cleanup();
+  stub({ "/api/v1/me": json(200, mk(["admin"])), "/api/v1/requests": json(200, { items: [] }) });
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: "Admin" }));
+  expect(screen.getByRole("region", { name: "Scopes" })).toBeInTheDocument();
 });

@@ -13,6 +13,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/iam"
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/arush-sal/leasegate/internal/config"
@@ -22,6 +25,7 @@ import (
 	"github.com/arush-sal/leasegate/internal/observability"
 	"github.com/arush-sal/leasegate/internal/policy"
 	"github.com/arush-sal/leasegate/internal/providers"
+	"github.com/arush-sal/leasegate/internal/providers/awsiam"
 	"github.com/arush-sal/leasegate/internal/providers/mock"
 	"github.com/arush-sal/leasegate/internal/storage/postgres"
 	"github.com/arush-sal/leasegate/internal/storage/postgres/db"
@@ -55,7 +59,8 @@ func worker(args []string, _, stderr io.Writer) int {
 		log.Error("schema not at head; run leasegate migrate", "status", s.String(), "error", err)
 		return 1
 	}
-	g, err := guard.New(postgres.NewGuardStore(db.New(st.Pool)), cfg.Guard.EvidenceTTL, nil)
+	g, err := guard.New(guard.DerivedParents{Store: postgres.NewGuardStore(db.New(st.Pool)), Derive: awsiam.DeriveParents},
+		cfg.Guard.EvidenceTTL, nil)
 	if err != nil {
 		log.Error("guard", "error", err)
 		return 1
@@ -74,7 +79,12 @@ func worker(args []string, _, stderr io.Writer) int {
 		return 1
 	}
 	authz := jobs.PolicyAuthorizer{Store: st, Authz: &policy.Authorizer{Engine: engine, Guard: g, MaxRoleAge: cfg.Policy.MaxRoleAge}}
-	w := &jobs.Worker{Store: st, Providers: providers.Registry{domain.ProviderMock: mock.New(cfg.Providers.MockStatePath)},
+	prov, err := providerRegistry(ctx, cfg)
+	if err != nil {
+		log.Error("providers", "error", err)
+		return 1
+	}
+	w := &jobs.Worker{Store: st, Providers: prov,
 		Guard: g, Authorizer: authz, Metrics: metrics, Log: log,
 		Options: jobs.Options{Grace: cfg.Jobs.Grace, ReconcileEvery: cfg.Jobs.ReconcileEvery, JobTimeout: cfg.Jobs.JobTimeout,
 			RescueAfter: cfg.Jobs.RescueAfter, DiscardedRetention: cfg.Jobs.DiscardedRetention,
@@ -117,6 +127,29 @@ func worker(args []string, _, stderr io.Writer) int {
 		log.Error("metrics shutdown", "error", err)
 	}
 	return code
+}
+
+// providerRegistry builds the enabled adapters. AWS credentials come from the
+// SDK default chain (environment, web identity, instance role); LeaseGate never
+// stores them. A custom endpoint is config-validated as dev + loopback only.
+func providerRegistry(ctx context.Context, cfg config.Config) (providers.Registry, error) {
+	reg := providers.Registry{}
+	if cfg.Providers.Mode == "mock" {
+		reg[domain.ProviderMock] = mock.New(cfg.Providers.MockStatePath)
+	}
+	if a := cfg.Providers.AWS; a.Enabled {
+		ac, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithRegion(a.Region))
+		if err != nil {
+			return nil, fmt.Errorf("aws config: %w", err)
+		}
+		client := iam.NewFromConfig(ac, func(o *iam.Options) {
+			if a.Endpoint != "" {
+				o.BaseEndpoint = aws.String(a.Endpoint)
+			}
+		})
+		reg[domain.ProviderAWS] = awsiam.New(a.AccountID, client)
+	}
+	return reg, nil
 }
 
 // migrationsAtHead is the readiness check that goose and River schemas are current.
