@@ -129,3 +129,41 @@ func TestDiscoveryIssuerMismatch(t *testing.T) {
 		t.Fatal("discovery with non-matching issuer string must fail")
 	}
 }
+
+// A missing or partially stored AuthRequest must never turn the state, nonce
+// or PKCE checks into empty-string comparisons that pass.
+func TestCompleteRejectsIncompleteAuthRequest(t *testing.T) {
+	tests := []struct {
+		name  string
+		mut   func(ar *AuthRequest, m *mockIssuer)
+		state func(ar AuthRequest) string
+	}{
+		{name: "zero AuthRequest, empty state", mut: func(ar *AuthRequest, _ *mockIssuer) { *ar = AuthRequest{} }, state: func(AuthRequest) string { return "" }},
+		{name: "empty stored state, empty callback state", mut: func(ar *AuthRequest, _ *mockIssuer) { ar.State = "" }, state: func(AuthRequest) string { return "" }},
+		{name: "empty nonce, token without nonce", mut: func(ar *AuthRequest, m *mockIssuer) { ar.Nonce = ""; m.NonceOver = sp("") }},
+		{name: "empty verifier", mut: func(ar *AuthRequest, _ *mockIssuer) { ar.Verifier = "" }},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newMockIssuer(t)
+			c := newClient(t, m)
+			ar, err := c.AuthStart()
+			if err != nil {
+				t.Fatal(err)
+			}
+			code := m.Approve(ar.URL)
+			tc.mut(&ar, m)
+			state := ar.State
+			if tc.state != nil {
+				state = tc.state(ar)
+			}
+			id, err := c.Complete(context.Background(), ar, state, code)
+			if err == nil || !strings.Contains(err.Error(), "incomplete auth request") || id != nil {
+				t.Fatalf("want incomplete auth request error, got id=%v err=%v", id, err)
+			}
+			if m.LastForm != nil {
+				t.Fatal("must reject before contacting the token endpoint")
+			}
+		})
+	}
+}

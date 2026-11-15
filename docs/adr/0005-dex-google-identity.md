@@ -51,7 +51,15 @@ Never key identity on email.
 - Basic requester login: email allowlist (no lookup) or verified group. On lookup error a previous
   successful answer younger than `StaleGrace` is used (so a directory outage does not lock out
   everyone); otherwise deny. `StaleGrace=0` disables this.
-- Empty user and group allowlists means domain-only mode (explicit, documented).
+- Empty `AllowedUsers` and `AllowedGroups` deny every requester login (ID-001). Domain-only login
+  requires the explicit opt-in `AllowAnyDomainUser=true` (default false); turning it on relaxes ID-001
+  and needs owner approval. Admin/approver allowlists still grant access, as explicit allows.
+- Requester access is evaluated for privileged users too, so a group admin who is also in a requester
+  group keeps basic login (not admin) within `StaleGrace` during a directory outage.
+- Emails and `hd` must be printable ASCII (no spaces, no bytes >= 0x80); only ASCII is case-folded and
+  list matching is exact after that, so Unicode look-alikes (U+212A Kelvin sign, U+017F long s) never
+  fold onto an allowlisted address or a group lookup key.
+- `Complete` rejects an `AuthRequest` with an empty `State`, `Nonce` or `Verifier` before any network call.
 - Privileges are re-evaluated at decision time, not only at login.
 
 ## Session design (not implemented in Phase 0)
@@ -66,8 +74,9 @@ short-lived pre-login cookie and deleted on use.
 ## Evidence
 
 Mock issuer table tests (`internal/auth/oidc`, `internal/auth/policy`); real Dex smoke
-(`go test -tags dexsmoke`) with `tests/fixtures/dex/config.yaml` on 127.0.0.1:5556: full code flow via the static
-password connector returned subject (Dex-encoded), email, connector `local`, upstream id.
+(`go test -tags dexsmoke`) with `tests/fixtures/dex/config.yaml` (image pinned by digest in the run command) on 127.0.0.1:5556: full code flow via the static
+password connector returned subject (Dex-encoded), email, connector `local`, upstream id. (The smoke test
+checks `oidc` only; `local` is never an allowed connector for `policy`.)
 Sample `deploy/examples/dex/google-connector.yaml` has placeholders only.
 
 ## Open items

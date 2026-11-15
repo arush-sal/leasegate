@@ -18,11 +18,20 @@
 //   - Basic requester login by group: a lookup error may fall back to the last
 //     successful answer if it is younger than StaleGrace (so a directory outage
 //     does not lock out every user); otherwise deny. Requester login by email
-//     allowlist needs no lookup.
+//     allowlist needs no lookup. Requester groups are checked for privileged
+//     users too, so a group admin keeps basic login during an outage.
+//   - Connector pin: the Dex connector (federated_claims.connector_id) must be
+//     in AllowedConnectors. Dex's google connector is the only place Google's
+//     hd is checked, so a login through any other connector is denied.
+//   - Empty AllowedUsers and AllowedGroups deny all requester login unless
+//     AllowAnyDomainUser is explicitly true (ID-001).
+//   - Emails and hd must be printable ASCII; only ASCII is case-folded, so
+//     Unicode look-alikes (U+212A Kelvin, U+017F long s) never match.
 package policy
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -39,15 +48,22 @@ type GroupVerifier interface {
 type Config struct {
 	AllowedDomains []string // required: email domain (and hd, if present) must match
 	RequireHD      bool     // deny when the issuer did not forward a Google hd claim
-	AllowedUsers   []string // requester login by email
-	AllowedGroups  []string // requester login by verified group
-	AdminUsers     []string
-	AdminGroups    []string
-	ApproverUsers  []string
-	ApproverGroups []string
-	CacheTTL       time.Duration // default 60s
-	StaleGrace     time.Duration // requester-only stale fallback; default 0 = none
-	Now            func() time.Time
+	// AllowedConnectors is required: Dex connector ids (exact match) whose
+	// logins are accepted, e.g. ["google"]. Empty denies every login.
+	AllowedConnectors []string
+	// AllowAnyDomainUser, when true and AllowedUsers and AllowedGroups are both
+	// empty, lets any verified account in AllowedDomains log in as requester.
+	// Default false: empty allowlists deny all (fail closed, ID-001).
+	AllowAnyDomainUser bool
+	AllowedUsers       []string // requester login by email
+	AllowedGroups      []string // requester login by verified group
+	AdminUsers         []string
+	AdminGroups        []string
+	ApproverUsers      []string
+	ApproverGroups     []string
+	CacheTTL           time.Duration // default 60s
+	StaleGrace         time.Duration // requester-only stale fallback; default 0 = none
+	Now                func() time.Time
 }
 
 // Decision is the outcome of evaluating an identity against the policy.
@@ -72,7 +88,16 @@ type entry struct {
 }
 
 // New returns a Policy, defaulting CacheTTL to one minute and Now to time.Now.
+// Domain, user and group lists are trimmed and lowercased once here.
 func New(cfg Config, gv GroupVerifier) *Policy {
+	for _, l := range []*[]string{&cfg.AllowedDomains, &cfg.AllowedUsers, &cfg.AllowedGroups,
+		&cfg.AdminUsers, &cfg.AdminGroups, &cfg.ApproverUsers, &cfg.ApproverGroups} {
+		n := make([]string, len(*l))
+		for i, x := range *l {
+			n[i] = strings.ToLower(strings.TrimSpace(x))
+		}
+		*l = n
+	}
 	if cfg.CacheTTL <= 0 {
 		cfg.CacheTTL = time.Minute
 	}
@@ -84,16 +109,21 @@ func New(cfg Config, gv GroupVerifier) *Policy {
 
 // Evaluate applies the domain, hosted-domain and user/group rules to id.
 func (p *Policy) Evaluate(ctx context.Context, id *oidc.Identity) Decision {
-	email := strings.ToLower(strings.TrimSpace(id.Email))
+	if id.Connector == "" || !slices.Contains(p.cfg.AllowedConnectors, id.Connector) {
+		return Decision{Reason: "connector not allowed"}
+	}
+	email, ok := asciiLower(id.Email)
 	at := strings.LastIndexByte(email, '@')
-	if at < 1 || strings.Count(email, "@") != 1 {
+	if !ok || at < 1 || strings.Count(email, "@") != 1 {
 		return Decision{Reason: "malformed email"}
 	}
-	if !contains(p.cfg.AllowedDomains, email[at+1:]) {
+	if !slices.Contains(p.cfg.AllowedDomains, email[at+1:]) {
 		return Decision{Reason: "email domain not allowed"}
 	}
-	if hd := strings.ToLower(id.HostedDomain); hd != "" {
-		if !contains(p.cfg.AllowedDomains, hd) {
+	if hd, ok := asciiLower(id.HostedDomain); !ok {
+		return Decision{Reason: "malformed hosted domain"}
+	} else if hd != "" {
+		if !slices.Contains(p.cfg.AllowedDomains, hd) {
 			return Decision{Reason: "hosted domain not allowed"}
 		}
 	} else if p.cfg.RequireHD {
@@ -101,26 +131,40 @@ func (p *Policy) Evaluate(ctx context.Context, id *oidc.Identity) Decision {
 	}
 
 	d := Decision{}
-	d.Admin = contains(p.cfg.AdminUsers, email) || p.anyGroup(ctx, p.cfg.AdminGroups, email, false)
-	d.Approver = contains(p.cfg.ApproverUsers, email) || p.anyGroup(ctx, p.cfg.ApproverGroups, email, false)
+	d.Admin = slices.Contains(p.cfg.AdminUsers, email) || p.anyGroup(ctx, p.cfg.AdminGroups, email, false)
+	d.Approver = slices.Contains(p.cfg.ApproverUsers, email) || p.anyGroup(ctx, p.cfg.ApproverGroups, email, false)
+	// Requester access is evaluated even for privileged users so the requester
+	// group cache is warm and stale fallback covers them during an outage.
 	switch {
-	case d.Admin || d.Approver:
-		d.Allowed, d.Reason = true, "privileged role"
-	case len(p.cfg.AllowedUsers) == 0 && len(p.cfg.AllowedGroups) == 0:
-		d.Allowed, d.Reason = true, "domain-only mode"
-	case contains(p.cfg.AllowedUsers, email):
+	case slices.Contains(p.cfg.AllowedUsers, email):
 		d.Allowed, d.Reason = true, "user allowlist"
 	case p.anyGroup(ctx, p.cfg.AllowedGroups, email, true):
 		d.Allowed, d.Reason = true, "requester group"
+	case len(p.cfg.AllowedUsers) == 0 && len(p.cfg.AllowedGroups) == 0 && p.cfg.AllowAnyDomainUser:
+		d.Allowed, d.Reason = true, "domain-only mode (AllowAnyDomainUser)"
 	default:
 		d.Reason = "not allowlisted and not in an allowed group"
+	}
+	if d.Admin || d.Approver {
+		d.Allowed, d.Reason = true, "privileged role"
 	}
 	return d
 }
 
+// asciiLower lowercases s, reporting false if s has any byte outside
+// printable ASCII (0x21-0x7e). "" is valid.
+func asciiLower(s string) (string, bool) {
+	for i := 0; i < len(s); i++ {
+		if s[i] <= ' ' || s[i] >= 0x7f {
+			return "", false
+		}
+	}
+	return strings.ToLower(s), true // ASCII-only input: ToLower maps A-Z only
+}
+
 func (p *Policy) anyGroup(ctx context.Context, groups []string, email string, staleOK bool) bool {
 	for _, g := range groups {
-		if p.isMember(ctx, strings.ToLower(g), email, staleOK) {
+		if p.isMember(ctx, g, email, staleOK) {
 			return true
 		}
 	}
@@ -145,13 +189,4 @@ func (p *Policy) isMember(ctx context.Context, group, email string, staleOK bool
 	p.c[key] = entry{m, now} // ponytail: unbounded map, add eviction when user count is large
 	p.mu.Unlock()
 	return m
-}
-
-func contains(list []string, v string) bool {
-	for _, x := range list {
-		if strings.EqualFold(strings.TrimSpace(x), v) {
-			return true
-		}
-	}
-	return false
 }
