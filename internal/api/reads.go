@@ -85,6 +85,28 @@ func (s *server) listAudit(w http.ResponseWriter, r *http.Request, _ session.Pri
 		}
 		arg.EntityID = &id
 	}
+	if v := qs.Get("actor_id"); v != "" {
+		id, err := uuid.Parse(v)
+		if err != nil {
+			return errf(http.StatusBadRequest, domain.ErrCodeInvalidRequest, "actor_id must be a UUID")
+		}
+		arg.ActorID = &id
+	}
+	if a := qs.Get("action"); a != "" {
+		if len(a) > 128 {
+			return errf(http.StatusBadRequest, domain.ErrCodeInvalidRequest, "action too long")
+		}
+		arg.Action = &a
+	}
+	for name, dst := range map[string]**time.Time{"since": &arg.Since, "until": &arg.Until} {
+		if v := qs.Get(name); v != "" {
+			at, err := time.Parse(time.RFC3339, v)
+			if err != nil {
+				return errf(http.StatusBadRequest, domain.ErrCodeInvalidRequest, "%s must be an RFC 3339 time", name)
+			}
+			*dst = &at
+		}
+	}
 	rows, err := db.New(s.d.Store.Pool).ListAuditPage(r.Context(), arg)
 	if err != nil {
 		return err

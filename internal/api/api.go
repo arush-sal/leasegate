@@ -85,6 +85,11 @@ type Deps struct {
 	// and CSRF layers; it authenticates every call itself (signature or shared
 	// secret). Nil answers 401 NOT_AUTHORIZED.
 	Integrations http.Handler
+	// Phase 5 (workstream A).
+	PublicURL          string        // portal base URL for channel links (no trailing slash)
+	ApprovalTimeout    time.Duration // FLOW-002 PENDING_APPROVAL deadline; <= 0 means 24h
+	EmergencyMaxPerDay int           // FLOW-004 emergency grants per beneficiary per 24 h; <= 0 means 3
+	AdminConfig        AdminConfig   // GET /admin/config: non-secret effective configuration
 }
 
 // Route is one served method + pattern (OpenAPI contract test).
@@ -175,27 +180,7 @@ type server struct {
 
 // New returns the /api/ handler. Unknown /api paths are a JSON 404.
 func New(d Deps) http.Handler {
-	if d.Now == nil {
-		d.Now = time.Now
-	}
-	if d.Logger == nil {
-		d.Logger = slog.New(slog.DiscardHandler)
-	}
-	if d.DefaultDuration <= 0 {
-		d.DefaultDuration = 6 * time.Hour
-	}
-	if d.WritesPerMinute <= 0 {
-		d.WritesPerMinute = 30
-	}
-	if d.EvidenceTTL <= 0 {
-		d.EvidenceTTL = 24 * time.Hour
-	}
-	if d.BuildReview == nil {
-		d.BuildReview = awsiam.BuildReview
-	}
-	if d.GitHubLink == nil {
-		d.GitHubLink, _ = config.LoadGitHubLink(os.Getenv) // invalid configuration stays unavailable
-	}
+	d = withDefaults(d)
 	s := &server{d: d, limiter: newLimiter(d.WritesPerMinute)}
 	cop := http.NewCrossOriginProtection()
 	mux := http.NewServeMux()
@@ -219,6 +204,37 @@ func New(d Deps) http.Handler {
 		s.fail(w, r, errf(http.StatusNotFound, domain.ErrCodeNotFound, "no such API route"))
 	})
 	return observability.Correlate(mux)
+}
+
+func withDefaults(d Deps) Deps {
+	if d.Now == nil {
+		d.Now = time.Now
+	}
+	if d.Logger == nil {
+		d.Logger = slog.New(slog.DiscardHandler)
+	}
+	if d.DefaultDuration <= 0 {
+		d.DefaultDuration = 6 * time.Hour
+	}
+	if d.WritesPerMinute <= 0 {
+		d.WritesPerMinute = 30
+	}
+	if d.EvidenceTTL <= 0 {
+		d.EvidenceTTL = 24 * time.Hour
+	}
+	if d.BuildReview == nil {
+		d.BuildReview = awsiam.BuildReview
+	}
+	if d.GitHubLink == nil {
+		d.GitHubLink, _ = config.LoadGitHubLink(os.Getenv) // invalid configuration stays unavailable
+	}
+	if d.ApprovalTimeout <= 0 {
+		d.ApprovalTimeout = 24 * time.Hour
+	}
+	if d.EmergencyMaxPerDay <= 0 {
+		d.EmergencyMaxPerDay = 3
+	}
+	return d
 }
 
 func (s *server) wrap(rt route) http.Handler {

@@ -24,6 +24,7 @@ import (
 	"github.com/arush-sal/leasegate/internal/domain"
 	"github.com/arush-sal/leasegate/internal/guard"
 	"github.com/arush-sal/leasegate/internal/jobs"
+	"github.com/arush-sal/leasegate/internal/notify/email"
 	"github.com/arush-sal/leasegate/internal/observability"
 	"github.com/arush-sal/leasegate/internal/policy"
 	"github.com/arush-sal/leasegate/internal/providers"
@@ -92,8 +93,12 @@ func worker(args []string, _, stderr io.Writer) int {
 		Guard: g, Authorizer: authz, Metrics: metrics, Log: log,
 		Options: jobs.Options{Grace: cfg.Jobs.Grace, ReconcileEvery: cfg.Jobs.ReconcileEvery, JobTimeout: cfg.Jobs.JobTimeout,
 			RescueAfter: cfg.Jobs.RescueAfter, DiscardedRetention: cfg.Jobs.DiscardedRetention,
-			VerifyTimeout: cfg.Jobs.VerifyTimeout, MaxWorkers: cfg.Jobs.MaxWorkers}}
-	d := &jobs.Dispatcher{Store: st, Lease: cfg.Outbox.Lease, MaxAttempts: cfg.Outbox.MaxAttempts, Log: log}
+			VerifyTimeout: cfg.Jobs.VerifyTimeout, MaxWorkers: cfg.Jobs.MaxWorkers, ApprovalReminderEvery: cfg.Approval.ReminderEvery}}
+	d := &jobs.Dispatcher{Store: st, Lease: cfg.Outbox.Lease, MaxAttempts: cfg.Outbox.MaxAttempts, Log: log,
+		PublicURL: cfg.PublicURL.String()}
+	if m := cfg.Email; m.Enabled { // SMTP credentials stay in the worker
+		d.Sinks = append(d.Sinks, &email.Sink{Addr: m.SMTPAddr, From: m.From, Username: m.Username, Password: m.Password, StartTLS: m.StartTLS})
+	}
 
 	health := observability.NewHealth(map[string]observability.Check{
 		"database":   st.Pool.Ping,

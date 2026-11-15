@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -14,6 +15,7 @@ import (
 	"github.com/arush-sal/leasegate/internal/audit"
 	"github.com/arush-sal/leasegate/internal/auth/session"
 	"github.com/arush-sal/leasegate/internal/domain"
+	"github.com/arush-sal/leasegate/internal/guard"
 	"github.com/arush-sal/leasegate/internal/iampolicy"
 	"github.com/arush-sal/leasegate/internal/jobs"
 	"github.com/arush-sal/leasegate/internal/policy"
@@ -131,52 +133,85 @@ func (s *server) create(w http.ResponseWriter, r *http.Request, p session.Princi
 	if err != nil {
 		return err
 	}
-	if err := b.validate(); err != nil {
+	typ := "request.create"
+	if emergency {
+		typ = "emergency.create"
+	}
+	acc, err := s.submit(r.Context(), p, newOp(r, p, typ, raw), b, emergency)
+	return respond(w, acc, err)
+}
+
+// respond writes an accepted write's 202.
+func respond(w http.ResponseWriter, acc accepted, err error) error {
+	if err != nil {
 		return err
 	}
-	action, kind, typ := policy.ActionRequestCreate, domain.ActorUser, "request.create"
+	writeJSON(w, http.StatusAccepted, acc)
+	return nil
+}
+
+// submit is the request create path shared by the portal and channels.Core.
+func (s *server) submit(ctx context.Context, p session.Principal, o op, b createBody, emergency bool) (accepted, error) {
+	if err := b.validate(); err != nil {
+		return accepted{}, err
+	}
+	action, kind, typ := policy.ActionRequestCreate, domain.ActorUser, o.typ
 	duration := int64(s.d.DefaultDuration.Seconds())
 	if emergency {
-		action, kind, typ, duration = policy.ActionEmergencyCreate, domain.ActorAdmin, "emergency.create", 3600
+		action, kind, duration = policy.ActionEmergencyCreate, domain.ActorAdmin, 3600
+	}
+	if o.extends != nil {
+		action = policy.ActionExtensionCreate
 	}
 	if b.DurationSeconds != nil {
 		duration = *b.DurationSeconds
 	}
-	ctx := r.Context()
-	o := newOp(r, p, typ, raw)
-	if done, err := s.replay(ctx, w, o); done || err != nil {
-		return err
+	if acc, done, err := s.replayed(ctx, o); done || err != nil {
+		return acc, err
 	}
 	benID, ben, err := s.beneficiary(ctx, p, b.BeneficiaryID)
 	if err != nil {
-		return err
+		return accepted{}, err
 	}
 	keys, err := s.scopeKeys(ctx, b.Provider, b.EdgeKey)
 	if err != nil {
-		return err
+		return accepted{}, err
 	}
 	var iam *policy.IAMContext
 	if isAWS(b.Provider) {
 		rv, err := s.iamReview(ctx, db.New(s.d.Store.Pool), b.EdgeKey, domain.Entitlement(b.Entitlement), benID)
 		if err != nil {
-			return err
+			return accepted{}, err
 		}
 		iam = &policy.IAMContext{Review: rv}
 	}
 	if isEKS(b.Provider) {
 		if _, err := s.eksCheck(ctx, db.New(s.d.Store.Pool), b.EdgeKey, domain.Entitlement(b.Entitlement), benID); err != nil {
-			return err
+			return accepted{}, err
 		}
 	}
 	if isGitHub(b.Provider) {
 		if _, err := s.githubCheck(ctx, db.New(s.d.Store.Pool), b.EdgeKey, domain.Entitlement(b.Entitlement), benID); err != nil {
-			return err
+			return accepted{}, err
+		}
+	}
+	recent := 0
+	if emergency {
+		if err := s.checkTemplate(ctx, b, benID); err != nil {
+			return accepted{}, err
+		}
+		if recent, err = s.recentEmergencies(ctx, db.New(s.d.Store.Pool), benID); err != nil {
+			return accepted{}, err
 		}
 	}
 	d, err := s.d.Authz.Authorize(ctx, p.Actor(), policy.Request{Action: action, Provider: b.Provider, ResourceKeys: keys,
-		EdgeKey: b.EdgeKey, Entitlement: b.Entitlement, DurationSeconds: duration, Reason: b.Reason, Beneficiary: ben, IAM: iam})
+		EdgeKey: b.EdgeKey, Entitlement: b.Entitlement, DurationSeconds: duration, Reason: b.Reason, Beneficiary: ben, IAM: iam,
+		EmergencyRecent: recent})
+	if emergency { // FLOW-004 Go cap, independent of OPA
+		err = errors.Join(err, guard.CheckEmergency(time.Duration(duration)*time.Second, recent, s.d.EmergencyMaxPerDay))
+	}
 	if err != nil {
-		return s.denied(ctx, o, p, kind, d, err, "identity", p.IdentityID, typ)
+		return accepted{}, s.denied(ctx, o, p, kind, d, err, "identity", p.IdentityID, typ)
 	}
 	keys = d.Input.Resource.ResourceKeys // canonical, as the guard saw them
 	status := domain.RequestPendingApproval
@@ -184,7 +219,19 @@ func (s *server) create(w http.ResponseWriter, r *http.Request, p session.Princi
 		status = domain.RequestApproved
 	}
 	ent := domain.Entitlement(b.Entitlement)
-	return s.commit(ctx, w, o, func(ctx context.Context, tx pgx.Tx, q *db.Queries) (accepted, error) {
+	return s.commitAcc(ctx, o, func(ctx context.Context, tx pgx.Tx, q *db.Queries) (accepted, error) {
+		if emergency { // recount under the beneficiary lock: concurrent emergencies cannot both pass the cap
+			if _, err := q.LockIdentity(ctx, benID); err != nil {
+				return accepted{}, err
+			}
+			n, err := s.recentEmergencies(ctx, q, benID)
+			if err != nil {
+				return accepted{}, err
+			}
+			if err := guard.CheckEmergency(time.Duration(duration)*time.Second, n, s.d.EmergencyMaxPerDay); err != nil {
+				return accepted{}, err
+			}
+		}
 		rec := d.Record(&p.IdentityID, nil)
 		if err := audit.RecordDecision(ctx, q, rec); err != nil {
 			return accepted{}, err
@@ -194,14 +241,21 @@ func (s *server) create(w http.ResponseWriter, r *http.Request, p session.Princi
 			return accepted{}, err
 		}
 		approvers := []string{}
+		var deadline *time.Time
 		if status == domain.RequestPendingApproval {
 			approvers = nonNil(d.RequiredApprovers)
+			deadline = ptrTo(s.d.Now().Add(s.d.ApprovalTimeout)) // FLOW-002: TIMED_OUT by the approval sweep
+		}
+		var template *string
+		if b.TemplateID != "" {
+			template = &b.TemplateID
 		}
 		req, err := q.InsertRequest(ctx, db.InsertRequestParams{
-			RequesterID: p.IdentityID, BeneficiaryID: benID, SourceChannel: "web", Provider: b.Provider, EdgeKey: b.EdgeKey,
+			RequesterID: p.IdentityID, BeneficiaryID: benID, SourceChannel: o.sourceChannel(), ExternalEventID: o.externalID, Provider: b.Provider, EdgeKey: b.EdgeKey,
 			Entitlement: entJSON, ScopeHash: scopeHash(b.Provider, b.EdgeKey, keys, ent, benID, duration),
 			DurationSeconds: duration, Reason: b.Reason, Emergency: emergency, Status: string(status),
-			RequiredApprovers: approvers, DecisionID: &rec.ID,
+			RequiredApprovers: approvers, DecisionID: &rec.ID, ApprovalExpiresAt: deadline, ExtendsGrantID: o.extends,
+			TemplateID: template,
 		})
 		if err != nil {
 			return accepted{}, err
@@ -209,6 +263,9 @@ func (s *server) create(w http.ResponseWriter, r *http.Request, p session.Princi
 		e := s.event(o, p, kind, "request", req.ID, "request.created")
 		if emergency {
 			e.Action = "request.emergency_created"
+		}
+		if o.extends != nil {
+			e.Action = "request.extension_created"
 		}
 		e.After, e.DecisionID, e.Reason = viewRequest(req), &rec.ID, b.Reason
 		if _, err := audit.Append(ctx, q, e); err != nil {
@@ -232,6 +289,35 @@ func (s *server) create(w http.ResponseWriter, r *http.Request, p session.Princi
 			Payload: map[string]any{"request_id": req.ID, "status": req.Status, "required_approvers": approvers, "emergency": emergency}})
 		return acc, err
 	})
+}
+
+func (s *server) recentEmergencies(ctx context.Context, q *db.Queries, beneficiary uuid.UUID) (int, error) {
+	n, err := q.CountRecentEmergency(ctx, db.CountRecentEmergencyParams{BeneficiaryID: beneficiary, Since: s.d.Now().Add(-24 * time.Hour)})
+	return int(n), err
+}
+
+// checkTemplate: a template_id must name an emergency catalog template
+// whose request edge for the beneficiary is exactly the requested one.
+// ponytail: template_id stays optional for edges outside the aws catalog (mock, github).
+func (s *server) checkTemplate(ctx context.Context, b createBody, beneficiary uuid.UUID) error {
+	if b.TemplateID == "" {
+		return nil
+	}
+	bad := errf(http.StatusBadRequest, domain.ErrCodeInvalidRequest, "template_id must name an emergency template for this edge")
+	i := slices.IndexFunc(s.d.Catalog, func(it CatalogItem) bool { return it.ID == b.TemplateID && it.Emergency })
+	if i < 0 {
+		return bad
+	}
+	it := s.d.Catalog[i]
+	user, err := awsPrincipal(ctx, db.New(s.d.Store.Pool), beneficiary)
+	if err != nil {
+		return err
+	}
+	edge, ent, ok := iamRequestEdge(it.TargetKey, user)
+	if !ok || it.Provider != b.Provider || edge != b.EdgeKey || ent.Kind != b.Entitlement.Kind || ent.Permission != b.Entitlement.Permission {
+		return bad
+	}
+	return nil
 }
 
 // startGrant inserts the PLANNED grant for an approved request with its
@@ -390,50 +476,61 @@ func (s *server) decideRequest(w http.ResponseWriter, r *http.Request, p session
 	if err != nil {
 		return err
 	}
-	ev, typ, decision, audited := domain.EventApprove, "request.approve", "APPROVE", "request.approved"
+	acc, err := s.decide(r.Context(), p, newOp(r, p, decisionType(action), raw), id, b, action)
+	return respond(w, acc, err)
+}
+
+func decisionType(action policy.Action) string {
 	if action == policy.ActionApprovalReject {
-		ev, typ, decision, audited = domain.EventReject, "request.reject", "REJECT", "request.rejected"
+		return "request.reject"
+	}
+	return "request.approve"
+}
+
+// decide is the approve/reject path shared by the portal and channels.Core.
+func (s *server) decide(ctx context.Context, p session.Principal, o op, id uuid.UUID, b decisionBody, action policy.Action) (accepted, error) {
+	ev, typ, decision, audited := domain.EventApprove, o.typ, "APPROVE", "request.approved"
+	if action == policy.ActionApprovalReject {
+		ev, decision, audited = domain.EventReject, "REJECT", "request.rejected"
 		if strings.TrimSpace(b.Reason) == "" { // FLOW-002: the requester must see why
-			return errf(http.StatusBadRequest, domain.ErrCodeInvalidRequest, "a rejection reason is required")
+			return accepted{}, errf(http.StatusBadRequest, domain.ErrCodeInvalidRequest, "a rejection reason is required")
 		}
 	}
 	if b.ApprovedDurationSeconds < 0 {
-		return errf(http.StatusBadRequest, domain.ErrCodeInvalidRequest, "approved_duration_seconds must be positive")
+		return accepted{}, errf(http.StatusBadRequest, domain.ErrCodeInvalidRequest, "approved_duration_seconds must be positive")
 	}
-	ctx := r.Context()
-	o := newOp(r, p, typ, raw)
-	if done, err := s.replay(ctx, w, o); done || err != nil {
-		return err
+	if acc, done, err := s.replayed(ctx, o); done || err != nil {
+		return acc, err
 	}
 	req, err := s.visibleRequest(ctx, p, id)
 	if err != nil {
-		return err
+		return accepted{}, err
 	}
 	if err := precheck(req.Version, b.Version, func() error {
 		_, err := domain.NextRequest(domain.RequestState(req.Status), ev, domain.ActorUser)
 		return err
 	}); err != nil {
-		return err
+		return accepted{}, err
 	}
 	requesterSub, err := s.subject(ctx, req.RequesterID)
 	if err != nil {
-		return err
+		return accepted{}, err
 	}
 	beneficiarySub, err := s.subject(ctx, req.BeneficiaryID)
 	if err != nil {
-		return err
+		return accepted{}, err
 	}
 	keys, err := s.scopeKeys(ctx, req.Provider, req.EdgeKey)
 	if err != nil {
-		return err
+		return accepted{}, err
 	}
 	var ent domain.Entitlement
 	if err := json.Unmarshal(req.Entitlement, &ent); err != nil {
-		return err
+		return accepted{}, err
 	}
 	// Approval must not silently widen the request: the canonical scope must still hash the same.
 	if scopeHash(req.Provider, req.EdgeKey, keys, ent, req.BeneficiaryID, req.DurationSeconds) != req.ScopeHash {
-		return errf(http.StatusConflict, domain.ErrCodeConcurrentStateChanged, "the requested scope changed since submission; resubmit")
+		return accepted{}, errf(http.StatusConflict, domain.ErrCodeConcurrentStateChanged, "the requested scope changed since submission; resubmit")
 	}
 	approved := b.ApprovedDurationSeconds
 	if approved == 0 {
@@ -445,34 +542,34 @@ func (s *server) decideRequest(w http.ResponseWriter, r *http.Request, p session
 	if isAWS(req.Provider) && action == policy.ActionApprovalApprove {
 		rv, err := s.iamReview(ctx, db.New(s.d.Store.Pool), req.EdgeKey, ent, req.BeneficiaryID)
 		if err != nil {
-			return err
+			return accepted{}, err
 		}
 		acked := b.AcknowledgedReviewDigest != "" && b.AcknowledgedReviewDigest == rv.Digest
 		if (b.AcknowledgedReviewDigest != "" && !acked) || (rv.RequiresAck && !acked) {
-			return errf(http.StatusConflict, domain.ErrCodeBroaderScopeRequiresAck,
+			return accepted{}, errf(http.StatusConflict, domain.ErrCodeBroaderScopeRequiresAck,
 				"acknowledge the current IAM review (acknowledged_review_digest = %s)", rv.Digest)
 		}
 		iam = &policy.IAMContext{Review: rv, Acknowledged: acked && rv.RequiresAck}
 	} else if b.AcknowledgedReviewDigest != "" && (!isGitHub(req.Provider) || action != policy.ActionApprovalApprove) {
-		return errf(http.StatusBadRequest, domain.ErrCodeInvalidRequest, "acknowledged_review_digest is only for approving an aws or github request")
+		return accepted{}, errf(http.StatusBadRequest, domain.ErrCodeInvalidRequest, "acknowledged_review_digest is only for approving an aws or github request")
 	}
 	// An eks approval re-runs the hard checks: the allowlist, mapping or
 	// observed associations may have changed since submission.
 	if isEKS(req.Provider) && action == policy.ActionApprovalApprove {
 		if _, err := s.eksCheck(ctx, db.New(s.d.Store.Pool), req.EdgeKey, ent, req.BeneficiaryID); err != nil {
-			return err
+			return accepted{}, err
 		}
 	}
 	var githubRV *githubReview
 	if isGitHub(req.Provider) && action == policy.ActionApprovalApprove {
 		rv, err := s.githubCheck(ctx, db.New(s.d.Store.Pool), req.EdgeKey, ent, req.BeneficiaryID)
 		if err != nil {
-			return err
+			return accepted{}, err
 		}
 		githubRV = &rv
 		acked := b.AcknowledgedReviewDigest != "" && b.AcknowledgedReviewDigest == rv.Digest
 		if (b.AcknowledgedReviewDigest != "" && !acked) || (rv.RequiresAck && !acked) {
-			return errf(http.StatusConflict, domain.ErrCodeBroaderScopeRequiresAck, "acknowledge the current GitHub review (acknowledged_review_digest = %s)", rv.Digest)
+			return accepted{}, errf(http.StatusConflict, domain.ErrCodeBroaderScopeRequiresAck, "acknowledge the current GitHub review (acknowledged_review_digest = %s)", rv.Digest)
 		}
 	}
 	d, err := s.d.Authz.AuthorizeApproval(ctx, p.Actor(), policy.Approval{
@@ -482,9 +579,9 @@ func (s *server) decideRequest(w http.ResponseWriter, r *http.Request, p session
 		Reason: b.Reason, IAM: iam,
 	})
 	if err != nil {
-		return s.denied(ctx, o, p, domain.ActorUser, d, err, "request", req.ID, typ)
+		return accepted{}, s.denied(ctx, o, p, domain.ActorUser, d, err, "request", req.ID, typ)
 	}
-	return s.commit(ctx, w, o, func(ctx context.Context, tx pgx.Tx, q *db.Queries) (accepted, error) {
+	return s.commitAcc(ctx, o, func(ctx context.Context, tx pgx.Tx, q *db.Queries) (accepted, error) {
 		cur, err := q.GetRequestForUpdate(ctx, req.ID)
 		if err != nil {
 			return accepted{}, err

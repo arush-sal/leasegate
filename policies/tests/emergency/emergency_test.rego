@@ -72,3 +72,31 @@ test_verified_broker_owned_edge_denied if {
 	)
 	not emergency.decision.allow with input as f
 }
+
+# FLOW-004: at most limits.emergency_max_per_day emergency grants per beneficiary per 24 h.
+test_daily_cap if {
+	f := data.fixtures.allow.emergency.admin_one_hour
+	emergency.decision.allow with input as object.union(f, {"emergency": {"recent_count": 2}})
+	not emergency.decision.allow with input as object.union(f, {"emergency": {"recent_count": 3}})
+	not emergency.decision.allow with input as object.remove(f, {"emergency"})
+}
+
+test_missing_daily_cap_data_denied if {
+	missing := object.remove(data.data.limits, {"emergency_max_per_day"})
+	f := data.fixtures.allow.emergency.admin_one_hour
+	not emergency.decision.allow with input as f with data.data.limits as missing
+}
+
+# FLOW-004 emergency templates are aws catalog items: aws is allowed within its permission map.
+test_aws_template_allowed if {
+	review := {"requires_ack": false, "digest": "sha256:x", "trust": null, "analyses": []}
+	edge := "aws/111122223333/iam/group-member/devs/bob"
+	f := object.union(data.fixtures.allow.emergency.admin_one_hour, {
+		"resource": {"provider": "aws", "resource_keys": ["aws/111122223333/iam/group/devs"], "edge_key": edge},
+		"entitlement": {"kind": "iam_group_member", "permission": "member"},
+		"iam": {"acknowledged": false, "review": review},
+	})
+	emergency.decision.allow with input as f
+	attach := {"entitlement": {"kind": "iam_group_member", "permission": "attach"}}
+	not emergency.decision.allow with input as object.union(f, attach)
+}

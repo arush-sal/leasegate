@@ -23,11 +23,12 @@ input_keys := {
 	"duration_seconds", "reason", "ownership", "context", "iam",
 }
 
-# valid_input holds only for a well-typed input of input_schema_version without unknown top-level keys.
+# valid_input holds only for a well-typed input of input_schema_version without unknown top-level keys
+# ("emergency" is the optional emergency.create context).
 # Go builds the input from trusted server-side values; this is defense in depth.
 valid_input if {
 	input.schema_version == input_schema_version
-	object.keys(input) == input_keys
+	object.keys(input) - {"emergency"} == input_keys
 	is_string(input.actor.google_sub)
 	is_array(input.actor.roles)
 	is_array(input.actor.groups)

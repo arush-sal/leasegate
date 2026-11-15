@@ -1,6 +1,6 @@
 # METADATA
 # title: Request creation policy
-# description: Decides request.create. Deny by default; Go hard guards still apply after allow.
+# description: Decides request.create and extension.create. Deny by default; Go hard guards still apply after allow.
 package leasegate.request
 
 import data.leasegate.lib
@@ -25,12 +25,24 @@ decision := {
 	"reasons": ["requested entitlement is allowed"],
 } if {
 	lib.valid_input
-	input.action == "request.create"
 	lib.has_role("requester")
 	lib.terraform_non_tf
-	lib.edge_absent
+	edge_allowed
 	lib.beneficiary_allowed
 	input.duration_seconds > 0
 	input.duration_seconds <= lib.provider_max_seconds
 	lib.permission_allowed
+}
+
+# A new request writes onto an absent edge only. An extension (FLOW-003) is a
+# new approved request that shares the grant's exact verified broker-owned
+# assignment with no provider write (T-05); Go proves the share.
+edge_allowed if {
+	input.action == "request.create"
+	lib.edge_absent
+}
+
+edge_allowed if {
+	input.action == "extension.create"
+	input.ownership.provider_edge == "BROKER_OWNED_VERIFIED"
 }

@@ -50,6 +50,7 @@ var (
 	ErrOwnershipUnknown   = errors.New("guard: Terraform ownership unknown or missing")
 	ErrEvidenceStale      = errors.New("guard: ownership evidence is stale; refresh required")
 	ErrEmergencyCap       = errors.New("guard: emergency duration exceeds 3600 seconds")
+	ErrEmergencyDailyCap  = errors.New("guard: emergency grant count for the beneficiary reached the daily cap")
 	ErrReasonRequired     = errors.New("guard: reason required")
 	ErrUnsafeRevocation   = errors.New("guard: edge is not a proven broker-owned removable edge")
 	ErrInvalidOperation   = errors.New("guard: invalid operation")

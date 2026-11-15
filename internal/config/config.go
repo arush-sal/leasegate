@@ -332,6 +332,7 @@ func (c Config) validate() []error {
 	errs = append(errs, c.validateEKS()...)
 	errs = append(errs, c.validateGithubApp()...)
 	errs = append(errs, c.validateGithubLink()...)
+	errs = append(errs, c.validatePhase5()...)
 	switch c.Directory.Mode {
 	case "google":
 	case "static":
