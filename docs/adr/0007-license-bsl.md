@@ -41,6 +41,8 @@ and updates to `LICENSE`, README, docs, SBOMs and release assets.
 - Dev tools such as golangci-lint (GPL-3.0) are CI-only and must never be redistributed.
 - Owner decisions (2026-11-15): `Additional Use Grant: None` is intended (no free third-party
   production use before conversion). Contributor policy is DCO sign-off (`git commit -s`), no CLA.
-- Still open: licensor identity/email confirmation, Change Date, GPLv3 vs AGPL change license,
-  README wording, legal review.
+- Owner confirmed (2026-11-15): Licensor `Arush Salil <leasegate@aru.sh>`, Change Date 2030-11-15,
+  Change License GPLv3 (not AGPL). All committed LICENSE parameters are owner-approved.
+- Still open: README "source available, not open source" wording (Phase 1 README), legal review,
+  final SBOM-based audit of release images.
 - Re-run `scripts/license-inventory.sh` and Syft SPDX on final images and the docs site before release.
