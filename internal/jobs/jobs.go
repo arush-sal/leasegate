@@ -18,6 +18,7 @@ import (
 	"github.com/riverqueue/river/rivertype"
 
 	"github.com/arush-sal/leasegate/internal/guard"
+	"github.com/arush-sal/leasegate/internal/providers"
 )
 
 // Grant states used by the spike (subset of spec 8.2).
@@ -68,7 +69,7 @@ CREATE TABLE IF NOT EXISTS spike_provider_calls (
 
 // ErrPermanent marks non-retryable failures (auth denied, protected resource,
 // missing prerequisite, policy error): spec 8.3 "retry only transient".
-var ErrPermanent = errors.New("permanent provider error")
+var ErrPermanent = providers.ErrPermanent
 
 // ErrStillPresent is returned (retryable) when the provider reported a
 // successful revoke but readback still shows the edge (T-26).

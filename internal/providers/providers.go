@@ -1,0 +1,150 @@
+// Package providers is the frozen provider-neutral adapter contract (spec 9.1).
+// Providers return observations only: they never touch lifecycle tables; the
+// orchestrator computes transitions and audit. Phase 1 has only the mock
+// (internal/providers/mock).
+package providers
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/arush-sal/leasegate/internal/domain"
+)
+
+// ErrPermanent marks non-retryable failures (auth denied, protected resource,
+// missing prerequisite, policy error): spec 8.3 "retry only transient".
+var ErrPermanent = errors.New("providers: permanent")
+
+// Scope is one approved provider scope (account, cluster, org).
+type Scope struct {
+	Provider domain.ProviderKind
+	ScopeKey string
+}
+
+// Target is the canonical edge a grant would create or remove.
+type Target struct {
+	Provider     domain.ProviderKind
+	EdgeKey      string
+	ResourceKeys []string
+	PrincipalID  string
+}
+
+// Resource is one discovered resource or edge. Tags carry the provider tags
+// discovery compares against the scope protect tag (ADR-0012).
+type Resource struct {
+	Key, Kind   string
+	ParentKeys  []string
+	ProviderIDs map[string]string
+	Tags        map[string]string
+}
+
+// ObservedState is a provider readback of one target.
+type ObservedState struct {
+	Target     Target
+	Present    bool
+	Attributes map[string]string
+	Hash       string
+	ObservedAt time.Time
+}
+
+// ApprovedRequest is the immutable approved grant handed to Plan.
+type ApprovedRequest struct {
+	GrantID          uuid.UUID
+	Target           Target
+	Entitlement      domain.Entitlement
+	Duration         time.Duration
+	ApprovedDiffHash string
+}
+
+// OpKind is APPLY or REVOKE.
+type OpKind string
+
+// Operation kinds.
+const (
+	OpApply  OpKind = "APPLY"
+	OpRevoke OpKind = "REVOKE"
+)
+
+// RetryClass is TRANSIENT or PERMANENT.
+type RetryClass string
+
+// Retry classes.
+const (
+	RetryTransient RetryClass = "TRANSIENT"
+	RetryPermanent RetryClass = "PERMANENT"
+)
+
+// Operation is one immutable provider mutation (provider_operations row).
+type Operation struct {
+	ID                            uuid.UUID
+	Kind                          OpKind
+	Target                        Target
+	Entitlement                   domain.Entitlement
+	ApprovedDiffHash, PrincipalID string
+	Precondition                  ObservedState
+	Origin                        string
+	Timeout                       time.Duration
+	RetryClass                    RetryClass
+	CorrelationID                 string
+}
+
+// Plan is the exact intended diff plus rollback for one grant.
+type Plan struct {
+	GrantID              uuid.UUID
+	ApprovedDiffHash     string
+	Operations, Rollback []Operation
+}
+
+// Evidence is the preflight readback with its digest.
+type Evidence struct {
+	Observed ObservedState
+	Digest   string
+}
+
+// Outcome is what a provider write produced.
+type Outcome string
+
+// Outcomes.
+const (
+	OutcomeApplied            Outcome = "APPLIED"
+	OutcomeNoopAlreadyPresent Outcome = "NOOP_ALREADY_PRESENT"
+	OutcomeInvited            Outcome = "INVITED"
+)
+
+// OperationResult is a provider write result (never proof of access).
+type OperationResult struct {
+	Outcome                         Outcome
+	ProviderRequestID, InvitationID string
+}
+
+// Verification is a post-write readback.
+type Verification struct {
+	Present, MatchesExpected bool
+	Observed                 ObservedState
+}
+
+// Difference is one reconcile finding.
+type Difference struct {
+	EdgeKey, Kind      string
+	Expected, Observed ObservedState
+}
+
+// Provider is implemented by every adapter. Apply and Revoke must be
+// idempotent with readback: River is at-least-once (T-25).
+type Provider interface {
+	Discover(ctx context.Context, scope Scope) ([]Resource, error)
+	Inspect(ctx context.Context, target Target) (ObservedState, error)
+	Plan(ctx context.Context, req ApprovedRequest, observed ObservedState) (Plan, error)
+	Preflight(ctx context.Context, plan Plan) (Evidence, error)
+	Apply(ctx context.Context, op Operation) (OperationResult, error)
+	VerifyApply(ctx context.Context, op Operation) (Verification, error)
+	Revoke(ctx context.Context, op Operation) (OperationResult, error)
+	VerifyRevoke(ctx context.Context, op Operation) (Verification, error)
+	Reconcile(ctx context.Context, scope Scope) ([]Difference, error)
+}
+
+// Registry maps provider kinds to adapters.
+type Registry map[domain.ProviderKind]Provider
