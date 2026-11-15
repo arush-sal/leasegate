@@ -36,7 +36,12 @@ Status: Accepted (Phase 0 proof; nothing published or signed)
   amd64 image `version` output (parsed by `key=value`) disagrees with HEAD, the release version or `scripts/policy-digest.sh`, an image
   label disagrees, the expected artifacts (3 archives/binaries sets, 6 images, 1 web archive, 1 chart) are missing, the web archive or
   staged embed differs from the Vite output, or the chart `appVersion` differs from the release version (`make build-chart` stamps it
-  from `dist/metadata.json`). Make fails hard if `policy-digest.sh` or `git rev-parse` fail; `docker-local` is not implemented.
+  from `dist/metadata.json`). Each image name is resolved once to its local image ID, which must equal the digest GoReleaser recorded
+  in `dist/artifacts.json` (a retagged or rebuilt image fails); inspect and `docker run` then use that ID, not the mutable tag. Each
+  image entry records `executed`: true for amd64, and for arm64 only if `qemu-aarch64` binfmt is registered, otherwise false (labels
+  and ID checked, never run). The web archive's sha256 must be listed in `checksums.txt`. The active `node --version` must equal
+  `.nvmrc` (Make targets that build web or run the manifest fail otherwise) and the manifest records the actual node and npm versions.
+  Make fails hard if `policy-digest.sh` or `git rev-parse` fail; `docker-local` is not implemented.
 - **Helm chart** `deploy/helm/leasegate` 0.1.0: `frontend.mode` embedded|standalone, separate api/worker Deployments,
   `pre-install,pre-upgrade` migrate Job with its own hook ServiceAccount (weight -10, since regular resources do not exist yet
   during pre-install hooks), web Deployment only in standalone, Ingress path split in standalone,
@@ -54,4 +59,4 @@ Status: Accepted (Phase 0 proof; nothing published or signed)
 A live `helm install` on a cluster (kind/k3d): hook ordering is covered by template assertions only (`scripts/chart-test.sh`).
 
 Cosign signing and attestation, registry push, multi-arch manifest lists (snapshot builds one image per platform, loaded locally),
-Trivy image scan, chart signing, and arm64 runtime execution.
+Trivy image scan, chart signing, and arm64 runtime execution (manifest `executed:false` on hosts without qemu binfmt).
