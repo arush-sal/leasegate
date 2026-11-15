@@ -5,6 +5,7 @@ package riverit
 import (
 	"context"
 	"encoding/json/v2"
+	"errors"
 	"testing"
 	"time"
 
@@ -92,6 +93,49 @@ func TestPolicyAuthorizerProvision(t *testing.T) {
 				AND id IN (SELECT decision_id FROM audit_events WHERE entity_type = 'grant' AND entity_id = $5)`,
 				jobs.EntrypointProvision, jobs.ActionProvision, e.User, engine.Digest(), g.ID); c.wantReason != domain.ReasonPolicyEvaluationError && n == 0 {
 				t.Fatal("provision decision not recorded with the bundle digest")
+			}
+		})
+	}
+}
+
+// TF-001: the guard runs again right before the provider write. Evidence that
+// changes between preflight and Apply (a protect tag appears, the observation
+// goes stale) blocks the write; the APPLY op is NOT_APPLIED.
+func TestGuardRecheckBeforeApply(t *testing.T) {
+	for name, c := range map[string]struct {
+		change func(e *jobstest.Env, repo string)
+		want   domain.ReasonCode
+	}{
+		"tag added": {func(e *jobstest.Env, repo string) { e.Resource(repo, true, "MANAGEABLE", time.Now()) }, domain.ReasonProtectedTerraform},
+		"evidence stale": {func(e *jobstest.Env, repo string) {
+			e.Resource(repo, false, "MANAGEABLE", time.Now().Add(-25*time.Hour))
+		}, domain.ReasonEvidenceStale},
+		"selection EXCLUDED": {func(e *jobstest.Env, repo string) { e.Select(repo, "EXCLUDED") }, domain.ReasonOwnershipUnknown},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := jobstest.New(t, "")
+			w := e.Worker(jobstest.Fast)
+			edge := e.ManageableEdge("recheck")
+			g := e.Grant(edge, time.Hour)
+			e.Mock.FailNext("Apply", errors.New("transient: throttled"))
+			if err := w.Provision(ctx, g.ID); err == nil {
+				t.Fatal("transient Apply failure not retried")
+			}
+			if s, _ := e.State(g.ID); s != string(domain.GrantProvisioning) {
+				t.Fatalf("after transient failure %s, want PROVISIONING", s)
+			}
+			c.change(e, "mock/"+jobstest.Scope+"/repo/recheck")
+			if err := w.Provision(ctx, g.ID); err != nil {
+				t.Fatal(err)
+			}
+			if s, r := e.State(g.ID); s != string(domain.GrantBlocked) || r != string(c.want) {
+				t.Fatalf("grant %s/%s, want BLOCKED/%s", s, r, c.want)
+			}
+			if n := e.Mock.Calls("Apply"); n != 1 {
+				t.Fatalf("Apply calls %d, want only the failed one", n)
+			}
+			if s := e.Str(`SELECT state FROM provider_operations WHERE grant_id = $1 AND kind = 'APPLY'`, g.ID); s != "NOT_APPLIED" {
+				t.Fatalf("APPLY op %s", s)
 			}
 		})
 	}
