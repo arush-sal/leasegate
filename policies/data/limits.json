@@ -4,7 +4,8 @@
     "max_duration_seconds": {
       "github": 86400,
       "mock": 86400,
-      "aws": 43200
+      "aws": 43200,
+      "eks": 43200
     },
     "emergency_max_seconds": 3600,
     "allowed_github_permissions": [
@@ -20,6 +21,13 @@
         "iam_custom_policy": "attach",
         "iam_role_assume": "assume"
       }
+    },
+    "eks": {
+      "entitlement_kind": "eks_access_policy_association",
+      "max_namespaces": 25,
+      "cluster_scope_admin_only_policies": [
+        "arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy"
+      ]
     }
   }
 }
