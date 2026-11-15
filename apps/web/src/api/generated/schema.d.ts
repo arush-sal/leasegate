@@ -662,7 +662,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Slack slash command: link, request, status, help */
+        /**
+         * Slack slash command: link, request, status, help
+         * @description Requires X-Slack-Request-Timestamp and X-Slack-Signature over the raw body. Invalid, stale, duplicate and oversized requests return 401.
+         */
         post: operations["slackCommand"];
         delete?: never;
         options?: never;
@@ -696,7 +699,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Jira issue-created webhook: request intake only (never approves) */
+        /**
+         * Jira issue-created webhook: request intake only (never approves)
+         * @description Requires X-Hub-Signature and a unique X-Atlassian-Webhook-Identifier. Invalid, duplicate and oversized requests return 401.
+         */
         post: operations["jiraWebhook"];
         delete?: never;
         options?: never;
@@ -2836,7 +2842,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Handled (Slack requires 200 within 3 s; errors are shown in the ephemeral text) */
+            /** @description Handled; errors are shown in ephemeral text or modal validation */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -2847,7 +2853,6 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
-            413: components["responses"]["TooLarge"];
             default: components["responses"]["Error"];
         };
     };
@@ -2867,7 +2872,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Handled (Slack requires 200 within 3 s; errors are shown in the ephemeral text) */
+            /** @description Handled; errors are shown in ephemeral text or modal validation */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -2878,7 +2883,6 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
-            413: components["responses"]["TooLarge"];
             default: components["responses"]["Error"];
         };
     };
@@ -2895,7 +2899,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Handled (Slack requires 200 within 3 s; errors are shown in the ephemeral text) */
+            /** @description Issue-created intake accepted or unsupported event ignored */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -2906,7 +2910,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
-            413: components["responses"]["TooLarge"];
+            403: components["responses"]["Forbidden"];
             default: components["responses"]["Error"];
         };
     };

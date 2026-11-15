@@ -1897,6 +1897,7 @@ paths:
       operationId: slackCommand
       tags: [integrations]
       summary: 'Slack slash command: link, request, status, help'
+      description: Requires X-Slack-Request-Timestamp and X-Slack-Signature over the raw body. Invalid, stale, duplicate and oversized requests return 401.
       security:
         - slackSignature: []
       requestBody:
@@ -1909,13 +1910,12 @@ paths:
               additionalProperties: {type: string}
       responses:
         "200":
-          description: Handled (Slack requires 200 within 3 s; errors are shown in the ephemeral text)
+          description: Handled; errors are shown in ephemeral text or modal validation
           content:
             application/json:
               schema: {$ref: '#/components/schemas/IntegrationAck'}
         "400": {$ref: '#/components/responses/BadRequest'}
         "401": {$ref: '#/components/responses/Unauthorized'}
-        "413": {$ref: '#/components/responses/TooLarge'}
         default: {$ref: '#/components/responses/Error'}
   /api/v1/integrations/slack/interactions:
     post:
@@ -1935,19 +1935,19 @@ paths:
                 payload: {type: string, description: JSON block_actions or view_submission payload.}
       responses:
         "200":
-          description: Handled (Slack requires 200 within 3 s; errors are shown in the ephemeral text)
+          description: Handled; errors are shown in ephemeral text or modal validation
           content:
             application/json:
               schema: {$ref: '#/components/schemas/IntegrationAck'}
         "400": {$ref: '#/components/responses/BadRequest'}
         "401": {$ref: '#/components/responses/Unauthorized'}
-        "413": {$ref: '#/components/responses/TooLarge'}
         default: {$ref: '#/components/responses/Error'}
   /api/v1/integrations/jira/webhook:
     post:
       operationId: jiraWebhook
       tags: [integrations]
       summary: 'Jira issue-created webhook: request intake only (never approves)'
+      description: Requires X-Hub-Signature and a unique X-Atlassian-Webhook-Identifier. Invalid, duplicate and oversized requests return 401.
       security:
         - jiraWebhookSignature: []
       requestBody:
@@ -1959,11 +1959,11 @@ paths:
               description: Jira Cloud webhook event (jira:issue_created only; others are acknowledged and ignored).
       responses:
         "200":
-          description: Handled (Slack requires 200 within 3 s; errors are shown in the ephemeral text)
+          description: Issue-created intake accepted or unsupported event ignored
           content:
             application/json:
               schema: {$ref: '#/components/schemas/IntegrationAck'}
         "400": {$ref: '#/components/responses/BadRequest'}
         "401": {$ref: '#/components/responses/Unauthorized'}
-        "413": {$ref: '#/components/responses/TooLarge'}
+        "403": {$ref: '#/components/responses/Forbidden'}
         default: {$ref: '#/components/responses/Error'}

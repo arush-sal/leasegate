@@ -32,7 +32,7 @@ decision := {
 }
 
 # setting_allowed: each action accepts exactly its settings. Scopes exist for
-# aws accounts and eks clusters; identity mappings for aws only.
+# aws accounts and eks clusters; identity mappings for AWS and verified channels.
 setting_allowed if {
 	input.action == "config.resource_select"
 	input.entitlement.permission in {"MANAGEABLE", "EXCLUDED"}
@@ -52,7 +52,7 @@ setting_allowed if {
 
 setting_allowed if {
 	input.action == "config.identity_map"
-	input.resource.provider == "aws"
+	input.resource.provider in {"aws", "slack", "jira"}
 	input.entitlement.permission == "active"
 }
 
