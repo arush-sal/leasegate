@@ -15,7 +15,7 @@ tenant), `DONE`.
 | ID-003 | P2 FAKE (admin-reviewed IAM mapping by unique ID; active mapping required at request, approval, preflight and every APPLY write; recreated user = new principal); P3 EKS: live IAM ARN + unique ID check before every EKS write | internal/api/admin.go, internal/jobs/awsiam.go, ADR-0005, ADR-0016 |
 | IAM-001..006 | P2 FAKE (iamfake; matrix I1-I5, I7, I9, I11 implemented; I10 deferred; I6/I8/I12/I13 unreachable) / PENDING-SANDBOX (GATE-002) | internal/providers/awsiam, internal/iampolicy, internal/jobs, ADR-0015, ADR-0016 |
 | EKS-001..003 | P3 FAKE (ekfake; registration + allowlist, access mode preflight, STANDARD entry lifecycle, exact ARN + scope, refcounted cleanup under entry lock, drift) / PENDING-SANDBOX (GATE-003) | internal/providers/eks, internal/jobs/eks.go, internal/api/eks.go, ADR-0017, ADR-0018 |
-| GH-001..025 | DOCUMENTED / PENDING-SANDBOX (GATE-004) | docs/provider-capability-matrix.md |
+| GH-001..025 | P4 FAKE (ghfake httptest + go-github; org registry, App installation mapping, OAuth identity link by immutable user id, collaborator + invitation lifecycle (acceptance without attributable evidence held for review), existing/IdP-synced teams, approved team scope digest, broker temp teams bound by immutable id, drift) / PENDING-SANDBOX (GATE-004) | internal/providers/github, internal/jobs/github.go, internal/api/github*.go, ADR-0019, ADR-0020, docs/provider-capability-matrix.md |
 | TF-001 | P1 (guard at API and worker mutation points; evidence = discovery tag / admin selection); P2 admin selection API/UI, derived IAM edge parents, broker-policy protection before revoke | internal/guard, internal/api, internal/jobs, ADR-0012, ADR-0016 |
 | TF-002 | DOCUMENTED (owner 2026-11-15: no TF state ingestion; tag or admin selection) | docs/terraform-ownership.md, ADR-0012 |
 | SEC-003 | DOCUMENTED + SPIKE (owned-edge revoke guard) | internal/guard, docs/grant-ownership.md |
@@ -41,6 +41,12 @@ Phase 3 (fake EKS + IAM, PostgreSQL integration): T-04, T-05, T-09, T-10, T-11, 
 ID-003, TF-001 (fresh protect tag on cluster and entry), SEC-003 (preexisting entries/associations observed,
 never owned), CORE-005. Exit gate PENDING-SANDBOX (GATE-003): needs an EKS sandbox cluster and written mutation
 authorization. Report: `docs/phase-reports/phase-3.md`.
+
+Phase 4 (fake GitHub via httptest, PostgreSQL integration): T-13, T-14, T-15, T-16, T-18, T-19, T-20, T-21,
+T-22, T-23; GH-001..025, ID-003 (GitHub user id from the OAuth link), TF-001 (repo property/topic protect tag
+on live readback, org/team admin selection incl. temp teams), SEC-003 (no claim of preexisting or
+unattributable access), CORE-005. Exit gate PENDING-SANDBOX (GATE-004): needs a GitHub sandbox org, an
+installed GitHub App and written mutation authorization. Report: `docs/phase-reports/phase-4.md`.
 
 Spec tests covered by Phase 0 spikes: T-01, T-02, T-24, T-25 (job-level), T-29, T-31.
 All others NOT STARTED.
