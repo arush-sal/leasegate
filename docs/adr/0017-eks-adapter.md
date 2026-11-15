@@ -24,7 +24,9 @@ and deleting an entry cascades to all of its associations (K8).
 2. **Eligibility.** Only `API` / `API_AND_CONFIG_MAP` clusters (K1); any other mode makes every call a
    permanent refusal (EXTERNAL_PREREQUISITE). Only IAM user principals parse as keys (roles, node, Fargate,
    system principals are never requestable); a non-STANDARD entry is a permanent refusal. The principal is the
-   beneficiary's active Phase 2 mapping for the key's IAM user (ID-003), re-checked before every write.
+   beneficiary's active Phase 2 mapping for the key's IAM user (ID-003), re-checked before every write
+   together with a live IAM `GetUser` (via the aws adapter): ARN and unique ID must both equal the mapping,
+   so a user deleted and recreated under the same ARN is refused (Codex P3 H4). No aws adapter: fail closed.
 3. **Parents and the entry.** An association's canonical parents are the cluster and the IAM user. The entry
    is not a parent (the broker may create it); the worker checks a present entry before every write
    (`docs/terraform-ownership.md`): one the broker created (owner tag naming one of our EKS APPLY operations)
@@ -36,10 +38,17 @@ and deleting an entry cascades to all of its associations (K8).
    ALREADY_HAS_ACCESS or a share of our own verified association). The association response with
    `associatedAt != modifiedAt` means the upsert hit an association that appeared after our readback: reported
    NOOP_ALREADY_PRESENT, so the worker records it OBSERVED, opens an AMBIGUOUS_OWNERSHIP drift event and never
-   owns it. A permanent association failure deletes the entry this call created.
+   owns it. A permanent association failure never deletes the entry (Codex P3 H2): cleanup is the only
+   deletion path. Provisioning holds a per-entry session advisory lock from its readback through Apply, and
+   cleanup holds the same lock from its refcount through the delete readback (Codex P3 H1/H3). EKS has no
+   conditional association write, so an out-of-band writer racing the readback-to-write window is detected
+   (`associatedAt != modifiedAt`) and escalated, not prevented.
 5. **Readback.** ACTIVE only when readback shows the exact policy ARN with exactly the approved scope; REVOKED
    only when the ARN is absent; a lagging or failing read is never success (the worker snoozes, then
-   VERIFY_TIMEOUT). The observed hash binds principal, policy and scope only.
+   VERIFY_TIMEOUT). The observed hash binds principal, policy, scope, the association's `associatedAt` and the
+   entry's ARN and `createdAt`, so a removed-and-recreated association or entry is ambiguous, never deleted
+   as ours (Codex P3 H5). Readbacks carry the live cluster and entry tags; the cluster's protect tag is
+   evaluated on them before every APPLY, disassociation and entry delete (Codex P3 H6).
 6. **Revoke and cleanup.** Disassociate only when the live scope equals the recorded one (else held
    ambiguous; an open drift event also makes the guard refuse). After REVOKED, and never gating it, the worker
    deletes the entry only when its operation tag names one of our EKS APPLY operations, no other non-terminal
@@ -52,10 +61,8 @@ and deleting an entry cascades to all of its associations (K8).
 
 ## Consequences
 
-- Residual race (ponytail): another grant associating to a broker entry between the cleanup's association list
-  and its delete would lose that association; grants under one entry are refcounted first, and
-  VerifyApply/Reconcile catch the rest.
+- The entry lock holds one pooled connection per in-flight EKS write; the pool must exceed worker concurrency.
 - EKS stores the IAM user's unique ID; a recreated user with the same ARN is not detectable through the EKS API.
-  The worker's mapping check (unique ID from IAM) is the guard; the adapter only requires a mapped principal.
+  The worker's live IAM `GetUser` check is the guard; the adapter only requires a mapped principal.
 - `associatedAt`/`modifiedAt` upsert semantics, eventual-consistency timings and error codes on the real API are
   UNVERIFIED until the sandbox run (GATE-003).

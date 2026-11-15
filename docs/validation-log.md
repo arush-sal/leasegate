@@ -107,3 +107,24 @@ call of any kind: the IAM adapter ran against `iamfake` only; no credentials exi
 (containers removed). `dist/leasegate version`: commit `a0e9d04`, policy
 `sha256:628122ccad27a276fb41a9092e1cc833377539aaaac1795af024031d259829f6`. Not run: `test-aws-local`
 (optional LocalStack), `test-dex`, `release-proof`, `docs`, `build-chart`.
+
+## 2026-11-16 Phase 3 run
+
+Source: `phase-3` at `dd9582d` (Codex review fixes), in the `phase-3` worktree. One run, no reruns. No AWS or
+EKS call of any kind: the EKS adapter ran against `ekfake` and the IAM adapter against `iamfake`; no
+credentials exist.
+
+| Command | Exit |
+|---|---|
+| `make check-generated` | 0 |
+| `make lint` | 0 |
+| `make test` | 0 |
+| `make test-policy` | 0 |
+| `make test-integration` | 0 |
+| `make security` | 0 |
+| `make build` | 0 |
+
+`opa test` 52/52. Integration ran headless and `embedded_ui` against throwaway `postgres:18.7` on 127.0.0.1
+(containers removed). `dist/leasegate version`: commit `dd9582d`, policy
+`sha256:31c260129f9f998d8395339fca245223eb8572f9fe8b54ea19c9699ca6b10c98`. Not run: `test-aws-local`,
+`test-dex`, `release-proof`, `docs`, `build-chart`. Exit gate GATE-003 PENDING-SANDBOX.
