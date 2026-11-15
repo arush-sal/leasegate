@@ -1,155 +1,86 @@
-# Terraform ownership evidence (GATE-001, TF-001)
+# Ownership evidence: discovery tag and admin selection (GATE-001, TF-001, TF-002)
 
-Status: PROPOSED evidence architecture. No Terraform state was read in Phase 0 (none
-was supplied, no backend credentials exist). Sources accessed 2026-11-15.
-TF-001 is the invariant; nothing here relaxes it. Where a rule is ambiguous the strict
-reading is the default and is listed as an owner question.
+Status: ACCEPTED owner decision 2026-11-15, recorded in `docs/adr/0012-ownership-discovery-tag-admin-selection.md`.
+It replaces the Phase 0 proposal (Terraform `show -json` state-export pipeline, coverage attestations, state
+freshness). **LeaseGate never reads, parses or ingests Terraform/OpenTofu state.**
+TF-001 is the invariant; nothing here relaxes it: no grant, emergency, admin or expiry path may mutate a
+protected resource or any edge touching one, whatever OPA says.
 
-Spec refs: 4.2, 8.1 (`protected_resources`), 9.5, 17. Tests: T-01, T-02, T-03, T-11, T-29, T-31.
+Spec refs: 4.2 (superseded evidence architecture), 8.1 (`protected_resources`), 9.5. Tests: T-01, T-02, T-29,
+T-31; `internal/storage/postgres/guardstore_test.go` (classification matrix), `internal/guard/guard_test.go`.
 
-## 1. Evidence pipeline
+## 1. Evidence sources
 
-| Step | Who / where | Action | Output |
+| Source | Who writes it | Where | Notes |
 |---|---|---|---|
-| 1 | Owner (or owner-authorized CI with read-only backend creds) | Per workspace: `terraform show -json > ws.json` (or `tofu show -json`) | Full JSON; **contains sensitive values in plain text** [T2][T6] |
-| 2 | Same host, before transfer | Sanitize: keep `mode == "managed"` resources whose `type` is in section 3; keep only identifying attributes listed there; drop everything else | `ws.sanitized.json` |
-| 3 | Owner | Write manifest per workspace: workspace name, backend locator, AWS account ID + region(s) per provider alias, GitHub org per provider alias, `format_version`, `terraform_version`, export time, optional `lineage`/`serial` | `manifest.json` |
-| 4 | Owner | Coverage attestation: "these N workspaces are every IaC root that manages AWS account A / GitHub org O / cluster C" + reviewer + date | signed statement |
-| 5 | LeaseGate admin import (read-only) | Verify digest, resolve names to immutable provider IDs by read-only API, derive resource and edge keys, apply exclusivity propagation (section 4) | `protected_resources` rows |
-| 6 | LeaseGate | Never runs `plan`/`apply`, never writes state, never holds backend write creds | - |
-
-Why `show -json`: it is the documented versioned interface (`format_version` "1.0" since
-Terraform 1.1.0; major bump for breaking changes) [T1]. The raw state file is "subject to
-change in new Terraform versions" and must not be parsed as a contract [T3]. Resource
-`address` is documented as opaque [T1]; keys are built from `type` + `values`.
-
-Reasons an owner export is preferred over LeaseGate reading backends directly:
-`show -json` without a file reads the latest backend snapshot (backend read creds) [T2];
-raw state holds secrets in plaintext [T2]; OpenTofu state encryption makes state
-unreadable without the key [T6].
-
-Recursive extraction (owner-side, read-only):
-
-```sh
-jq 'def mods: ., (.child_modules[]? | mods);
-    [.values.root_module | mods | .resources[]? | select(.mode=="managed")
-     | {type, name, index, values}]' ws.json
-```
+| Protect tag per approved scope | Admin, when approving a scope | `approved_provider_scopes.protect_tag_key`, `protect_tag_value` (required once `status='approved'`) | One key/value per provider scope (AWS account, EKS cluster, GitHub org) |
+| Tag observation | Discovery job (`discover_scope`, W3) via `Provider.Discover` | `protected_resources.tag_protected`, `tag_evidence` (observed tags + digest), `observed_at` | Discovery never writes the admin selection |
+| Admin selection | Admin (endpoint + UI in Phase 2; dev seed in Phase 1) | `protected_resources.admin_selection` = `MANAGEABLE` or `EXCLUDED`, `selected_by`, `selection_reason`, `selected_at` | CHECK: selection needs actor, time and a non-blank reason |
+| Canonical parents | Discovery / catalog | `resources.parent_keys` (non-empty for `kind='edge'`) | Server-side only; callers never supply ownership (T-31) |
 
 ## 2. Classification and freshness
 
-| Class | Condition (all must hold) |
+Derived at read time by `postgres.GuardStore` (not stored, because freshness depends on the clock):
+
+| Class (guard enum) | Condition |
 |---|---|
-| `PROTECTED_TF` | Key appears in any ingested workspace, directly or via section 4 propagation |
-| `CONFIRMED_NON_TF` | Key absent from all ingested workspaces AND a coverage attestation (step 4) covers its account/org/cluster AND every covering workspace export is fresh AND name-to-ID resolution succeeded |
-| `UNKNOWN` | Anything else: no attestation, stale export, ingestion/parse error, unresolvable name, ambiguous provider alias, encrypted/unreadable state, resource managed by other IaC (CloudFormation, CDK, Pulumi) not covered by an equivalent export |
+| protected (`PROTECTED_TF`) | Discovered resource carries the scope protect tag. Wins over any selection |
+| eligible (`CONFIRMED_NON_TF`) | Discovered, no tag, admin-selected `MANAGEABLE`, observation fresh |
+| unknown (`UNKNOWN`) | Anything else: never discovered, unselected, `EXCLUDED`, unknown key, read error |
 
-| Rule | Proposed default |
+| Rule | Value |
 |---|---|
-| Write allowed only on | `CONFIRMED_NON_TF` for the edge **and** every parent resource key |
-| Freshness TTL | 24h per workspace export (configurable down, not up without ADR) |
-| Stale or missing evidence | Block write; request refresh (T-02) |
-| New resource discovered (not in last import) | `UNKNOWN` until next import |
-| `lineage` change or `serial` decrease for a workspace | `UNKNOWN` for that workspace until reviewer re-attests |
-| Admin/emergency/OPA override of `PROTECTED_TF` | Impossible (Go guard, T-01, T-29) |
-| Admin override of `UNKNOWN` | Not permitted (spec 4.2 GH-016: unknown TF status stays blocked) |
-| Data sources (`mode == "data"`) | Ignored: confer neither protection nor non-protection |
+| Write allowed only on | eligible for the edge **and** every canonical parent |
+| Freshness TTL | Guard TTL (`LEASEGATE_GUARD_EVIDENCE_TTL`, default and maximum 24h; raise only by ADR) and the row's own `ttl_seconds` (1..86400), whichever is shorter |
+| Stale evidence | Blocks new grants and owned revokes (no provider call); reason `REVOKE_GUARD_DENIED` / `EVIDENCE_STALE` plus alert (T-02) |
+| New resource discovered | `UNKNOWN` until an admin selects it `MANAGEABLE` |
+| Admin/emergency/OPA override of protected | Impossible (Go guard, T-01, T-29) |
+| Admin override of unknown | Not permitted: the only way to eligible is an explicit `MANAGEABLE` selection of an untagged resource |
 
-## 3. Resource type mapping
+## 3. Keys and parents
 
-Key grammar (proposed): `<provider>/<scope>/<kind>/<id...>`. IAM names compared
-case-insensitively; GitHub and IAM keys store immutable IDs (IAM `unique_id`, GitHub
-numeric IDs) next to names so renames/recreates are detected. AWS account and GitHub
-org are not always present in resource values (edges without ARNs; GitHub provider
-`owner` lives in provider config) and come from the manifest; if one workspace uses
-several aliases for different accounts/orgs and the resource cannot be attributed,
-the key is `UNKNOWN`.
+Key grammar (unchanged): `<provider>/<scope>/<kind>/<id...>`. IAM keys compare names case-insensitively and
+store immutable IDs (IAM `unique_id`, GitHub numeric IDs) next to names in `resources.provider_ids`, so a
+rename or recreate is detected and re-enters as `UNKNOWN`.
 
-Import ID formats and exclusivity from provider docs [T4][T5].
+| Edge kind | Edge key | Canonical parents (`resources.parent_keys`) |
+|---|---|---|
+| IAM user managed policy | `aws/<acct>/iam/user-policy/<user>/<policy_arn>` | user, policy, account |
+| IAM group membership | `aws/<acct>/iam/group-member/<group>/<user>` | group, user, account |
+| IAM group / role managed policy | `aws/<acct>/iam/{group,role}-policy/<principal>/<policy_arn>` | group or role, policy, account |
+| EKS access policy association | `aws/<acct>/eks/<region>/<cluster>/entry/<principal_arn>/assoc/<policy_arn>` | cluster, access entry, principal |
+| GitHub repository collaborator | `github/<org>/repo/<repo_id>/collab/<user_id>` | org, repo, user |
+| GitHub team membership | `github/<org>/team/<team_id>/member/<user_id>` | org, team, user |
 
-| TF type | Identifying `values` | Resource key(s) protected | Edge key(s) protected | Exclusive / authoritative scope |
-|---|---|---|---|---|
-| `aws_iam_user` | `name`, `arn`, `unique_id` | `aws/<acct>/iam/user/<name>` | all edges of the user (TF-001 "assignments involving") | - |
-| `aws_iam_group` | `name`, `arn`, `unique_id` | `aws/<acct>/iam/group/<name>` | all memberships + policy edges of the group | - |
-| `aws_iam_role` | `name`, `arn`, `unique_id`, `managed_policy_arns`, `inline_policy` | `aws/<acct>/iam/role/<name>` | all policy edges + assume-eligibility edges targeting the role | `managed_policy_arns` / `inline_policy` (deprecated) take exclusive management of that policy type |
-| `aws_iam_policy` | `arn` | `aws/<acct>/iam/policy/<arn>` | every attachment edge of that policy (any principal) | - |
-| `aws_iam_user_policy_attachment` | `user`, `policy_arn` | - | `.../iam/user-policy/<user>/<policy_arn>` | non-exclusive (import `user/policy_arn`) |
-| `aws_iam_group_policy_attachment` | `group`, `policy_arn` | - | `.../iam/group-policy/<group>/<policy_arn>` | non-exclusive |
-| `aws_iam_role_policy_attachment` | `role`, `policy_arn` | - | `.../iam/role-policy/<role>/<policy_arn>` | non-exclusive |
-| `aws_iam_policy_attachment` | `policy_arn`, `users`, `groups`, `roles` | - | **every** attachment edge of `policy_arn` account-wide, listed or not | **EXCLUSIVE across the account** for the policy [T4] |
-| `aws_iam_group_membership` | `group`, `users` | - | **every** membership edge of `group` | **EXCLUSIVE for the group** [T4] |
-| `aws_iam_user_group_membership` | `user`, `groups` | - | `.../iam/group-member/<group>/<user>` for listed groups | non-exclusive (import `user/group1/group2`) |
-| `aws_iam_user_policy_attachments_exclusive` | `user_name`, `policy_arns` | - | every managed-policy edge of the user | **EXCLUSIVE for the user** |
-| `aws_iam_group_policy_attachments_exclusive` | `group_name`, `policy_arns` | - | every managed-policy edge of the group | **EXCLUSIVE for the group** |
-| `aws_iam_role_policy_attachments_exclusive` | `role_name`, `policy_arns` | - | every managed-policy edge of the role | **EXCLUSIVE for the role** |
-| `aws_iam_user_policy` / `_group_` / `_role_policy` (inline) | principal, `name` | - | `.../iam/<kind>-inline/<principal>/<name>` | non-exclusive |
-| `aws_iam_{user,group,role}_policies_exclusive` | principal, `policy_names` | - | every inline-policy edge of the principal | **EXCLUSIVE for the principal** |
-| `aws_eks_cluster` | `name`, `arn`, `access_config` | `aws/<acct>/eks/<region>/<cluster>` | see Q1 (strict default: whole cluster protected) | `bootstrap_cluster_creator_admin_permissions` creates an entry TF does not list |
-| `aws_eks_access_entry` | `cluster_name`, `principal_arn` | `.../eks/<region>/<cluster>/entry/<principal_arn>` | all associations on that entry | - (import `cluster:principal_arn`) |
-| `aws_eks_access_policy_association` | `cluster_name`, `principal_arn`, `policy_arn`, `access_scope` | - | `.../entry/<principal_arn>/assoc/<policy_arn>` | - (import `cluster#principal#policy`); its parent entry is also treated as protected (an entry delete cascades) |
-| `github_repository` | `name`, `full_name`, `repo_id` | `github/<org>/repo/<repo_id>` | all collaborator, invitation and team-repo edges of the repo | - |
-| `github_repository_collaborator` | `repository`, `username`, `permission` | - | `github/<org>/repo/<repo_id>/collab/<user_id>` (+ its invitation) | non-authoritative (import `repo:username`) |
-| `github_repository_collaborators` | `repository`, `user[]`, `team[]` | - | **every** user and team collaborator edge of the repo | **AUTHORITATIVE for the repo, users and teams** [T5] |
-| `github_team` | `id`, `slug`, `node_id` | `github/<org>/team/<team_id>` | all membership and team-repo edges of the team, plus child teams (inheritance) | - |
-| `github_team_membership` | `team_id`, `username`, `role` | - | `github/<org>/team/<team_id>/member/<user_id>` | non-authoritative (import `teamid:username`) |
-| `github_team_members` | `team_id`/`team_slug`, `members[]` | - | **every** membership edge of the team | **AUTHORITATIVE for the team** [T5] |
-| `github_team_repository` | `team_id`, `repository`, `permission` | - | `github/<org>/team/<team_id>/repo/<repo_id>` | non-authoritative |
-| `github_team_sync_group_mapping` | `team_slug` | - | every membership edge of the team | authoritativeness NOT FOUND in docs; treat as authoritative (IdP + TF managed) |
-| `github_team_settings` | team | `github/<org>/team/<team_id>` | as `github_team` | - |
-| `github_membership` | `username`, `role` | - | `github/<org>/member/<user_id>` | org-membership edge only (writes already OUT-OF-SCOPE, GH-017/018) |
-| Any other type in an AWS/GitHub workspace touching IAM/EKS/GitHub access (e.g. module-generated resources of the types above) | - | Modules expand to the types above in state; unknown access-related types -> `UNKNOWN` for their scope | - | - |
+AWS-managed policies (`arn:aws:iam::aws:policy/...`) are resources like any other: they must be discovered and
+selected (or tagged-protected through their attachment's other parents).
 
 ## 4. Propagation rules
 
-1. A `PROTECTED_TF` resource key protects every edge that has it as an endpoint (TF-001: "or any associated access assignment").
-2. An exclusive/authoritative resource protects the **whole edge set of its parent**, including edges that do not exist yet: a broker-added edge would be touching TF-managed state and would be removed on the next apply.
-3. AWS-managed policies (`arn:aws:iam::aws:policy/...`) are never TF resources, but their attachment edges can still be protected by rules 1-2 (e.g. an exclusive `aws_iam_policy_attachment` for that ARN).
-4. A broker-created temporary resource later found in TF state (adopted/imported) becomes `PROTECTED_TF`; revocation then holds (grant-ownership section 5, A2).
+1. Edges are never tagged or selected (DB-enforced). An edge's class is the **worst** over its canonical
+   parents; its `VerifiedAt` is the oldest parent observation. The guard also checks the edge key itself, which
+   resolves through the same parents.
+2. A protected parent (cluster, org, account, user, group, role, policy) protects **every** edge touching it,
+   including edges that do not exist yet (strict scope, owner decision).
+3. The caller's resource keys must equal the stored canonical parents as a set (`guard.ErrScopeMismatch`), so a
+   caller cannot drop a protected parent from the check.
+4. A broker-created temporary resource that later carries the tag becomes protected; its revocation then holds
+   for review (`docs/grant-ownership.md` section 5).
 
-## 5. Why tags alone are insufficient
+## 5. Accepted residual risks
 
-| Reason | Detail |
+| Risk | Handling |
 |---|---|
-| Edges have no tags | IAM policy attachments, group memberships, EKS policy associations and GitHub collaborator/team edges carry no tags; TF-001 is mostly about edges |
-| GitHub has no resource tags | Topics/descriptions are free text |
-| Tags are mutable | Anyone with tag permissions can remove a "managed-by" tag and unlock a resource |
-| Absence proves nothing | TF does not require tags; untagged TF resources are common |
-| Tags do not express exclusivity | Exclusive resources (section 3) protect edges that do not yet exist |
-| EKS tags are local | "Tags don't propagate to any other cluster or AWS resources" (CreateAccessEntry API) |
+| A Terraform-managed resource is missing the tag | Protected only by the admin not selecting it; unselected = `UNKNOWN` = deny (ADR-0012, owner-accepted) |
+| Tags are mutable | Removing the tag only drops protection at the next discovery; eligibility still needs an explicit admin `MANAGEABLE` selection |
+| Exclusive/authoritative IaC resources (`aws_iam_group_membership`, `github_team_members`, ...) are not detected | Tag (or leave unselected) the parent; rule 2 then protects the whole edge set |
+| Untaggable targets (IAM/EKS edges, GitHub teams) | Edges derive from parents; the GitHub tag mechanism (repo custom properties/topics) is decided in Phase 4, admin selection only until then |
+| EKS tags are local to the cluster resource | Tag the cluster or the access entry; associations derive from them |
 
-Tags may be shown as a hint in the admin UI; they never produce `CONFIRMED_NON_TF`.
+## 6. Open questions for the owner
 
-## 6. What Phase 0 cannot measure
+Decided (owner, 2026-11-15): strict scope, rule 2. Still open:
 
-| Metric (spec 2, 17) | Needs | Status |
-|---|---|---|
-| Count of desired IAM users/groups/roles/policies that are `PROTECTED_TF` | Owner state exports + coverage attestation + read-only IAM inventory | NOT MEASURED - no exports, no credentials |
-| Count of protected IAM edges vs total | Same + `ListAttachedUserPolicies`/`ListGroupsForUser` inventory | NOT MEASURED |
-| EKS clusters/entries/associations protected | Exports + `ListAccessEntries` per registered cluster + Q1 decision | NOT MEASURED |
-| GitHub repos/teams protected; repos under `github_repository_collaborators`; teams under `github_team_members` | Exports + read-only org inventory | NOT MEASURED |
-| Resources managed by non-Terraform IaC | Owner statement | NOT MEASURED |
-
-Owner-side counting once exports exist (read-only, local):
-
-```sh
-jq 'def mods: ., (.child_modules[]? | mods);
-    [.values.root_module | mods | .resources[]? | select(.mode=="managed") | .type]
-    | group_by(.) | map({type: .[0], count: length})' ws.json
-```
-
-## 7. Open questions for the owner
-
-1. Q1: Does a TF-managed `aws_eks_cluster` (or `github_organization_settings`, or the AWS account itself) make every access edge inside it protected? Strict default: yes for the cluster, which would make EKS grants impossible on TF-created clusters. Needs an explicit owner ruling recorded as an ADR; the default stays strict until then.
-2. Q2: Does attaching a TF-managed `aws_iam_policy` to a non-TF user count as an "assignment involving" a TF resource? Strict default: yes (rule 1).
-3. Q3: Which workspaces/backends exist, who exports them, and on what schedule (TTL)?
-4. Q4: Is any target access managed by CloudFormation/CDK/Pulumi/other tooling?
-5. Q5: Is OpenTofu state encryption in use?
-
-## Sources (accessed 2026-11-15)
-
-- [T1] https://developer.hashicorp.com/terraform/internals/json-format
-- [T2] https://developer.hashicorp.com/terraform/cli/commands/show ("any sensitive values in Terraform state will be displayed in plain text"); https://developer.hashicorp.com/terraform/language/state/sensitive-data; https://developer.hashicorp.com/terraform/cli/commands/state/pull
-- [T3] https://developer.hashicorp.com/terraform/language/state ("the state format is subject to change in new Terraform versions")
-- [T4] https://github.com/hashicorp/terraform-provider-aws/tree/main/website/docs/r (`iam_policy_attachment`, `iam_group_membership`, `iam_user_group_membership`, `iam_*_policy_attachment(s)_exclusive`, `iam_*_policies_exclusive`, `iam_role`, `eks_access_entry`, `eks_access_policy_association`, `eks_cluster`)
-- [T5] https://github.com/integrations/terraform-provider-github/tree/main/docs/resources (`repository_collaborator(s)`, `team`, `team_membership`, `team_members`, `team_repository`, `team_sync_group_mapping`, `membership`)
-- [T6] https://opentofu.org/docs/cli/commands/show/; https://opentofu.org/docs/language/state/encryption/
+1. Q1: one fixed tag convention for every scope (for example `leasegate:protect=true`) or a per-scope key/value?
+2. Q2: who may perform admin selection, and is a second reviewer required (two-person rule via the
+   `configuration` entrypoint, Phase 2)?

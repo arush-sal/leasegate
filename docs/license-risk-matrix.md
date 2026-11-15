@@ -96,6 +96,28 @@ Rule of thumb applied: MIT/BSD-3/Apache-2.0 are compatible with BUSL distributio
 | `google.golang.org/protobuf` | v1.36.12 | BSD-3-Clause | linked | Notice + license text (binary redistribution reproduces copyright) | Yes | OK | Low | None |
 | `go.yaml.in/yaml/v3` | v3.0.6 | MIT AND Apache-2.0 (upstream LICENSE: libyaml-ported files MIT, all other files Apache-2.0) | linked | MIT and Apache-2.0 license texts plus the upstream `NOTICE` (Apache-2.0 s4) | Yes | OK | Low | None |
 
+Phase 1 Step F additions (2026-11-15; licenses read from the module cache LICENSE/NOTICE files, no network):
+linked into the `./cmd/... ./internal/... ./policies/... ./migrations/...` set, and into the release binary once
+`leasegate migrate`/`worker` import `migrations` and `internal/observability` (W3/W4).
+
+| Component | Version | License (SPDX) | Distributed as | Obligations | BSL now | GPLv3 at CD | Risk | Action |
+|---|---|---|---|---|---|---|---|---|
+| `github.com/pressly/goose/v3` | v3.30.1 | MIT | linked (migrations) | Notice + license text | Yes | OK | Low | None |
+| `github.com/mfridman/interpolate` | v0.2.0 | MIT | linked (goose) | Notice + license text | Yes | OK | Low | None |
+| `github.com/sethvargo/go-retry` | v0.5.0 | Apache-2.0 | linked (goose) | Notice + license text | Yes | OK | Low | None |
+| `go.uber.org/multierr` | v1.11.0 | MIT | linked (goose) | Notice + license text | Yes | OK | Low | None |
+| `github.com/prometheus/client_golang` | v1.25.0 | Apache-2.0 (+ BSD-3-Clause vendored `gddo`) | linked (observability) | Notice + license text + **NOTICE file** | Yes | OK | Low | Preserve NOTICE |
+| `github.com/prometheus/client_model` | v0.6.3 | Apache-2.0 | linked | Notice + license text + NOTICE | Yes | OK | Low | Preserve NOTICE |
+| `github.com/prometheus/common` | v0.72.0 | Apache-2.0 | linked | Notice + license text + NOTICE | Yes | OK | Low | Preserve NOTICE |
+| `github.com/prometheus/procfs` | v0.23.0 | Apache-2.0 | linked | Notice + license text + NOTICE | Yes | OK | Low | Preserve NOTICE |
+| `github.com/beorn7/perks` | v1.0.1 | MIT | linked (prometheus) | Notice + license text | Yes | OK | Low | None |
+| `github.com/munnerz/goautoneg` | v0.0.0-20191010083416-a7dc8b61c822 | BSD-3-Clause | linked (promhttp) | Notice + license text | Yes | OK | Low | None |
+| `golang.org/x/time` | v0.16.0 | BSD-3-Clause | required in go.mod, not yet imported (W1 rate limiter) | Notice when linked | Yes | OK | Low | Re-run inventory when imported |
+
+`golang.org/x/oauth2/google` (W2 directory client) is a package of the already-listed `golang.org/x/oauth2`
+module; importing it will add `cloud.google.com/go/compute/metadata` (Apache-2.0) to the linked set: re-run
+the inventory then. No copyleft or unknown licence was added in Phase 1 Step F.
+
 Notes on specific modules:
 
 - `github.com/open-policy-agent/opa` v1.22.4: Apache-2.0; vendored internals carry BSD-3-Clause (`edittree/bitvector`, `methodlesstemplate`) and Apache-2.0 (`gojsonschema`, `semver`). Embedded, unmodified.
@@ -134,7 +156,8 @@ Not part of any release artifact, so their licences impose no redistribution dut
 | OPA CLI | 1.22.4 | Apache-2.0 | dev/CI via `go tool` | Apache notice if shipped | Low | none |
 | Regal | 0.43.0 | Apache-2.0 | dev/CI | same | Low | none |
 | sqlc | 1.31.1 | MIT | dev/CI; generated code is ours | none for generated code | Low | none |
-| goose CLI | 3.30.1 | MIT (GitHub reports NOASSERTION because of a multi-copyright header; LICENSE text is MIT) | dev/CI; **but** goose library may be linked if used for `migrate`: not in the linked set today | notice if linked | Low | Re-run inventory when `migrate` imports goose |
+| goose CLI | 3.30.1 | MIT (GitHub reports NOASSERTION because of a multi-copyright header; LICENSE text is MIT) | dev/CI; the goose **library** is linked since Phase 1 (section 3.1 additions) | notice (listed in 3.1) | Low | none |
+| actionlint | 1.7.12 | MIT | dev/CI via `go tool` (added Phase 1) | MIT notice if shipped | Low | none |
 | syft | 1.57.1 | Apache-2.0 | CI (SBOM generation) | Apache notice if shipped | Low | none |
 | osv-scanner | 2.7.1 | Apache-2.0 | CI | same | Low | none |
 | govulncheck (`x/vuln`) | 1.9.0 | BSD-3-Clause | CI | notice | Low | none |
