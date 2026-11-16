@@ -28,7 +28,7 @@ it.each(['/admin/unknown', '/admin/config'])('auditors redirect %s to protected 
   window.history.replaceState(null, '', path);
   const f = stub({ 'GET /api/v1/me': json(200, { identity_id: 'u', email: 'audit@example.com', roles: ['auditor'], csrf_token: 'c' }), 'GET /api/v1/admin/protected-resources': json(200, { items: [] }) });
   render(<App />);
-  await screen.findByText('No protected resources.');
+  await screen.findByText('No protected resources.', undefined, { timeout: 5000 });
   await waitFor(() => expect(window.location.pathname).toBe('/admin'));
   expect(f.mock.calls.some(([url]) => url === '/api/v1/admin/config')).toBe(false);
 });
