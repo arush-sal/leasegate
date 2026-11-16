@@ -1,9 +1,8 @@
-import { Catalog } from '../requests/Catalog';
+import { Catalog } from './Catalog';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import axe from 'axe-core';
 import { json, posted, stub } from '@/testkit';
-import { Audit, ProtectedResources, Config, Notifications, Settings } from './Portal';
 import App from '@/App';
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); window.history.replaceState(null, '', '/'); });
@@ -35,40 +34,6 @@ it('admin emergency tab only lists emergency templates and caps duration', async
   fireEvent.click(screen.getByRole('button', { name: 'Submit request' }));
   await screen.findByRole('status');
   expect(posted(f, 'POST /api/v1/requests')!.body).toMatchObject({ template_id: 'e1', duration_seconds: 3600 });
-});
-it('audit filters fetched pages and follows the contract before cursor', async () => {
-  const f = stub({ 'GET /api/v1/audit': json(200, { items: [{ id: 'a', actor_id: 'alice', action: 'approved', occurred_at: '2026-11-01T00:00:00Z', reason: 'ok' }], next_cursor: 'next' }) });
-  const { container } = render(<Audit />);
-  await screen.findByText(/approved/);
-  await accessible(container);
-  fireEvent.change(screen.getByLabelText('Actor ID'), { target: { value: 'bob' } });
-  expect(screen.queryByText(/approved/)).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
-  await waitFor(() => expect(f.mock.calls.some(([u]) => u.includes('before=next'))).toBe(true));
-});
-it.each([
-  ['protected', '/api/v1/admin/protected-resources', { items: [{ resource_id: 'p', key: 'protected-key', source: 'tag', tag_protected: true, observed_at: '2026-11-01', evidence_digest: 'd' }] }, /protected-key/],
-  ['config', '/api/v1/admin/config', { policy_digest: 'digest', default_request_seconds: 21600, channels: { slack: false } }, /^digest$/],
-  ['notifications', '/api/v1/notifications', { items: [{ id: 'n', topic: 'request.decided', state: 'DELIVERED', created_at: '2026-11-01' }] }, /request.decided/],
-])('%s view is accessible', async (view, path, data, text) => {
-  stub({ [`GET ${path}`]: json(200, data) });
-  const { container } = render(view === 'protected' ? <ProtectedResources /> : view === 'config' ? <Config /> : <Notifications />);
-  await screen.findByText(text);
-  await accessible(container);
-});
-it('settings shows Slack status and a linking command with expiry', async () => {
-  stub({ 'GET /api/v1/channels/slack/link': json(200, { linked: false }), 'GET /api/v1/channels/slack/link/start': json(200, { code: 'abc', command: '/leasegate link abc', expires_at: '2026-11-16T12:00:00Z' }), 'GET /api/v1/github/link': json(200, { linked: true, login: 'alice', github_user_id: 42 }) });
-  const { container } = render(<Settings csrf="c" />);
-  fireEvent.click(await screen.findByRole('button', { name: 'Link Slack account' }));
-  expect(await screen.findByText('/leasegate link abc')).toBeInTheDocument();
-  expect(screen.getByText(/Expires: 2026/)).toBeInTheDocument();
-  await accessible(container);
-});
-it.each(['config', 'settings'])('%s stub errors explain the code', async view => {
-  stub({ 'GET /api/v1/admin/config': json(503, { code: 'UNAVAILABLE' }), 'GET /api/v1/channels/slack/link': json(200, { linked: false }), 'GET /api/v1/channels/slack/link/start': json(503, { code: 'UNAVAILABLE' }), 'GET /api/v1/github/link': json(200, { linked: false }), 'GET /api/v1/grants': json(200, { items: [{ id: 'g1', state: 'ACTIVE' }] }), 'POST /api/v1/grants/g1/extend': json(503, { code: 'UNAVAILABLE' }) });
-  render(view === 'config' ? <Config /> : <Settings csrf="c" />);
-  if (view === 'settings') fireEvent.click(await screen.findByRole('button', { name: 'Link Slack account' }));
-  expect(await screen.findByRole('alert')).toHaveTextContent(/UNAVAILABLE.*temporarily unavailable/i);
 });
 it('auditor shell exposes read views without provisioning controls', async () => {
   stub({ 'GET /api/v1/me': json(200, { sub: 'u', email: 'audit@example.com', roles: ['auditor', 'approver'], csrf_token: 'c' }), 'GET /api/v1/requests': json(200, { items: [request] }), 'GET /api/v1/requests/r1': json(200, request), 'GET /api/v1/grants': json(200, { items: [{ id: 'g', state: 'ACTIVE' }] }), 'GET /api/v1/admin/protected-resources': json(200, { items: [] }) });

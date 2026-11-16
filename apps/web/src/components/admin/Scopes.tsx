@@ -1,5 +1,13 @@
+import { errorText } from "@/lib/errors";
+import { Alert } from "../ui/alert";
+import { Badge } from "../ui/badge";
+import { Field } from "../ui/label";
+import { Input } from "../ui/input";
+import { EmptyState } from "../ui/empty-state";
+import { SkeletonRows } from "../ui/skeleton";
+import { toast } from "../ui/toast";
 import { useCallback, useEffect, useState } from "react";
-import { api, ApiError, type Schemas } from "@/api/client";
+import { api, type Schemas } from "@/api/client";
 import { Button } from "@/components/ui/button";
 
 export function Scopes({ csrf }: { csrf: string }) {
@@ -7,7 +15,7 @@ export function Scopes({ csrf }: { csrf: string }) {
   const [f, setF] = useState({ scope_key: "", protect_tag_key: "", protect_tag_value: "", reason: "" });
   const [err, setErr] = useState("");
   const load = useCallback(
-    () => api<{ items: Schemas["ProviderScope"][] }>("GET", "/api/v1/admin/scopes").then((p) => setItems(p.items)).catch(() => setErr("load failed")),
+    () => api<{ items: Schemas["ProviderScope"][] }>("GET", "/api/v1/admin/scopes").then((p) => setItems(p.items)).catch((e: unknown) => setErr(errorText(e))),
     [],
   );
   useEffect(() => void load(), [load]);
@@ -17,23 +25,26 @@ export function Scopes({ csrf }: { csrf: string }) {
     setErr("");
     try {
       await api("POST", "/api/v1/admin/scopes", { csrf, body: { provider: "aws", ...f } });
+      toast({ title: "Scope registered", tone: "success" });
       await load();
     } catch (e) {
-      setErr(e instanceof ApiError ? e.message : "register failed");
+      setErr(errorText(e));
     }
   };
   return (
-    <section aria-label="Scopes" className="space-y-2 text-sm">
-      {err && <p role="alert">{err}</p>}
-      <ul className="divide-y rounded-lg border">
+    <section aria-label="Scopes" className="space-y-4 text-sm">
+      {err && <Alert tone="danger" role="alert">{err}</Alert>}
+      {!items && !err && <div role="status"><SkeletonRows label="Loading scopes..." /></div>}
+      {items?.length === 0 && <EmptyState title="No scopes." />}
+      <ul className="divide-y divide-border rounded-lg border border-border">
         {items?.map((s) => (
-          <li key={s.id} className="p-3"><span className="font-mono">{s.scope_key}</span> {s.status} (protect tag {s.protect_tag_key}={s.protect_tag_value})</li>
+          <li key={s.id} className="p-3"><span className="break-all font-mono">{s.scope_key}</span> <Badge tone={s.status === "approved" ? "success" : "pending"}>{s.status}</Badge> (protect tag {s.protect_tag_key}={s.protect_tag_value})</li>
         ))}
       </ul>
-      <label className="block">Account ID <input className="border px-1" value={f.scope_key} onChange={set("scope_key")} /></label>
-      <label className="block">Protect tag key <input className="border px-1" value={f.protect_tag_key} onChange={set("protect_tag_key")} /></label>
-      <label className="block">Protect tag value <input className="border px-1" value={f.protect_tag_value} onChange={set("protect_tag_value")} /></label>
-      <label className="block">Reason <input className="border px-1" value={f.reason} onChange={set("reason")} /></label>
+      <Field label={<>Account ID</>}>{ids => <Input {...ids} value={f.scope_key} onChange={set("scope_key")} />}</Field>
+      <Field label={<>Protect tag key</>}>{ids => <Input {...ids} value={f.protect_tag_key} onChange={set("protect_tag_key")} />}</Field>
+      <Field label={<>Protect tag value</>}>{ids => <Input {...ids} value={f.protect_tag_value} onChange={set("protect_tag_value")} />}</Field>
+      <Field label={<>Reason</>}>{ids => <Input {...ids} value={f.reason} onChange={set("reason")} />}</Field>
       <Button disabled={!ok} onClick={() => void register()}>Register scope</Button>
     </section>
   );
