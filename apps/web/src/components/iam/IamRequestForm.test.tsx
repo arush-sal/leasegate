@@ -82,3 +82,15 @@ it("custom submit stays disabled until the current document is analyzed", () => 
   fireEvent.change(screen.getByLabelText(/policy json/i), { target: { value: "{}" } });
   expect(screen.getByRole("button", { name: /submit/i })).toBeDisabled();
 });
+
+it("submits a chosen duration and hides backend message text on errors", async () => {
+  const f = stub({ "GET /api/v1/catalog": json(200, { items: [{ id: 't', title: 'Read logs', request_edge_key: 'edge', entitlement: { kind: 'read', permission: 'read' } }] }), "POST /api/v1/requests": json(403, { code: 'FORBIDDEN', message: 'private backend detail' }) });
+  render(<IamRequestForm me={mapped} onDone={() => {}} />);
+  fireEvent.click(await screen.findByRole('radio', { name: 'Read logs' }));
+  fireEvent.click(screen.getByRole('button', { name: '1h' }));
+  fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'debug' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Submit request' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('FORBIDDEN: You do not have permission');
+  expect(screen.queryByText(/private backend detail/)).not.toBeInTheDocument();
+  expect(posted(f, 'POST /api/v1/requests')!.body.duration_seconds).toBe(3600);
+});

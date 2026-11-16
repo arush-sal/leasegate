@@ -1,6 +1,9 @@
 import { useEffect, useState } from 'react';
 import { api, ApiError, type Schemas } from '@/api/client';
 import { errorText } from '@/lib/errors';
+import { Alert } from '@/components/ui/alert';
+import { SkeletonRows } from '@/components/ui/skeleton';
+import { DurationField, ReasonField, RequestLayout, Summary } from '@/components/requests/RequestFields';
 import { Button } from '@/components/ui/button';
 
 type Requestable = Schemas["MockRequestable"];
@@ -30,19 +33,19 @@ export function MockRequestForm({ csrf, onDone }: { csrf: string; onDone: (id: s
       setErr(e instanceof ApiError && e.status === 403 ? `Request blocked or denied. ${explanation}${errorText(e)}` : errorText(e));
     } finally { setBusy(false); }
   };
-  return <section aria-label="New mock request" className="max-w-xl space-y-3">
-    <h2>New mock request</h2>
-    <form className="space-y-3" onSubmit={e => { e.preventDefault(); void submit(); }}>
+  return <section aria-label="New mock request" className="space-y-5">
+    <h3>New mock request</h3><RequestLayout summary={<Summary target={pick?.edge_key} reason={reason} duration={duration} />}>
+    <form className="space-y-5" onSubmit={e => { e.preventDefault(); void submit(); }}>
       <fieldset className="space-y-2"><legend>Requestable resources</legend>
-        {!items && !err && <p role="status">Loading requestables...</p>}
+        {!items && !err && <SkeletonRows rows={2} label="Loading requestables..." />}
         {items?.length === 0 && <p>No requestable resources.</p>}
-        {items?.map(i => <label key={i.edge_key} className="flex items-center gap-2"><input type="radio" name="mock-resource" checked={edge === i.edge_key} onChange={() => setEdge(i.edge_key)} />{i.name} ({i.state})</label>)}
+        {items?.map(i => <label key={i.edge_key} className="flex cursor-pointer items-center gap-3 rounded-lg border border-border p-4 text-sm has-[:checked]:border-primary has-[:checked]:bg-accent"><input type="radio" name="mock-resource" checked={edge === i.edge_key} onChange={() => setEdge(i.edge_key)} />{i.name} ({i.state})</label>)}
       </fieldset>
-      <label className="block">Duration (seconds)<input type="number" min="1" required value={duration} onChange={e => setDuration(Number(e.target.value))} /></label>
-      <label className="block">Reason<textarea required value={reason} onChange={e => setReason(e.target.value)} /></label>
-      {err && <p role="alert">{err}</p>}
-      {id && <p role="status">Request submitted: {id}</p>}
+      <DurationField value={duration} onChange={setDuration} />
+      <ReasonField value={reason} onChange={setReason} />
+      {err && <Alert tone="danger" role="alert">{err}</Alert>}
+      {id && <Alert tone="success" role="status">Request submitted: {id}</Alert>}
       <Button disabled={!valid || busy || !!id}>{busy ? 'Submitting...' : 'Submit request'}</Button>
     </form>
-  </section>;
+  </RequestLayout></section>;
 }

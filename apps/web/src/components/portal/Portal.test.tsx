@@ -1,8 +1,9 @@
+import { Catalog } from '../requests/Catalog';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import axe from 'axe-core';
 import { json, posted, stub } from '@/testkit';
-import { Catalog, Audit, ProtectedResources, Config, Notifications, Settings, Approvals } from './Portal';
+import { Audit, ProtectedResources, Config, Notifications, Settings, Approvals } from './Portal';
 import { Grants } from '../iam/Grants';
 import { RequestDetail } from '../iam/RequestDetail';
 import App from '@/App';

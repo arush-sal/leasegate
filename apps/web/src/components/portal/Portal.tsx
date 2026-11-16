@@ -6,39 +6,6 @@ import { Button } from '../ui/button';
 import { RequestDetail } from '../iam/RequestDetail';
 import { GitHubLink } from '../github/GitHubLink';
 
-export function Catalog({ csrf, admin, readOnly }: { csrf: string; admin: boolean; readOnly: boolean }) {
-  const [items, setItems] = useState<Schemas['CatalogItem'][] | null>(null);
-  const [emergency, setEmergency] = useState(false);
-  const [selected, setSelected] = useState<Schemas['CatalogItem'] | null>(null);
-  const [duration, setDuration] = useState(21600);
-  const [reason, setReason] = useState('');
-  const [err, setErr] = useState('');
-  const [msg, setMsg] = useState('');
-  const [busy, setBusy] = useState(false);
-  useEffect(() => { let live = true; api<Schemas['Catalog']>('GET', '/api/v1/catalog').then(p => { if (live) setItems(p.items); }).catch(e => { if (live) setErr(errorText(e)); }); return () => { live = false; }; }, []);
-  const submit = async () => {
-    if (!selected?.request_edge_key || !reason.trim() || duration <= 0 || !Number.isInteger(duration) || (emergency && duration > 3600) || readOnly || busy) return;
-    setBusy(true); setErr(''); setMsg('');
-    try {
-      const body: Schemas['CreateRequest'] = { provider: selected.provider, edge_key: selected.request_edge_key, entitlement: selected.entitlement, duration_seconds: duration, reason: reason.trim(), ...(emergency ? { template_id: selected.id } : {}) };
-      await api('POST', '/api/v1/requests', { csrf, body });
-      setMsg('Request submitted; needs approval.'); setSelected(null);
-    } catch (e) { setErr(errorText(e)); } finally { setBusy(false); }
-  };
-  return <section aria-label="Catalog" className="space-y-3">
-    <h2>Catalog</h2>
-    {admin && <div className="flex gap-2">{[false, true].map(mode => <Button key={String(mode)} aria-pressed={emergency === mode} onClick={() => { setEmergency(mode); setSelected(null); setMsg(''); }}>{mode ? 'Emergency' : 'Standard'}</Button>)}</div>}
-    {err && <p role="alert">{err}</p>}{msg && <p role="status">{msg}</p>}
-    {!items ? !err && <p>Loading catalog...</p> : <ul>{items.filter(i => !!i.emergency === emergency).map(i => <li key={i.id} className="my-3"><h3>{i.title}</h3><p>{i.description}</p>{!readOnly && <Button disabled={!i.request_edge_key || busy} onClick={() => { setSelected(i); setReason(''); setDuration(emergency ? 3600 : 21600); setMsg(''); }}>{i.title}</Button>}{!i.request_edge_key && <p>An active identity mapping is required.</p>}</li>)}</ul>}
-    {selected && !readOnly && <form className="space-y-3" onSubmit={e => { e.preventDefault(); void submit(); }}>
-      <h3>Request {selected.title}</h3>
-      <label className="block">Duration (seconds)<input type="number" min="1" max={emergency ? 3600 : undefined} required value={duration} onChange={e => setDuration(Number(e.target.value))} /></label>
-      <label className="block">Reason<textarea required value={reason} onChange={e => setReason(e.target.value)} /></label>
-      <Button disabled={busy || !reason.trim() || !Number.isInteger(duration) || duration <= 0 || (emergency && duration > 3600)}>Submit request</Button>
-    </form>}
-  </section>;
-}
-
 // All list pagination uses the OpenAPI `before` cursor. Ignore responses after navigation.
 function usePage<T>(path: string, status?: string) {
   const [before, setBefore] = useState<string | undefined>();

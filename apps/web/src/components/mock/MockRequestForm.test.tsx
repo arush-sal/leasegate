@@ -28,3 +28,14 @@ it.each(['protected', 'unreviewed'])('allows %s selection and explains refusal',
   expect(await screen.findByRole('alert')).toHaveTextContent(state === 'protected' ? /protected/ : /unreviewed/);
   expect(done).not.toHaveBeenCalled();
 });
+
+it('duration presets update the labelled input and the live summary without submitting', async () => {
+  const f = stub({ 'GET /api/v1/mock/requestables': json(200, { items: [item] }) });
+  render(<MockRequestForm csrf="tok" onDone={() => {}} />);
+  fireEvent.click(await screen.findByRole('radio', { name: /dev-readers/ }));
+  fireEvent.click(screen.getByRole('button', { name: '15m' }));
+  expect(screen.getByLabelText('Duration (seconds)')).toHaveValue(900);
+  expect(screen.getByText('Requested access: 15m. Choose the shortest time you need.')).toBeInTheDocument();
+  expect(screen.getByText(item.edge_key)).toBeInTheDocument();
+  expect(posted(f, 'POST /api/v1/requests')).toBeUndefined();
+});
