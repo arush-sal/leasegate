@@ -67,7 +67,7 @@ func loadSpec(t *testing.T) []specOp {
 	return ops
 }
 
-// Every mux route is in the spec and vice versa; only the probes are public.
+// Every mux route is in the spec and vice versa; only the probes and /meta are public.
 func TestOpenAPIContractMatchesRoutes(t *testing.T) {
 	var mux []string
 	for _, r := range api.Routes() {
@@ -92,7 +92,7 @@ func TestOpenAPIContractMatchesRoutes(t *testing.T) {
 	}
 	pubRoutes := slices.Sorted(slices.Values(httpserver.PublicRoutes()))
 	if !slices.Equal(public, pubRoutes) {
-		t.Fatalf("public ops %v, want only probes %v", public, pubRoutes)
+		t.Fatalf("public ops %v, want only %v", public, pubRoutes)
 	}
 }
 

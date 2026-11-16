@@ -299,3 +299,64 @@ func (s *server) analyzePolicy(w http.ResponseWriter, r *http.Request, p session
 	writeJSON(w, http.StatusOK, v)
 	return nil
 }
+
+// mockPrincipalRe bounds the email local part a dev mock principal is named after.
+var mockPrincipalRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+
+// mockStates maps the read-time eligibility rank (ListResources) to the UI's request states.
+var mockStates = []string{"eligible", "stale", "unreviewed", "protected"}
+
+type mockRequestable struct {
+	EdgeKey     string             `json:"edge_key"`
+	Name        string             `json:"name"`
+	State       string             `json:"state"` // eligible | stale | unreviewed | protected
+	Provider    string             `json:"provider"`
+	Entitlement domain.Entitlement `json:"entitlement"`
+}
+
+// mockRequestables (dev, mock provider only) lists the beneficiary's mock edges. A user's mock principal is
+// mock:resource/<email local part>-dev and its edges mock:edge/<principal name>:<target>, as tests/fixtures/dev/seed.sql
+// names them. ponytail: a naming convention, not an identity mapping; the mock provider never runs in production.
+func (s *server) mockRequestables(w http.ResponseWriter, r *http.Request, p session.Principal) error {
+	if s.d.ProvidersMode != "mock" {
+		return errf(http.StatusNotFound, domain.ErrCodeNotFound, "mock provider not enabled")
+	}
+	ben, err := readBeneficiary(r, p)
+	if err != nil {
+		return err
+	}
+	ctx, q := r.Context(), db.New(s.d.Store.Pool)
+	email := p.Email
+	if ben != p.IdentityID {
+		ident, err := q.GetIdentity(ctx, ben)
+		if err != nil {
+			return found(err)
+		}
+		email = ident.Email
+	}
+	local, _, _ := strings.Cut(strings.ToLower(email), "@")
+	out := struct {
+		PrincipalKey string            `json:"principal_key"`
+		Items        []mockRequestable `json:"items"`
+	}{Items: []mockRequestable{}}
+	if !mockPrincipalRe.MatchString(local) {
+		writeJSON(w, http.StatusOK, out)
+		return nil
+	}
+	name := local + "-dev"
+	out.PrincipalKey = "mock:resource/" + name
+	kind, re := "edge", "^mock:edge/"+regexp.QuoteMeta(name)+":"
+	rows, err := q.ListResources(ctx, db.ListResourcesParams{Provider: string(domain.ProviderMock), Kind: &kind, KeyRegex: &re,
+		Lim: 200, Now: s.d.Now(), TtlSeconds: int32(s.d.EvidenceTTL / time.Second)}) //nolint:gosec // G115: TTL <= 24h
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		out.Items = append(out.Items, mockRequestable{EdgeKey: row.Key, Name: strings.TrimPrefix(row.Key, "mock:edge/"+name+":"),
+			State: mockStates[min(max(int(row.Rank), 0), 3)], Provider: row.Provider,
+			Entitlement: domain.Entitlement{Kind: "mock_edge", Permission: "read"}})
+	}
+	slices.SortFunc(out.Items, func(a, b mockRequestable) int { return strings.Compare(a.EdgeKey, b.EdgeKey) })
+	writeJSON(w, http.StatusOK, out)
+	return nil
+}

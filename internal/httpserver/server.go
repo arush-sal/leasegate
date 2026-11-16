@@ -5,6 +5,8 @@ package httpserver
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"html"
 	"io/fs"
 	"mime"
 	"net/http"
@@ -23,10 +25,16 @@ type Config struct {
 	API, Auth http.Handler
 	// Ready replaces the default always-ok readiness probe (observability.Health.Ready).
 	Ready http.Handler
+	// Env and ProvidersMode are served unauthenticated at GET /api/v1/meta (the SPA's login page needs them).
+	Env, ProvidersMode string
+	// DevLanding (dev, headless builds only) is the UI origin a bare GET / points at instead of a 404.
+	DevLanding string
 }
 
 // PublicRoutes are the only unauthenticated routes (OpenAPI `security: []`).
-func PublicRoutes() []string { return []string{"GET /health/live", "GET /health/ready"} }
+func PublicRoutes() []string {
+	return []string{"GET /health/live", "GET /health/ready", "GET /api/v1/meta"}
+}
 
 // NewServer returns an http.Server with the timeouts shared by every LeaseGate binary.
 func NewServer(addr string, h http.Handler) *http.Server {
@@ -65,6 +73,9 @@ func New(c Config) http.Handler {
 	if !c.StaticOnly {
 		if c.API != nil {
 			mux.Handle("/api/", c.API)
+			mux.HandleFunc("GET /api/v1/meta", func(w http.ResponseWriter, _ *http.Request) {
+				writeJSON(w, http.StatusOK, map[string]string{"env": c.Env, "providers_mode": c.ProvidersMode})
+			})
 		}
 		if c.Auth != nil {
 			mux.Handle("/auth/", c.Auth)
@@ -84,6 +95,12 @@ func New(c Config) http.Handler {
 		switch {
 		case isReserved(r.URL.Path):
 			notFound(w, strings.ToLower(path.Clean("/"+r.URL.Path)))
+		case c.UI == nil && c.DevLanding != "" && r.URL.Path == "/" && (r.Method == http.MethodGet || r.Method == http.MethodHead):
+			u := html.EscapeString(c.DevLanding)
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Header().Set("Cache-Control", "no-store")
+			_, _ = fmt.Fprintf(w, "<!doctype html><title>LeaseGate dev API</title><p>This is the headless LeaseGate API. "+
+				"Open the UI at <a href=\"%s\">%s</a>.</p>\n", u, u)
 		case c.UI == nil:
 			http.NotFound(w, r)
 		case r.Method != http.MethodGet && r.Method != http.MethodHead:

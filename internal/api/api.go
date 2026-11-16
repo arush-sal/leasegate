@@ -90,6 +90,7 @@ type Deps struct {
 	ApprovalTimeout    time.Duration // FLOW-002 PENDING_APPROVAL deadline; <= 0 means 24h
 	EmergencyMaxPerDay int           // FLOW-004 emergency grants per beneficiary per 24 h; <= 0 means 3
 	AdminConfig        AdminConfig   // GET /admin/config: non-secret effective configuration
+	ProvidersMode      string        // "mock" serves GET /mock/requestables (dev only); anything else 404s it
 }
 
 // Route is one served method + pattern (OpenAPI contract test).
@@ -129,6 +130,7 @@ var table = []route{
 	{http.MethodGet, "/api/v1/operations/{id}", nil, (*server).getOperation},
 	{http.MethodGet, "/api/v1/catalog", nil, (*server).listCatalog},
 	{http.MethodGet, "/api/v1/resources", nil, (*server).listResources},
+	{http.MethodGet, "/api/v1/mock/requestables", requesterOrAdmin, (*server).mockRequestables},
 	{http.MethodGet, "/api/v1/iam/policy-analysis", requesterOrAdmin, (*server).analyzePolicy},
 	{http.MethodPost, "/api/v1/admin/resources/{id}/selection", adminOnly, (*server).selectResource},
 	{http.MethodGet, "/api/v1/admin/scopes", adminOnly, (*server).listScopes},
