@@ -1,5 +1,6 @@
-# Plain Prometheus rule groups (also loadable by promtool / a non-operator Prometheus). Gauges are SQL-backed and
-# exported by both api and worker pods, hence max().
+# LeaseGate alert rules (plain Prometheus rule groups; promtool unit tests in rules_test.yaml, run by make test-alerts).
+# deploy/helm/leasegate/files/prometheus-rules.yaml must stay byte-identical (make test-alerts checks).
+# Gauges are SQL-backed and exported by both api and worker pods, hence max(), never sum().
 groups:
   - name: leasegate
     rules:
@@ -9,15 +10,45 @@ groups:
         labels: {severity: critical}
         annotations:
           summary: "{{ $value }} grant(s) are REVOKE_OVERDUE: access past expiry has not been verified removed."
-          runbook: "docs/content/docs/runbooks.md"
+          runbook: docs/content/docs/runbooks/provider-outage.md
+      # Pre-deadline: expired, inside the revocation grace (LEASEGATE_JOBS_GRACE), not yet verified revoked.
       - alert: LeaseGateGrantsAtRisk
-        expr: max(leasegate_grants_expired_unrevoked) > 0
-        for: 10m
+        expr: (max(leasegate_grants_expired_unrevoked) - (max(leasegate_revocation_overdue) or vector(0))) > 0
+        for: 2m
         labels: {severity: warning}
         annotations:
-          summary: "{{ $value }} grant(s) are past expiry and not yet verified revoked."
+          summary: "{{ $value }} grant(s) are past expiry, inside the revocation grace, not yet verified revoked."
+          runbook: docs/content/docs/runbooks/provider-outage.md
       - alert: LeaseGateOPADecisionErrors
         expr: sum(increase(leasegate_opa_decision_errors[10m])) > 0
         labels: {severity: warning}
         annotations:
           summary: "OPA evaluations failed closed in the last 10 minutes."
+          runbook: docs/content/docs/runbooks/_index.md
+      - alert: LeaseGateOutboxBacklog
+        expr: max(leasegate_outbox_pending) > 100
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $value }} outbox message(s) pending for 15m: notifications and audit export are behind."
+          runbook: docs/content/docs/runbooks/_index.md
+      - alert: LeaseGateNotificationFailures
+        expr: max(delta(leasegate_notifications_failed[30m])) > 0
+        labels: {severity: warning}
+        annotations:
+          summary: "Notification deliveries failed permanently in the last 30 minutes."
+          runbook: docs/content/docs/runbooks/_index.md
+      - alert: LeaseGateJobsDeadLettered
+        expr: max(leasegate_jobs_deadlettered) > 0
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $value }} dead-lettered job(s) not acknowledged."
+          runbook: docs/content/docs/runbooks/_index.md
+      - alert: LeaseGateDriftOpen
+        expr: max(leasegate_drift_events) > 0
+        for: 1h
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $value }} external change(s) await review."
+          runbook: docs/content/docs/runbooks/drift-review.md
