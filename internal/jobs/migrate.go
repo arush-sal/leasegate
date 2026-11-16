@@ -48,7 +48,7 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 	return nil
 }
 
-// Status reads the goose and River schema positions. A database River never
+// Status reads the goose and River schema positions without writing. A database River never
 // touched reports RiverCurrent 0.
 func Status(ctx context.Context, pool *pgxpool.Pool) (MigrationStatus, error) {
 	var s MigrationStatus
@@ -58,8 +58,18 @@ func Status(ctx context.Context, pool *pgxpool.Pool) (MigrationStatus, error) {
 	if err != nil {
 		return s, err
 	}
-	if s.GooseCurrent, s.GooseTarget, err = p.GetVersions(ctx); err != nil {
-		return s, fmt.Errorf("goose status: %w", err)
+	// Strictly read-only: goose's GetVersions creates a missing version table,
+	// which would make an empty restore target nonempty. Report 0 instead.
+	var gooseTable bool
+	if err := pool.QueryRow(ctx, `SELECT to_regclass('goose_db_version') IS NOT NULL`).Scan(&gooseTable); err != nil {
+		return s, err
+	}
+	if gooseTable {
+		if s.GooseCurrent, s.GooseTarget, err = p.GetVersions(ctx); err != nil {
+			return s, fmt.Errorf("goose status: %w", err)
+		}
+	} else if src := p.ListSources(); len(src) > 0 {
+		s.GooseTarget = src[len(src)-1].Version
 	}
 	m, err := rivermigrate.New(riverpgxv5.New(pool), nil)
 	if err != nil {
