@@ -49,7 +49,7 @@ Ports and options (all environment variables of `make dev` / `scripts/dev.sh`):
 | `LEASEGATE_APPROVAL_TIMEOUT` | 24h | For example `2m` to watch pending requests time out |
 
 `scripts/dev.sh down` stops the containers and deletes the dev database. `make test-e2e` runs the Playwright browser tests
-(first time: `npm --prefix apps/web exec -- playwright install chromium`) against a throwaway stack on random ports.
+(it downloads the pinned Chromium on first run) against a throwaway stack on random ports.
 
 ## Configuration
 

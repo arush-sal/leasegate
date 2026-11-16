@@ -65,5 +65,9 @@ export E2E_DEX_ISSUER="$LEASEGATE_OIDC_ISSUER" E2E_DATABASE_URL="$LEASEGATE_DATA
 export E2E_USERS="alice@example.com,bob@example.com,carol@example.com" E2E_PASSWORD=password
 export E2E_RECONCILE_SECONDS=2
 echo "test-e2e: embedded $E2E_BASE_URL  vite ${E2E_VITE_BASE_URL:-skipped}  dex $E2E_DEX_ISSUER  project $LG_DEV_PROJECT"
-if [ $# -eq 0 ]; then set -- npm --prefix apps/web run e2e; fi
+if [ $# -eq 0 ]; then
+  # Fetch the pinned Playwright's Chromium on first run (no-op when cached).
+  npm --prefix apps/web exec -- playwright install chromium
+  set -- npm --prefix apps/web run e2e
+fi
 "$@"
