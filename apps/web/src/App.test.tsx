@@ -245,6 +245,7 @@ it('opens the submitted mock request after submitting', async () => {
   vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => init?.method === 'POST' && url === '/api/v1/requests' ? Promise.resolve(json(202, { request_id: 'r9' })) : original(url, init)));
   render(<App />);
   fireEvent.click(await screen.findByRole('link', { name: 'Request access' }));
+  fireEvent.click(await screen.findByRole('link', { name: 'Mock' }));
   fireEvent.click(await screen.findByRole('radio', { name: /dev-readers/ }));
   fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'test' } });
   fireEvent.click(screen.getByRole('button', { name: 'Submit request' }));
