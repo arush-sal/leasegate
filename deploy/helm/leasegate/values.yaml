@@ -1,3 +1,7 @@
+# production (default) or staging. staging (ADR-0021) is production-shaped (https, Secure __Host- cookies, HSTS,
+# required secrets) but allows the mock provider and the static directory: for kind/CI and pre-production rehearsals only.
+env: production
+
 # frontend.mode selects the release variant (spec 11.1):
 #   embedded   - backend image "<tag>-embedded" serves the UI; no web Deployment.
 #   standalone - backend image "<tag>-headless" + separate leasegate-web Deployment; Ingress splits paths.
@@ -21,20 +25,35 @@ web:
     digest: ""
     pullPolicy: IfNotPresent
   replicas: 1
-  resources: {}
+  resources:
+    requests: {cpu: 10m, memory: 32Mi}
+    limits: {memory: 64Mi}
 
 imagePullSecrets: []
 
 api:
   replicas: 2
-  resources: {}
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {memory: 256Mi}
+  pdb: {enabled: true}   # maxUnavailable 1, rendered only when replicas > 1
 worker:
   replicas: 1
-  resources: {}
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {memory: 256Mi}
 migrate:
   enabled: true
   backoffLimit: 1
-  resources: {}
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {memory: 256Mi}
+# `leasegate doctor` as an init container on api: read-only checks, needs the DB (so it runs after the migrate hook).
+doctor:
+  enabled: true
+  resources:
+    requests: {cpu: 10m, memory: 32Mi}
+    limits: {memory: 128Mi}
 
 # External PostgreSQL. No secrets in values: reference an existing Secret holding the connection URL.
 database:
@@ -63,6 +82,10 @@ logLevel: info        # debug | info | warn | error
 # Prometheus metrics listener (never on the public port). No Service/Ingress exposes it: scrape pods directly.
 metrics:
   addr: ":9090"
+  # Prometheus Operator CRDs (monitoring.coreos.com) must exist. PodMonitor because no Service exposes metrics.
+  podMonitor: {enabled: false, interval: 30s, labels: {}}
+  # Alerts: revocation overdue (critical), grants at risk (expired, not yet verified revoked), OPA decision errors.
+  prometheusRule: {enabled: false, labels: {}}
 
 # Who may sign in and which roles they get (LEASEGATE_AUTH_*). Lists are comma-joined into one env var each.
 auth:
@@ -80,14 +103,22 @@ auth:
   allowAnyDomainUser: false
 
 # Google Workspace group verification. The service-account key JSON comes from an existing Secret mounted as a file.
-# directory.mode "static" is dev-only and rejected by the config in production, so it is not offered here.
+# directory.mode "static" (a ConfigMap of {"group@x": ["member@x"]}) is allowed only with env=staging.
 directory:
-  mode: google
+  mode: google        # google | static (staging only)
+  static:
+    existingConfigMap: ""
+    key: groups.json
   adminSubject: ""    # Workspace admin the service account impersonates (domain-wide delegation)
   baseUrl: ""         # optional Admin SDK base URL override
   serviceAccount:
     existingSecret: ""
     key: service-account.json
+
+# Extra CA certificate trusted for outbound TLS (Dex, provider endpoints behind a private CA): a Secret key holding PEM.
+trustedCA:
+  existingSecret: ""
+  key: ca.crt
 
 # Remaining tunables as LEASEGATE_* name: value (LEASEGATE_APPROVAL_TIMEOUT, LEASEGATE_JOBS_GRACE, LEASEGATE_SESSION_IDLE_TTL, LEASEGATE_GUARD_EVIDENCE_TTL,
 # LEASEGATE_POLICY_EVAL_TIMEOUT, LEASEGATE_OUTBOX_POLL_EVERY, LEASEGATE_RATE_LIMIT_WRITES_PER_ACTOR_PER_MINUTE, ...).
@@ -95,7 +126,7 @@ directory:
 tuning: {}
 
 # Phase 1 ships only the mock provider and the config rejects it in production, so a production install of this
-# chart is expected to fail closed at startup until real adapters land (Phases 2-4).
+# chart is expected to fail closed at startup until real adapters land (Phases 2-4). env=staging runs the mock.
 
 serviceAccount:
   create: true
@@ -113,7 +144,7 @@ ingress:
   tls:
     secretName: ""
 
-# Default-deny skeleton. Egress to PostgreSQL/Dex/provider APIs is NOT opened by default:
+# Default-deny skeleton. Only enforced when the cluster CNI implements NetworkPolicy (see the install docs for kind). Egress to PostgreSQL/Dex/provider APIs is NOT opened by default:
 # add rules to egress (raw NetworkPolicy egress entries) for your environment.
 networkPolicy:
   enabled: true

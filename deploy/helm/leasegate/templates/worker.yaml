@@ -27,6 +27,9 @@ spec:
           env: {{ include "leasegate.env" . | nindent 12 }}
           ports:
             - {name: metrics, containerPort: 9090}
+          # The worker serves its probes on the metrics listener (not exposed by any Service).
+          livenessProbe: {httpGet: {path: /health/live, port: metrics}, periodSeconds: 10, failureThreshold: 3}
+          readinessProbe: {httpGet: {path: /health/ready, port: metrics}, periodSeconds: 5, failureThreshold: 3}
           {{- include "leasegate.volumeMounts" . | nindent 10 }}
           securityContext: {{ include "leasegate.containerSecurity" . | nindent 12 }}
           {{- with .Values.worker.resources }}

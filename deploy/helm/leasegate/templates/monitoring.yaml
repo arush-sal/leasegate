@@ -1,0 +1,29 @@
+{{- if .Values.metrics.podMonitor.enabled }}
+# PodMonitor, not ServiceMonitor: metrics are deliberately not exposed by any Service (scraped from pods only).
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: {{ include "leasegate.name" . }}
+  labels: {{ include "leasegate.labels" . | nindent 4 }}
+    {{- with .Values.metrics.podMonitor.labels }}{{ toYaml . | nindent 4 }}{{ end }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: leasegate
+      app.kubernetes.io/instance: {{ .Release.Name }}
+    matchExpressions:
+      - {key: app.kubernetes.io/component, operator: In, values: [api, worker]}
+  podMetricsEndpoints:
+    - {port: metrics, path: /metrics, interval: {{ .Values.metrics.podMonitor.interval }}}
+{{- end }}
+{{- if .Values.metrics.prometheusRule.enabled }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "leasegate.name" . }}
+  labels: {{ include "leasegate.labels" . | nindent 4 }}
+    {{- with .Values.metrics.prometheusRule.labels }}{{ toYaml . | nindent 4 }}{{ end }}
+spec:
+{{ .Files.Get "files/prometheus-rules.yaml" | indent 2 }}
+{{- end }}

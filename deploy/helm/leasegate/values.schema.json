@@ -125,7 +125,25 @@
       "type": "array"
     },
     "api": {
-      "$ref": "#/definitions/workload"
+      "allOf": [
+        {
+          "$ref": "#/definitions/workload"
+        }
+      ],
+      "properties": {
+        "replicas": {},
+        "resources": {},
+        "pdb": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            }
+          }
+        }
+      },
+      "additionalProperties": false
     },
     "worker": {
       "$ref": "#/definitions/workload"
@@ -143,7 +161,8 @@
         "resources": {
           "type": "object"
         }
-      }
+      },
+      "additionalProperties": false
     },
     "database": {
       "type": "object",
@@ -314,6 +333,40 @@
         "addr": {
           "type": "string",
           "minLength": 1
+        },
+        "podMonitor": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "labels": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "interval": {
+              "type": "string",
+              "pattern": "^[0-9]+(ms|s|m|h)$"
+            }
+          }
+        },
+        "prometheusRule": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "labels": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            }
+          }
         }
       }
     },
@@ -409,7 +462,8 @@
       "properties": {
         "mode": {
           "enum": [
-            "google"
+            "google",
+            "static"
           ]
         },
         "adminSubject": {
@@ -423,6 +477,19 @@
           "additionalProperties": false,
           "properties": {
             "existingSecret": {
+              "type": "string"
+            },
+            "key": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "static": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "existingConfigMap": {
               "type": "string"
             },
             "key": {
@@ -445,6 +512,37 @@
         }
       },
       "additionalProperties": false
+    },
+    "env": {
+      "enum": [
+        "production",
+        "staging"
+      ]
+    },
+    "doctor": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "resources": {
+          "type": "object"
+        }
+      }
+    },
+    "trustedCA": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "existingSecret": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
     }
   }
 }

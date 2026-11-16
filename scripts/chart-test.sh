@@ -47,5 +47,15 @@ for mode in embedded standalone; do
     if helm template rel $c -f $v --set tuning.$n=x >/dev/null 2>&1; then bad "$mode: tuning may override $n"; fi
   done
   if helm template rel $c -f $v --set publicUrl= >/dev/null 2>&1; then bad "$mode: publicUrl is not required"; fi
+  # Hardening: every pod/container is non-root, read-only, drops ALL, seccomp RuntimeDefault, has resources; api has probes.
+  for kind in Deployment Job; do
+    yq -e "select(.kind==\"$kind\").spec.template.spec | select(.securityContext.runAsNonRoot != true or .securityContext.seccompProfile.type != \"RuntimeDefault\")" <<<"$out" >/dev/null 2>&1 && bad "$mode: $kind pod security context"
+    yq -e "select(.kind==\"$kind\").spec.template.spec | (.initContainers // []) + .containers | .[] | select(.securityContext.readOnlyRootFilesystem != true or .securityContext.capabilities.drop[0] != \"ALL\" or .resources.limits.memory == null)" <<<"$out" >/dev/null 2>&1 && bad "$mode: $kind container hardening/resources"
+  done
+  [ "$(yq -r 'select(.kind=="Deployment" and .metadata.name=="rel-api").spec.template.spec | .initContainers[0].args[0] + " " + .containers[0].readinessProbe.httpGet.path' <<<"$out")" = "doctor /health/ready" ] || bad "$mode: api lacks doctor init container or readiness probe"
+  yq -r 'select(.kind=="PodDisruptionBudget").metadata.name' <<<"$out" | grep -qx rel-api || bad "$mode: api PDB missing"
+  if helm template rel $c -f $v --set directory.mode=static --set directory.static.existingConfigMap=x >/dev/null 2>&1; then bad "$mode: production allows the static directory"; fi
+  helm template rel $c -f $v --set env=staging --set directory.mode=static --set directory.static.existingConfigMap=x | grep -q 'value: "/var/run/leasegate/static/groups.json"' || bad "$mode: staging static directory not wired"
 done
+command -v promtool >/dev/null && { promtool check rules $c/files/prometheus-rules.yaml >/dev/null || bad "prometheus rules invalid"; }
 exit $fail

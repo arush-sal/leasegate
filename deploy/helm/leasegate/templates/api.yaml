@@ -18,6 +18,22 @@ spec:
       serviceAccountName: {{ include "leasegate.sa" . }}
       {{- include "leasegate.common" . | nindent 6 }}
       {{- include "leasegate.volumes" . | nindent 6 }}
+      {{- if .Values.doctor.enabled }}
+      # Fast read-only preflight (config, DB + migrations at head, policy digest, OIDC discovery, directory). Runs after
+      # the pre-install/pre-upgrade migrate hook, so it fails the rollout instead of serving with a broken dependency.
+      initContainers:
+        - name: doctor
+          image: {{ include "leasegate.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: [{{ include "leasegate.binary" . | quote }}]
+          args: ["doctor"]
+          env: {{ include "leasegate.env" . | nindent 12 }}
+          {{- include "leasegate.volumeMounts" . | nindent 10 }}
+          securityContext: {{ include "leasegate.containerSecurity" . | nindent 12 }}
+          {{- with .Values.doctor.resources }}
+          resources: {{ toYaml . | nindent 12 }}
+          {{- end }}
+      {{- end }}
       containers:
         - name: api
           image: {{ include "leasegate.image" . | quote }}
@@ -28,8 +44,8 @@ spec:
           ports:
             - {name: http, containerPort: 8080}
             - {name: metrics, containerPort: 9090}
-          livenessProbe: {httpGet: {path: /health/live, port: http}}
-          readinessProbe: {httpGet: {path: /health/ready, port: http}}
+          livenessProbe: {httpGet: {path: /health/live, port: http}, periodSeconds: 10, failureThreshold: 3}
+          readinessProbe: {httpGet: {path: /health/ready, port: http}, periodSeconds: 5, failureThreshold: 3}
           {{- include "leasegate.volumeMounts" . | nindent 10 }}
           securityContext: {{ include "leasegate.containerSecurity" . | nindent 12 }}
           {{- with .Values.api.resources }}
@@ -46,3 +62,15 @@ spec:
   selector: {{ include "leasegate.selector" (dict "Release" .Release "component" "api") | nindent 4 }}
   ports:
     - {name: http, port: {{ .Values.service.port }}, targetPort: http}
+{{- if and .Values.api.pdb.enabled (gt (int .Values.api.replicas) 1) }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "leasegate.name" . }}-api
+  labels: {{ include "leasegate.labels" . | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: {{ include "leasegate.selector" (dict "Release" .Release "component" "api") | nindent 6 }}
+{{- end }}

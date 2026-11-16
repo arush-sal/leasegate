@@ -1,0 +1,23 @@
+# Plain Prometheus rule groups (also loadable by promtool / a non-operator Prometheus). Gauges are SQL-backed and
+# exported by both api and worker pods, hence max().
+groups:
+  - name: leasegate
+    rules:
+      - alert: LeaseGateRevocationOverdue
+        expr: max(leasegate_revocation_overdue) > 0
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $value }} grant(s) are REVOKE_OVERDUE: access past expiry has not been verified removed."
+          runbook: "docs/content/docs/runbooks.md"
+      - alert: LeaseGateGrantsAtRisk
+        expr: max(leasegate_grants_expired_unrevoked) > 0
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $value }} grant(s) are past expiry and not yet verified revoked."
+      - alert: LeaseGateOPADecisionErrors
+        expr: sum(increase(leasegate_opa_decision_errors[10m])) > 0
+        labels: {severity: warning}
+        annotations:
+          summary: "OPA evaluations failed closed in the last 10 minutes."
