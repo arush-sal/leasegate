@@ -205,7 +205,7 @@ components:
       description: Unauthenticated deployment facts the login page needs. No build identity.
       required: [env, providers_mode]
       properties:
-        env: {type: string, enum: [dev, production]}
+        env: {type: string, enum: [dev, staging, production]}
         providers_mode: {type: string, enum: [mock, none]}
     MockRequestable:
       type: object

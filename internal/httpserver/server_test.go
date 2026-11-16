@@ -255,3 +255,13 @@ func TestHeadlessDevLanding(t *testing.T) {
 		t.Errorf("embedded UI must win over the landing: %q", body(r))
 	}
 }
+
+// HSTS outside dev only: dev serves plain http on localhost, where a pinned HSTS entry would break other local apps.
+func TestHSTSOutsideDev(t *testing.T) {
+	for env, want := range map[string]bool{"dev": false, "staging": true, "production": true, "": true} {
+		got := get(New(Config{Env: env, UI: fixture}), "GET", "/health/live").Header().Get("Strict-Transport-Security")
+		if (got == "max-age=31536000; includeSubDomains") != want {
+			t.Errorf("env %q: Strict-Transport-Security = %q", env, got)
+		}
+	}
+}

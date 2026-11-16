@@ -803,7 +803,7 @@ export interface components {
         /** @description Unauthenticated deployment facts the login page needs. No build identity. */
         Meta: {
             /** @enum {string} */
-            env: "dev" | "production";
+            env: "dev" | "staging" | "production";
             /** @enum {string} */
             providers_mode: "mock" | "none";
         };

@@ -28,6 +28,7 @@ import (
 // Environments.
 const (
 	EnvDev        = "dev"
+	EnvStaging    = "staging" // production-shaped, but allows the mock provider and static directory (ADR-0021)
 	EnvProduction = "production"
 )
 
@@ -35,7 +36,7 @@ const minPseudonymKey = 32
 
 // Config is the whole process configuration.
 type Config struct {
-	Env                   string // "dev" | "production"; dev-only knobs below fail validation in production
+	Env                   string // "dev" | "staging" | "production"; dev-only knobs below fail validation outside dev (mock/static: production only)
 	DatabaseURL           string
 	PublicURL             *url.URL
 	HTTPAddr, MetricsAddr string
@@ -302,8 +303,8 @@ func (c Config) validate() []error {
 	var errs []error
 	bad := func(name, msg string) { errs = append(errs, fmt.Errorf("LEASEGATE_%s: %s", name, msg)) }
 	prod := c.Env == EnvProduction
-	if c.Env != EnvDev && !prod {
-		bad("ENV", "must be dev or production")
+	if c.Env != EnvDev && c.Env != EnvStaging && !prod {
+		bad("ENV", "must be dev, staging or production")
 	}
 	if c.DatabaseURL == "" {
 		bad("DATABASE_URL", "required")
@@ -311,8 +312,8 @@ func (c Config) validate() []error {
 	switch u := c.PublicURL; {
 	case u == nil || !u.IsAbs() || u.Host == "":
 		bad("PUBLIC_URL", "absolute URL required")
-	case prod && u.Scheme != "https":
-		bad("PUBLIC_URL", "https required in production")
+	case (prod || c.Env == EnvStaging) && u.Scheme != "https":
+		bad("PUBLIC_URL", "https required outside dev")
 	}
 	if c.Guard.EvidenceTTL > guard.MaxEvidenceTTL {
 		bad("GUARD_EVIDENCE_TTL", fmt.Sprintf("must not exceed %v (raise only by ADR)", guard.MaxEvidenceTTL))
@@ -352,7 +353,7 @@ func (c Config) validate() []error {
 	if len(c.Session.AuditPseudonymKey) < minPseudonymKey {
 		bad("SESSION_AUDIT_PSEUDONYM_KEY", fmt.Sprintf("required, at least %d bytes", minPseudonymKey))
 	}
-	if c.Session.InsecureDevCookies && (prod || !loopback(c.PublicURL)) {
+	if c.Session.InsecureDevCookies && (c.Env != EnvDev || !loopback(c.PublicURL)) {
 		bad("SESSION_INSECURE_DEV_COOKIES", "allowed only with LEASEGATE_ENV=dev and a loopback public URL")
 	}
 	return errs
