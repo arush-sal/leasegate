@@ -1,12 +1,13 @@
-// TODO(cp2 group C): owns this file. Grants list (/grants) and grant detail (/grants/:id: state timeline,
-// surrender, extend, residual exposure). Temporary cp2-foundation wrapper.
+// Group C: grants list (/grants) and grant detail (/grants/:id).
+import { ChevronRight } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Link, useParams } from "react-router";
 import { api, type Schemas } from "@/api/client";
 import { useMe, useRoles } from "@/app/session";
+import { Timeline, useAuditSteps } from "@/components/approvals/Timeline";
 import { GrantItem, Grants } from "@/components/iam/Grants";
 import { Alert } from "@/components/ui/alert";
-import { Card } from "@/components/ui/card";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { PageHeader } from "@/components/ui/page-header";
 import { SkeletonRows } from "@/components/ui/skeleton";
 import { errorText } from "@/lib/errors";
@@ -17,9 +18,7 @@ export function GrantsPage() {
   return (
     <>
       <PageHeader title="Grants" description="Access that was approved, with its verified state and expiry." />
-      <Card className="space-y-3 p-5 sm:p-6">
-        <Grants csrf={me.csrf_token} canManage={!roles.auditor} />
-      </Card>
+      <Grants csrf={me.csrf_token} canManage={!roles.auditor} />
     </>
   );
 }
@@ -32,12 +31,21 @@ export function GrantDetailPage() {
   const [err, setErr] = useState("");
   const load = useCallback(() => api<Schemas["Grant"]>("GET", `/api/v1/grants/${id}`).then(setGrant, (e) => setErr(errorText(e))), [id]);
   useEffect(() => void load(), [load]);
+  const audit = useAuditSteps("grant", id, (roles.admin || roles.auditor) && !!grant);
   return (
     <>
-      <PageHeader title="Grant" eyebrow={<Link to="/grants">Grants</Link>} />
-      <Card className="p-5 sm:p-6">
-        {err ? <Alert tone="danger" role="alert">{err}</Alert> : !grant ? <SkeletonRows rows={3} label="Loading grant..." /> : <ul><GrantItem g={grant} csrf={me.csrf_token} canManage={!roles.auditor} refresh={async () => { await load(); }} /></ul>}
-      </Card>
+      <PageHeader title="Grant" eyebrow={<span className="inline-flex items-center gap-1"><Link to="/grants">All grants</Link><ChevronRight aria-hidden className="size-3" />Detail</span>} />
+      {err ? <Alert tone="danger" role="alert" title="Could not load this grant.">{err}</Alert> : !grant ? <Card className="p-5"><SkeletonRows rows={4} label="Loading grant..." /></Card> : (
+        <div className="space-y-5">
+          <ul><GrantItem g={grant} csrf={me.csrf_token} canManage={!roles.auditor} refresh={async () => { await load(); }} detail /></ul>
+          {!!audit?.length && (
+            <Card>
+              <CardHeader><CardTitle>Audit trail</CardTitle><CardDescription>Every recorded change to this grant, oldest first.</CardDescription></CardHeader>
+              <CardContent><Timeline steps={audit} label="Audit trail" /></CardContent>
+            </Card>
+          )}
+        </div>
+      )}
     </>
   );
 }

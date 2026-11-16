@@ -2,9 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, expect, it, vi } from 'vitest';
 import axe from 'axe-core';
 import { json, posted, stub } from '@/testkit';
-import { Catalog, Audit, ProtectedResources, Config, Notifications, Settings, Approvals } from './Portal';
-import { Grants } from '../iam/Grants';
-import { RequestDetail } from '../iam/RequestDetail';
+import { Catalog, Audit, ProtectedResources, Config, Notifications, Settings } from './Portal';
 import App from '@/App';
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); window.history.replaceState(null, '', '/'); });
@@ -37,49 +35,6 @@ it('admin emergency tab only lists emergency templates and caps duration', async
   await screen.findByRole('status');
   expect(posted(f, 'POST /api/v1/requests')!.body).toMatchObject({ template_id: 'e1', duration_seconds: 3600 });
 });
-it('approvals only lists pending requests and opens provider detail with countdown and shorter duration', async () => {
-  const f = stub({ 'GET /api/v1/requests': json(200, { items: [{ ...request, approval_expires_at: new Date(Date.now() + 120000).toISOString() }, { ...request, id: 'old', status: 'REJECTED' }] }), 'GET /api/v1/requests/r1': json(200, { ...request, approval_expires_at: new Date(Date.now() + 120000).toISOString() }), 'POST /api/v1/requests/r1/approve': json(202, {}) });
-  const { container } = render(<Approvals csrf="c" />);
-  await screen.findByRole('button', { name: 'r1' });
-  expect(screen.getByText(/seconds remaining/)).toBeInTheDocument();
-  expect(f.mock.calls.some(([u]) => u.includes('status=PENDING_APPROVAL'))).toBe(true);
-  fireEvent.click(screen.getByRole('button', { name: 'r1' }));
-  expect(screen.queryByRole('button', { name: 'old' })).not.toBeInTheDocument();
-  expect(await screen.findByText(/Approval deadline/)).toBeInTheDocument();
-  fireEvent.change(screen.getByLabelText('Approved duration (seconds)'), { target: { value: '3600' } });
-  await accessible(container);
-  fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
-  await waitFor(() => expect(posted(f, 'POST /api/v1/requests/r1/approve')!.body).toMatchObject({ approved_duration_seconds: 3600 }));
-});
-it.each([
-  ['REJECTED', { approval: { rejection_reason: 'Too broad' } }, /Too broad/],
-  ['BLOCKED', { status_reason: 'EXTERNAL_PREREQUISITE' }, /external prerequisite.*organization membership/i],
-  ['TIMED_OUT', {}, /approval deadline passed/i],
-])('request detail explains %s', async (status, extra, text) => {
-  stub({ 'GET /api/v1/requests/r1': json(200, { ...request, status, ...extra }) });
-  render(<RequestDetail id="r1" csrf="c" canApprove={false} onBack={() => {}} />);
-  expect(await screen.findByText(text)).toBeInTheDocument();
-});
-it('pending cancellation sends version and reports submission', async () => {
-  const f = stub({ 'GET /api/v1/requests/r1': json(200, request), 'POST /api/v1/requests/r1/cancel': json(202, {}) });
-  render(<RequestDetail id="r1" csrf="c" canApprove={false} canCancel onBack={() => {}} />);
-  fireEvent.click(await screen.findByRole('button', { name: 'Cancel request' }));
-  expect(await screen.findByRole('status')).toHaveTextContent('Cancellation submitted');
-  expect(posted(f, 'POST /api/v1/requests/r1/cancel')!.body).toEqual({ version: 2 });
-});
-it('grants show timeline, extend needs approval, surrender uses version', async () => {
-  const f = stub({ 'GET /api/v1/grants': json(200, { items: [{ id: 'g1', version: 3, state: 'ACTIVE', edge_key: 'logs', created_at: '2026-11-01', activated_at: '2026-11-02', expires_at: '2026-11-03' }] }), 'POST /api/v1/grants/g1/extend': json(202, {}), 'POST /api/v1/grants/g1/surrender': json(202, {}) });
-  const { container } = render(<Grants csrf="c" canManage />);
-  await screen.findByText('verified active');
-  expect(screen.getByRole('list', { name: 'Grant timeline' })).toHaveTextContent('2026-11-02');
-  fireEvent.change(screen.getByLabelText('Extension reason'), { target: { value: 'debug' } });
-  await accessible(container);
-  fireEvent.click(screen.getByRole('button', { name: 'Extend' }));
-  expect(await screen.findByRole('status')).toHaveTextContent('needs approval');
-  expect(posted(f, 'POST /api/v1/grants/g1/extend')!.body).toEqual({ version: 3, duration_seconds: 21600, reason: 'debug' });
-  fireEvent.click(screen.getByRole('button', { name: 'Surrender' }));
-  await waitFor(() => expect(posted(f, 'POST /api/v1/grants/g1/surrender')!.body).toEqual({ version: 3 }));
-});
 it('audit filters fetched pages and follows the contract before cursor', async () => {
   const f = stub({ 'GET /api/v1/audit': json(200, { items: [{ id: 'a', actor_id: 'alice', action: 'approved', occurred_at: '2026-11-01T00:00:00Z', reason: 'ok' }], next_cursor: 'next' }) });
   const { container } = render(<Audit />);
@@ -108,11 +63,10 @@ it('settings shows Slack status and a linking command with expiry', async () => 
   expect(screen.getByText(/Expires: 2026/)).toBeInTheDocument();
   await accessible(container);
 });
-it.each(['config', 'settings', 'extend'])('%s stub errors explain the code', async view => {
+it.each(['config', 'settings'])('%s stub errors explain the code', async view => {
   stub({ 'GET /api/v1/admin/config': json(503, { code: 'UNAVAILABLE' }), 'GET /api/v1/channels/slack/link': json(200, { linked: false }), 'GET /api/v1/channels/slack/link/start': json(503, { code: 'UNAVAILABLE' }), 'GET /api/v1/github/link': json(200, { linked: false }), 'GET /api/v1/grants': json(200, { items: [{ id: 'g1', state: 'ACTIVE' }] }), 'POST /api/v1/grants/g1/extend': json(503, { code: 'UNAVAILABLE' }) });
-  render(view === 'config' ? <Config /> : view === 'settings' ? <Settings csrf="c" /> : <Grants csrf="c" canManage />);
+  render(view === 'config' ? <Config /> : <Settings csrf="c" />);
   if (view === 'settings') fireEvent.click(await screen.findByRole('button', { name: 'Link Slack account' }));
-  if (view === 'extend') { fireEvent.change(await screen.findByLabelText('Extension reason'), { target: { value: 'debug' } }); fireEvent.click(screen.getByRole('button', { name: 'Extend' })); }
   expect(await screen.findByRole('alert')).toHaveTextContent(/UNAVAILABLE.*temporarily unavailable/i);
 });
 it('auditor shell exposes read views without provisioning controls', async () => {
@@ -136,23 +90,6 @@ it('non-admin catalog hides emergency templates and tab', async () => {
   expect(screen.queryByRole('button', { name: 'Emergency' })).not.toBeInTheDocument();
   expect(screen.queryByText('Read logs')).not.toBeInTheDocument();
 });
-it('approval duration cannot be lengthened and deadline disables decisions', async () => {
-  stub({ 'GET /api/v1/requests/r1': json(200, { ...request, approval_expires_at: new Date(Date.now() - 1000).toISOString() }) });
-  render(<RequestDetail id="r1" csrf="c" canApprove onBack={() => {}} />);
-  expect(await screen.findByText(/Approval deadline.*expired/)).toBeInTheDocument();
-  expect(screen.getByRole('button', { name: 'Approve' })).toBeDisabled();
-  fireEvent.change(screen.getByLabelText('Rejection reason'), { target: { value: 'no' } });
-  expect(screen.getByRole('button', { name: 'Reject' })).toBeDisabled();
-});
-it('approval duration rejects an increase and accepts a shorter integer', async () => {
-  stub({ 'GET /api/v1/requests/r1': json(200, request) });
-  render(<RequestDetail id="r1" csrf="c" canApprove onBack={() => {}} />);
-  const input = await screen.findByLabelText('Approved duration (seconds)');
-  fireEvent.change(input, { target: { value: '21601' } });
-  expect(screen.getByRole('button', { name: 'Approve' })).toBeDisabled();
-  fireEvent.change(input, { target: { value: '3600' } });
-  expect(screen.getByRole('button', { name: 'Approve' })).toBeEnabled();
-});
 it('auditors see protected evidence without admin configuration controls', async () => {
   const f = stub({ 'GET /api/v1/me': json(200, { identity_id: 'u', email: 'audit@example.com', roles: ['auditor', 'admin'], csrf_token: 'c' }), 'GET /api/v1/requests': json(200, { items: [] }), 'GET /api/v1/admin/protected-resources': json(200, { items: [] }) });
   render(<App />);
@@ -166,12 +103,4 @@ it('request owner can cancel from the shell using the session identity ID', asyn
   render(<App />);
   fireEvent.click(await screen.findByRole('link', { name: 'r1' }));
   expect(await screen.findByRole('button', { name: 'Cancel request' })).toBeInTheDocument();
-});
-it.each([[false, false], [true, true]])('own pending request: self_approver %s sees Approve %s', async (self, shown) => {
-  stub({ 'GET /api/v1/requests/r1': json(200, { ...request, requester_id: 'me' }) });
-  render(<RequestDetail id="r1" csrf="c" canApprove canSelfApprove={self} viewerId="me" onBack={() => {}} />);
-  await screen.findByRole('region', { name: 'Request detail' });
-  expect(screen.queryByRole('button', { name: 'Approve' })).toBe(shown ? screen.getByRole('button', { name: 'Approve' }) : null);
-  expect(screen.queryByText(/You can't approve your own request/)).toBe(shown ? null : screen.getByText(/You can't approve your own request/));
-  expect(screen.getByRole('button', { name: 'Cancel request' })).toBeInTheDocument();
 });

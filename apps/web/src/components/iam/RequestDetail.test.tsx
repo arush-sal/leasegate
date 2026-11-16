@@ -63,3 +63,74 @@ it("reject requires a reason", async () => {
   fireEvent.click(reject);
   await waitFor(() => expect(posted(f, "POST /api/v1/requests/r1/reject")!.body).toEqual({ version: 4, reason: "too broad" }));
 });
+
+const mock = { id: "r1", version: 2, provider: "mock", status: "PENDING_APPROVAL", duration_seconds: 21600, reason: "debug", edge_key: "mock/logs", entitlement: { kind: "read", permission: "read" }, created_at: "2026-11-16T10:00:00Z", source_channel: "web" };
+
+it.each([
+  ["REJECTED", { approval: { decision: "REJECT", rejection_reason: "Too broad" } }, /Rejected: Too broad/],
+  ["BLOCKED", { status_reason: "EXTERNAL_PREREQUISITE" }, /external prerequisite.*organization membership/i],
+  ["TIMED_OUT", {}, /approval deadline passed/i],
+])("request detail explains %s", async (status, extra, text) => {
+  stub({ "GET /api/v1/requests/r1": json(200, { ...mock, status, ...extra }) });
+  render(<RequestDetail id="r1" csrf="c" canApprove={false} onBack={() => {}} />);
+  expect(await screen.findByText(text)).toBeInTheDocument();
+});
+
+it("pending cancellation sends version and reports submission", async () => {
+  const f = stub({ "GET /api/v1/requests/r1": json(200, mock), "POST /api/v1/requests/r1/cancel": json(202, {}) });
+  render(<RequestDetail id="r1" csrf="c" canApprove={false} canCancel onBack={() => {}} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Cancel request" }));
+  expect(await screen.findByRole("status")).toHaveTextContent("Cancellation submitted");
+  expect(posted(f, "POST /api/v1/requests/r1/cancel")!.body).toEqual({ version: 2 });
+});
+
+it("approval deadline counts down and, once passed, disables decisions", async () => {
+  stub({ "GET /api/v1/requests/r1": json(200, { ...mock, approval_expires_at: new Date(Date.now() - 1000).toISOString() }) });
+  render(<RequestDetail id="r1" csrf="c" canApprove onBack={() => {}} />);
+  expect(await screen.findByText("Deadline passed")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled();
+  fireEvent.change(screen.getByLabelText("Rejection reason"), { target: { value: "no" } });
+  expect(screen.getByRole("button", { name: "Reject" })).toBeDisabled();
+});
+
+it("approval duration rejects an increase and sends a shorter integer", async () => {
+  const f = stub({ "GET /api/v1/requests/r1": json(200, mock), "POST /api/v1/requests/r1/approve": json(202, {}) });
+  render(<RequestDetail id="r1" csrf="c" canApprove onBack={() => {}} />);
+  const input = await screen.findByLabelText("Approved duration (seconds)");
+  fireEvent.change(input, { target: { value: "21601" } });
+  expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled();
+  expect(input).toHaveAttribute("aria-invalid", "true");
+  fireEvent.change(input, { target: { value: "3600" } });
+  expect(screen.getByText(/Grants 1h/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+  await waitFor(() => expect(posted(f, "POST /api/v1/requests/r1/approve")!.body).toEqual({ version: 2, approved_duration_seconds: 3600 }));
+  expect(await screen.findByRole("status")).toHaveTextContent("Approval submitted");
+});
+
+it.each([[false, false], [true, true]])("own pending request: self_approver %s sees Approve %s", async (self, shown) => {
+  stub({ "GET /api/v1/requests/r1": json(200, { ...mock, requester_id: "me" }) });
+  render(<RequestDetail id="r1" csrf="c" canApprove canSelfApprove={self} viewerId="me" onBack={() => {}} />);
+  await screen.findByRole("region", { name: "Request detail" });
+  expect(screen.queryByRole("button", { name: "Approve" })).toBe(shown ? screen.getByRole("button", { name: "Approve" }) : null);
+  expect(screen.queryByRole("button", { name: "Reject" })).toBe(shown ? screen.getByRole("button", { name: "Reject" }) : null);
+  expect(screen.queryByText(/You can't approve your own request/)).toBe(shown ? null : screen.getByText(/You can't approve your own request/));
+  expect(screen.getByRole("button", { name: "Cancel request" })).toBeInTheDocument();
+  expect(screen.getByText("You")).toBeInTheDocument();
+});
+
+it("shows a diff preview for requests without a provider review and a derived activity timeline", async () => {
+  stub({ "GET /api/v1/requests/r1": json(200, mock) });
+  render(<RequestDetail id="r1" csrf="c" canApprove={false} onBack={() => {}} />);
+  expect(await screen.findByRole("region", { name: "Change preview" })).toHaveTextContent("read/read on mock/logs");
+  expect(screen.getByRole("list", { name: "Activity" })).toHaveTextContent(/Submitted.*Awaiting approver/);
+});
+
+it("admins see the audit trail as the activity timeline", async () => {
+  const f = stub({
+    "GET /api/v1/requests/r1": json(200, mock),
+    "GET /api/v1/audit": json(200, { items: [{ id: "a1", seq: 1, action: "request.created", reason: "debug", actor_kind: "user", occurred_at: "2026-11-16T10:00:00Z" }] }),
+  });
+  render(<RequestDetail id="r1" csrf="c" canApprove onBack={() => {}} showAudit />);
+  expect(await screen.findByText("Request created")).toBeInTheDocument();
+  expect(f.mock.calls.some(([u]) => u.includes("entity_type=request") && u.includes("entity_id=r1"))).toBe(true);
+});

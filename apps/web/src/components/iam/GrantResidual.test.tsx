@@ -14,5 +14,5 @@ it("grants list shows residual exposure and honest state labels", async () => {
   });
   render(<Grants />);
   expect(await screen.findByText("edge revoked; existing sessions may persist")).toBeInTheDocument();
-  expect(screen.getByText(/until 2030-01-01T12:00:00Z/)).toBeInTheDocument();
+  expect(document.querySelector('time[datetime="2030-01-01T12:00:00Z"]')).not.toBeNull();
 });
