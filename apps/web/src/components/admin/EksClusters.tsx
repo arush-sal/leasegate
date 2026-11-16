@@ -1,5 +1,14 @@
+import { Checkbox } from "../ui/checkbox";
+import { errorText } from "@/lib/errors";
+import { Alert } from "../ui/alert";
+import { Badge } from "../ui/badge";
+import { Label, Field } from "../ui/label";
+import { Input } from "../ui/input";
+import { EmptyState } from "../ui/empty-state";
+import { SkeletonRows } from "../ui/skeleton";
+import { toast } from "../ui/toast";
 import { useCallback, useEffect, useState } from "react";
-import { api, ApiError, type Schemas } from "@/api/client";
+import { api, type Schemas } from "@/api/client";
 import { Button } from "@/components/ui/button";
 
 type Cfg = Schemas["EKSClusterConfig"];
@@ -16,18 +25,19 @@ function Allowlist({ id, cfg, csrf, onSaved }: { id: string; cfg: Cfg; csrf: str
     try {
       const eks: Cfg = { allowed_policy_arns: split(arns), allowed_namespaces: split(ns), allow_cluster_scope: cl };
       await api("POST", `/api/v1/admin/scopes/${id}/eks-allowlist`, { csrf, body: { eks, reason } satisfies Schemas["EKSAllowlistUpdate"] });
+      toast({ title: "Cluster configuration saved", tone: "success" });
       onSaved();
     } catch (e) {
-      setErr(e instanceof ApiError ? e.message : "update failed");
+      setErr(errorText(e));
     }
   };
   return (
-    <div className="mt-2 space-y-1">
-      <label className="block">Policy ARNs <input className="border px-1" value={arns} onChange={(e) => setArns(e.target.value)} /></label>
-      <label className="block">Namespaces <input className="border px-1" value={ns} onChange={(e) => setNs(e.target.value)} /></label>
-      <label className="flex gap-2"><input type="checkbox" checked={cl} onChange={(e) => setCl(e.target.checked)} />Allow cluster scope</label>
-      <label className="block">Reason <input id="al-reason" className="border px-1" value={reason} onChange={(e) => setReason(e.target.value)} /></label>
-      {err && <p role="alert">{err}</p>}
+    <div className="mt-4 space-y-4">
+      <Field label={<>Policy ARNs</>}>{ids => <Input {...ids} value={arns} onChange={(e) => setArns(e.target.value)} />}</Field>
+      <Field label={<>Namespaces</>}>{ids => <Input {...ids} value={ns} onChange={(e) => setNs(e.target.value)} />}</Field>
+      <label className="flex items-center gap-2 text-sm"><Checkbox checked={cl} onChange={(e) => setCl(e.target.checked)} />Allow cluster scope</label>
+      <div className="space-y-1.5"><Label htmlFor="al-reason">Reason</Label><Input id="al-reason" value={reason} onChange={(e) => setReason(e.target.value)} /></div>
+      {err && <Alert tone="danger" role="alert">{err}</Alert>}
       <Button disabled={!reason.trim()} onClick={() => void save()}>Save allowlist</Button>
     </div>
   );
@@ -42,7 +52,7 @@ export function EksClusters({ csrf }: { csrf: string }) {
     () =>
       api<Schemas["ScopePage"]>("GET", "/api/v1/admin/scopes")
         .then((p) => setItems(p.items.filter((s) => s.provider === "eks")))
-        .catch(() => setErr("load failed")),
+        .catch((e: unknown) => setErr(errorText(e))),
     [],
   );
   useEffect(() => void load(), [load]);
@@ -60,21 +70,23 @@ export function EksClusters({ csrf }: { csrf: string }) {
         reason: f.reason,
       };
       await api("POST", "/api/v1/admin/scopes", { csrf, body });
+      toast({ title: "Cluster configuration saved", tone: "success" });
       await load();
     } catch (e) {
-      setErr(e instanceof ApiError ? e.message : "register failed");
+      setErr(errorText(e));
     }
   };
   return (
-    <section aria-label="EKS clusters" className="space-y-2 text-sm">
-      <h2 className="text-lg font-medium">EKS clusters</h2>
-      {err && <p role="alert">{err}</p>}
-      <ul className="divide-y rounded-lg border">
+    <section aria-label="EKS clusters" className="space-y-4 text-sm">
+      {err && <Alert tone="danger" role="alert">{err}</Alert>}
+      {!items && !err && <div role="status"><SkeletonRows label="Loading EKS clusters..." /></div>}
+      {items?.length === 0 && <EmptyState title="No EKS clusters." />}
+      <ul className="divide-y divide-border rounded-lg border border-border">
         {items?.map((s) => (
           <li key={s.id} className="p-3">
-            <span className="font-mono">{s.scope_key}</span> {s.status}
+            <span className="break-all font-mono">{s.scope_key}</span> <Badge tone={s.status === "approved" ? "success" : "pending"}>{s.status}</Badge>
             {s.eks && (
-              <p className="text-neutral-600">
+              <p className="text-muted-foreground">
                 policies: {s.eks.allowed_policy_arns.join(", ") || "none"}; namespaces: {s.eks.allowed_namespaces.join(", ") || "none"}; cluster scope: {s.eks.allow_cluster_scope ? "allowed" : "denied"}
               </p>
             )}
@@ -88,15 +100,15 @@ export function EksClusters({ csrf }: { csrf: string }) {
           </li>
         ))}
       </ul>
-      <label className="block">Account ID <input className="border px-1" value={f.account} onChange={set("account")} /></label>
-      <label className="block">Region <input className="border px-1" value={f.region} onChange={set("region")} /></label>
-      <label className="block">Cluster name <input className="border px-1" value={f.name} onChange={set("name")} /></label>
-      <label className="block">Protect tag key <input className="border px-1" value={f.tk} onChange={set("tk")} /></label>
-      <label className="block">Protect tag value <input className="border px-1" value={f.tv} onChange={set("tv")} /></label>
-      <label className="block">Policy ARNs (comma separated) <input id="reg-arns" className="border px-1" value={f.arns} onChange={set("arns")} /></label>
-      <label className="block">Namespaces (comma separated) <input id="reg-ns" className="border px-1" value={f.ns} onChange={set("ns")} /></label>
-      <label className="flex gap-2"><input type="checkbox" checked={f.cl} onChange={(e) => setF({ ...f, cl: e.target.checked })} />Initial cluster scope allowed</label>
-      <label className="block">Reason <input id="reg-reason" className="border px-1" value={f.reason} onChange={set("reason")} /></label>
+      <Field label={<>Account ID</>}>{ids => <Input {...ids} value={f.account} onChange={set("account")} />}</Field>
+      <Field label={<>Region</>}>{ids => <Input {...ids} value={f.region} onChange={set("region")} />}</Field>
+      <Field label={<>Cluster name</>}>{ids => <Input {...ids} value={f.name} onChange={set("name")} />}</Field>
+      <Field label={<>Protect tag key</>}>{ids => <Input {...ids} value={f.tk} onChange={set("tk")} />}</Field>
+      <Field label={<>Protect tag value</>}>{ids => <Input {...ids} value={f.tv} onChange={set("tv")} />}</Field>
+      <div className="space-y-1.5"><Label htmlFor="reg-arns">Policy ARNs (comma separated)</Label><Input id="reg-arns" value={f.arns} onChange={set("arns")} /></div>
+      <div className="space-y-1.5"><Label htmlFor="reg-ns">Namespaces (comma separated)</Label><Input id="reg-ns" value={f.ns} onChange={set("ns")} /></div>
+      <label className="flex items-center gap-2 text-sm"><Checkbox checked={f.cl} onChange={(e) => setF({ ...f, cl: e.target.checked })} />Initial cluster scope allowed</label>
+      <div className="space-y-1.5"><Label htmlFor="reg-reason">Reason</Label><Input id="reg-reason" value={f.reason} onChange={set("reason")} /></div>
       <Button disabled={!ok} onClick={() => void register()}>Register cluster</Button>
     </section>
   );

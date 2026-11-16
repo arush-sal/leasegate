@@ -62,5 +62,5 @@ it("shows API codes on submission errors", async () => {
   fireEvent.change(screen.getByLabelText("Permission"), { target: { value: "read" } });
   fireEvent.change(screen.getByLabelText("Reason"), { target: { value: "why" } });
   fireEvent.click(screen.getByRole("button", { name: "Submit request" }));
-  expect(await screen.findByRole("alert")).toHaveTextContent("NOT_IMPLEMENTED: stub");
+  expect(await screen.findByRole("alert")).toHaveTextContent("This feature is not available yet.");
 });

@@ -1,33 +1,42 @@
 import type { Schemas } from "@/api/client";
+import { ChangePreview, type DiffLine } from "@/components/approvals/ChangePreview";
+import { reviewCard } from "@/components/iam/IamReview";
+import { Alert } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
 
 export function EksReview({ review }: { review: Schemas["EKSReview"] }) {
-  const has = (c: Schemas["EKSWarning"]["code"]) => review.warnings.find((w) => w.code === c);
+  const unverified = review.warnings.find((w) => w.code === "NAMESPACE_UNVERIFIED");
   const others = review.warnings.filter((w) => w.code !== "NAMESPACE_UNVERIFIED");
+  const lines: DiffLine[] = [
+    { sign: "+", text: <>associate <span>{review.policy_arn}</span></> },
+    { sign: " ", text: <>to <span>{review.principal_arn}</span></> },
+    { sign: " ", text: <>on cluster <span>{review.cluster_key}</span></> },
+    { sign: " ", text: <>scope <span className="font-semibold">{review.scope.type}</span></> },
+  ];
   return (
-    <section aria-label="EKS review" className="mt-4 space-y-2 rounded-lg border border-neutral-300 p-3 text-sm">
-      <h3 className="font-medium">EKS access policy association</h3>
-      <p>Cluster <span className="font-mono">{review.cluster_key}</span></p>
-      <p>Principal <span className="font-mono">{review.principal_arn}</span></p>
-      <p>Policy <span className="font-mono">{review.policy_arn}</span></p>
-      <p>
-        Scope: <strong>{review.scope.type}</strong>
-        {review.scope.namespaces?.map((n) => <span key={n} className="ml-1 rounded bg-neutral-100 px-1 font-mono">{n}</span>)}
-      </p>
-      {has("NAMESPACE_UNVERIFIED") && (
-        <p role="alert" className="rounded border border-amber-600 bg-amber-50 p-2 font-semibold">
-          Warning: the namespaces above are not verified to exist; EKS cannot confirm them. {has("NAMESPACE_UNVERIFIED")!.detail}
+    <section aria-label="EKS review" className={reviewCard}>
+      <h3 className="text-base">EKS access policy association</h3>
+      <ChangePreview lines={lines} title="Amazon EKS" />
+      {!!review.scope.namespaces?.length && (
+        <p className="flex flex-wrap items-center gap-1.5">
+          Namespaces: {review.scope.namespaces.map((n) => <Badge key={n} tone="neutral" className="font-mono">{n}</Badge>)}
         </p>
       )}
+      {unverified && (
+        <Alert role="alert" tone="pending" title="Namespaces not verified">
+          Warning: the namespaces above are not verified to exist; EKS cannot confirm them. {unverified.detail}
+        </Alert>
+      )}
       {review.entry_present && (
-        <p>
+        <p className="text-muted-foreground">
           An access entry already exists{review.entry_type ? ` (${review.entry_type})` : ""}
           {review.entry_broker_created ? " and was created by LeaseGate." : "."}
           {!review.entry_broker_created && " The existing entry is preserved and never deleted; only this policy association is managed."}
         </p>
       )}
       {others.length > 0 && (
-        <ul>
-          {others.map((w, i) => <li key={i}><strong>{w.code}</strong>: {w.detail}</li>)}
+        <ul className="space-y-2">
+          {others.map((w, i) => <li key={i} className="flex flex-wrap items-baseline gap-2"><Badge tone="pending" className="font-mono">{w.code}</Badge><span>{w.detail}</span></li>)}
         </ul>
       )}
     </section>

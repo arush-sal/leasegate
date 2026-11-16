@@ -5,14 +5,14 @@ import { checkA11y } from './a11y';
 for (const [user, roles] of [['alice', ['admin', 'approver']], ['bob', ['requester']], ['carol', ['auditor']]] as [User, string[]][]) {
   test(`${user} signs in with their roles and logs out`, async ({ page, baseURL }) => {
     await loginAs(page, user);
-    const header = page.getByRole('banner');
-    await expect(header).toContainText(email(user));
+    const account = page.getByRole('region', { name: 'Account' });
+    await expect(account).toContainText(email(user));
     if (baseURL?.startsWith('https:')) { // make test-kind: the session cookie is a real __Host- Secure cookie
       const session = (await page.context().cookies()).filter(c => c.name.startsWith('__Host-'));
       expect(session.length).toBeGreaterThan(0);
       for (const c of session) expect([c.secure, c.httpOnly, c.path, c.domain]).toEqual([true, true, '/', new URL(baseURL).hostname]);
     }
-    for (const role of roles) await expect(header).toContainText(role);
+    for (const role of roles) await expect(account).toContainText(new RegExp(role, 'i'));
     await checkA11y(page);
     await page.getByRole('button', { name: 'Log out', exact: true }).click();
     await expect(page.getByRole('link', { name: 'Sign in with SSO' })).toBeVisible();

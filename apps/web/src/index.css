@@ -1,7 +1,194 @@
 @import "tailwindcss";
+/* Self-hosted variable fonts (OFL-1.1); bundled by Vite, no external loads (CSP default-src 'self'). */
+@import "@fontsource-variable/inter";
+@import "@fontsource-variable/jetbrains-mono";
+
+/* Dark mode is a class on <html>, set by src/lib/theme.ts before the first render. */
+@custom-variant dark (&:where(.dark, .dark *));
+
+/*
+ * Semantic tokens. Every pair below meets WCAG AA (4.5:1) for normal text in its theme:
+ * foreground/background, muted-foreground on muted and card, primary-foreground on primary,
+ * accent-foreground on accent, <tone> on <tone>-soft.
+ */
+:root {
+  color-scheme: light;
+  --background: #ffffff;
+  --foreground: #0f172a;
+  --card: #ffffff;
+  --card-foreground: #0f172a;
+  --popover: #ffffff;
+  --popover-foreground: #0f172a;
+  --muted: #f8fafc;
+  --muted-strong: #f1f5f9;
+  --muted-foreground: #475569;
+  --border: #e2e8f0;
+  --input: #cbd5e1;
+  --ring: #6366f1;
+  --primary: #4f46e5;
+  --primary-hover: #4338ca;
+  --primary-foreground: #ffffff;
+  --accent: #eef2ff;
+  --accent-foreground: #3730a3;
+  --success: #15803d;
+  --success-soft: #f0fdf4;
+  --success-border: #bbf7d0;
+  --pending: #92400e;
+  --pending-soft: #fffbeb;
+  --pending-border: #fde68a;
+  --caution: #9a3412;
+  --caution-soft: #fff7ed;
+  --caution-border: #fed7aa;
+  --danger: #b91c1c;
+  --danger-soft: #fef2f2;
+  --danger-border: #fecaca;
+  --danger-solid: #dc2626;
+  --info: #3730a3;
+  --info-soft: #eef2ff;
+  --info-border: #c7d2fe;
+  --neutral: #334155;
+  --neutral-soft: #f1f5f9;
+  --neutral-border: #e2e8f0;
+  --shadow-color: 15 23 42;
+  --radius: 0.625rem;
+}
+
+.dark {
+  color-scheme: dark;
+  --background: #0a0f1c;
+  --foreground: #e2e8f0;
+  --card: #0f1626;
+  --card-foreground: #e2e8f0;
+  --popover: #131b2e;
+  --popover-foreground: #e2e8f0;
+  --muted: #0c1322;
+  --muted-strong: #18223a;
+  --muted-foreground: #94a3b8;
+  --border: #1e293b;
+  --input: #334155;
+  --ring: #818cf8;
+  --primary: #818cf8;
+  --primary-hover: #a5b4fc;
+  --primary-foreground: #0a0f1c;
+  --accent: #1e1b4b;
+  --accent-foreground: #c7d2fe;
+  --success: #86efac;
+  --success-soft: #052e16;
+  --success-border: #14532d;
+  --pending: #fcd34d;
+  --pending-soft: #3a1a04;
+  --pending-border: #78350f;
+  --caution: #fdba74;
+  --caution-soft: #3b1306;
+  --caution-border: #7c2d12;
+  --danger: #fca5a5;
+  --danger-soft: #3b0a0a;
+  --danger-border: #7f1d1d;
+  --danger-solid: #dc2626;
+  --info: #c7d2fe;
+  --info-soft: #1e1b4b;
+  --info-border: #3730a3;
+  --neutral: #cbd5e1;
+  --neutral-soft: #1e293b;
+  --neutral-border: #334155;
+  --shadow-color: 0 0 0;
+}
+
+@theme inline {
+  --font-sans: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-muted: var(--muted);
+  --color-muted-strong: var(--muted-strong);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-primary: var(--primary);
+  --color-primary-hover: var(--primary-hover);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-success: var(--success);
+  --color-success-soft: var(--success-soft);
+  --color-success-border: var(--success-border);
+  --color-pending: var(--pending);
+  --color-pending-soft: var(--pending-soft);
+  --color-pending-border: var(--pending-border);
+  --color-caution: var(--caution);
+  --color-caution-soft: var(--caution-soft);
+  --color-caution-border: var(--caution-border);
+  --color-danger: var(--danger);
+  --color-danger-soft: var(--danger-soft);
+  --color-danger-border: var(--danger-border);
+  --color-danger-solid: var(--danger-solid);
+  --color-info: var(--info);
+  --color-info-soft: var(--info-soft);
+  --color-info-border: var(--info-border);
+  --color-neutral: var(--neutral);
+  --color-neutral-soft: var(--neutral-soft);
+  --color-neutral-border: var(--neutral-border);
+
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+
+  --shadow-xs: 0 1px 2px 0 rgb(var(--shadow-color) / 0.05);
+  --shadow-sm: 0 1px 3px 0 rgb(var(--shadow-color) / 0.08), 0 1px 2px -1px rgb(var(--shadow-color) / 0.08);
+  --shadow-lg: 0 10px 30px -10px rgb(var(--shadow-color) / 0.25), 0 4px 8px -4px rgb(var(--shadow-color) / 0.1);
+
+  /* Type scale (Inter): page title 1.5rem, section 1rem, body 0.875rem, meta 0.75rem. */
+  --text-title: 1.5rem;
+  --text-title--line-height: 2rem;
+  --text-title--letter-spacing: -0.02em;
+
+  --animate-in: fade-in 150ms ease-out;
+  --animate-shimmer: shimmer 1.6s ease-in-out infinite;
+}
+
+@keyframes fade-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes shimmer {
+  50% { opacity: 0.55; }
+}
 
 @layer base {
-  :focus-visible { outline: 2px solid #1d4ed8; outline-offset: 3px; }
-  input:not([type="checkbox"]):not([type="radio"]), textarea, select { display: block; width: 100%; max-width: 100%; border: 1px solid #737373; padding: 0.35rem; border-radius: 0.25rem; }
-  h2 { font-size: 1.25rem; font-weight: 600; }
+  * { border-color: var(--border); }
+  html { background: var(--background); }
+  body {
+    background: var(--background);
+    color: var(--foreground);
+    font-family: var(--font-sans);
+    font-feature-settings: "cv11", "ss01";
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+  :focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+  ::selection { background: var(--accent); color: var(--accent-foreground); }
+  a { color: var(--primary); }
+  code, kbd, samp { font-family: var(--font-mono); font-size: 0.85em; }
+  /* Legacy screens (pre-cp2 components) still use raw form controls; give them the token look. */
+  input:not([type="checkbox"]):not([type="radio"]), textarea, select {
+    display: block; width: 100%; max-width: 100%;
+    border: 1px solid var(--input); background: var(--card); color: var(--foreground);
+    padding: 0.4rem 0.65rem; border-radius: var(--radius-md); font-size: 0.875rem;
+  }
+  input[type="checkbox"], input[type="radio"] { accent-color: var(--primary); }
+  h2 { font-size: 1.0625rem; font-weight: 600; letter-spacing: -0.01em; }
+  h3 { font-weight: 600; }
+  dialog { color: var(--foreground); }
+  dialog::backdrop { background: rgb(2 6 23 / 0.55); backdrop-filter: blur(2px); }
+  .theme-switching *, .theme-switching *::before, .theme-switching *::after { transition: none !important; }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+  }
 }

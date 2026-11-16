@@ -11,6 +11,8 @@ export default defineConfig(({ mode }) => ({
   build: {
     outDir: mode === "standalone" ? "dist-standalone" : "dist-embedded",
     emptyOutDir: true,
+    // Never inline assets as data: URIs: CSP font-src falls back to default-src 'self', which refuses data: fonts.
+    assetsInlineLimit: 0,
   },
   // Dev only (scripts/dev.sh): one origin for the UI, /api and /auth. The backend's PUBLIC_URL is this origin, so the
   // Dex redirect, the login cookie and the CSRF origin check all agree. 127.0.0.1 avoids localhost resolving to ::1;
