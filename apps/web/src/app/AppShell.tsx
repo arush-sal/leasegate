@@ -106,10 +106,13 @@ export function AppShell() {
   return (
     <div className="min-h-dvh lg:grid lg:grid-cols-[16rem_minmax(0,1fr)]">
       <a href="#content" className="sr-only z-50 rounded-md bg-primary px-3 py-2 text-primary-foreground focus:not-sr-only focus:fixed focus:top-3 focus:left-3">Skip to content</a>
-      <aside aria-label="Sidebar" className="sticky top-0 hidden h-dvh flex-col overflow-y-auto border-r border-border bg-muted px-3 py-5 lg:flex">
-        <Logo className="mb-6 px-2" />
-        <Sidebar />
-      </aside>
+      {/* Column wrapper paints the sidebar background for the full page height; the aside itself stays sticky. */}
+      <div className="hidden border-r border-border bg-muted lg:block">
+        <aside aria-label="Sidebar" className="sticky top-0 flex h-dvh flex-col overflow-y-auto px-3 py-5">
+          <Logo className="mb-6 px-2" />
+          <Sidebar />
+        </aside>
+      </div>
       <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b border-border bg-background/90 px-4 backdrop-blur lg:hidden">
         <Logo />
         <Button variant="ghost" size="icon" aria-label="Open navigation" aria-expanded={navOpen} onClick={() => setNavOpen(true)}>
