@@ -1,7 +1,7 @@
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import path from "node:path";
-import { defineConfig } from "vitest/config";
+import { configDefaults, defineConfig } from "vitest/config";
 
 // The two build modes are packaging variants only: same source, same base,
 // same assets. Only the output directory differs (spec 11.1).
@@ -25,5 +25,5 @@ export default defineConfig(({ mode }) => ({
       ]),
     ),
   },
-  test: { environment: "jsdom", setupFiles: ["./src/setup-tests.ts"] },
+  test: { exclude: [...configDefaults.exclude, "e2e/**"], environment: "jsdom", setupFiles: ["./src/setup-tests.ts"] },
 }));

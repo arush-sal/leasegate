@@ -51,3 +51,13 @@ it("listRequests returns null on 401", async () => {
   vi.stubGlobal("fetch", vi.fn(async () => ({ ok: false, status: 401, json: async () => ({}) })));
   expect(await listRequests()).toBeNull();
 });
+
+it('getMeta returns null for HTTP, network, and JSON failures', async () => {
+  const { getMeta } = await import('./client');
+  for (const response of [Promise.resolve(json(500, {})), Promise.resolve({ ok: true, json: async () => { throw new Error('bad JSON'); } })]) {
+    vi.stubGlobal('fetch', vi.fn(() => response));
+    expect(await getMeta()).toBeNull();
+  }
+  vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')));
+  expect(await getMeta()).toBeNull();
+});

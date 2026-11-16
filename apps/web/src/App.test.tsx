@@ -202,3 +202,46 @@ it("loads requestable orgs after OAuth completion so the linked identity is curr
   await waitFor(() => expect(f.mock.calls.some(([u]) => u === "/api/v1/github/orgs")).toBe(true));
   window.history.replaceState(null, "", "/");
 });
+
+it.each(['dev', 'production', null])('signed-out hints follow meta %s and fetch meta once', async env => {
+  const f = stub({ '/api/v1/me': json(401, {}), '/api/v1/meta': env ? json(200, { env, providers_mode: 'mock' }) : json(500, {}) });
+  render(<App />);
+  expect(await screen.findByRole('heading', { name: 'Sign in to LeaseGate' })).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: 'Sign in with SSO' })).toHaveAttribute('href', '/auth/login');
+  expect(screen.queryByLabelText('Development accounts')).toBe(env === 'dev' ? screen.getByLabelText('Development accounts') : null);
+  expect(f.mock.calls.filter(([u]) => u === '/api/v1/meta')).toHaveLength(1);
+});
+it('successful session on /login replaces the URL with /', async () => {
+  window.history.replaceState(null, '', '/login?error=login_failed');
+  stub({ '/api/v1/me': json(200, me), '/api/v1/requests': json(200, { items: [] }) });
+  render(<App />);
+  await screen.findByText(me.email);
+  expect(window.location.pathname).toBe('/');
+  expect(window.location.search).toBe('');
+});
+
+it.each([['requester', 'mock', true], ['auditor', 'mock', false], ['requester', 'none', false]])('mock request entry for %s in %s mode', async (role, mode, shown) => {
+  stub({ '/api/v1/me': json(200, { ...me, roles: [role] }), '/api/v1/requests': json(200, { items: [] }), '/api/v1/meta': json(200, { env: 'dev', providers_mode: mode }) });
+  render(<App />);
+  await screen.findByText(me.email);
+  expect(screen.queryByRole('button', { name: 'New mock request' })).toBe(shown ? screen.getByRole('button', { name: 'New mock request' }) : null);
+});
+it('opens the submitted mock request from the success message', async () => {
+  stub({
+    '/api/v1/me': json(200, me), '/api/v1/meta': json(200, { env: 'dev', providers_mode: 'mock' }), '/api/v1/requests': json(200, { items: [] }),
+    '/api/v1/mock/requestables': json(200, { items: [{ name: 'dev-readers', edge_key: 'edge', state: 'eligible', entitlement: { kind: 'mock_edge', permission: 'read' } }] }),
+    '/api/v1/requests/r9': json(200, { id: 'r9', provider: 'mock', entitlement: { kind: 'mock_edge', permission: 'read' }, status: 'PENDING_APPROVAL', duration_seconds: 300 }),
+  });
+  // This test's local stub keys by URL, so distinguish the POST explicitly.
+  const original = globalThis.fetch;
+  vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => init?.method === 'POST' && url === '/api/v1/requests' ? Promise.resolve(json(202, { request_id: 'r9' })) : original(url, init)));
+  render(<App />);
+  fireEvent.click(await screen.findByRole('button', { name: 'New mock request' }));
+  fireEvent.click(await screen.findByRole('radio', { name: /dev-readers/ }));
+  fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'test' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Submit request' }));
+  expect(await screen.findByRole('status')).toHaveTextContent('Request submitted: r9');
+  fireEvent.click(screen.getByRole('button', { name: 'Open request r9' }));
+  expect(await screen.findByRole('region', { name: 'Request detail' })).toHaveTextContent('r9');
+  expect(screen.getByRole('button', { name: 'Approve' })).toBeVisible();
+});
