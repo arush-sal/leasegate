@@ -1,12 +1,11 @@
 import { test, expect, type Page } from '@playwright/test';
-import { approve, loginAs, newRequest, openRequest, requestState, uniqueReason } from './helpers';
+import { apiGet, approve, loginAs, newRequest, openRequest, requestState, uniqueReason } from './helpers';
 
 // A second context gives alice an independent cookie jar from bob.
 async function grantRow(page: Page, id: string) {
   await page.getByRole('button', { name: 'Grants', exact: true }).click();
   // Read the request's grant id to isolate the row from older grants for this edge.
-  const response = await page.request.get(`/api/v1/requests/${id}`);
-  const request = await response.json() as { grant_id?: string };
+  const request = (await apiGet<{ grant_id?: string }>(page, `/api/v1/requests/${id}`)).body;
   expect(request.grant_id).toBeTruthy();
   const row = page.getByRole('listitem', { name: `Grant ${request.grant_id}`, exact: true });
   await expect.poll(async () => {
@@ -25,10 +24,10 @@ test('bob request becomes active then expires and is verified revoked', async ({
     await loginAs(alice, 'alice');
     await approve(alice, id);
     // ACTIVE lasts ~8s, so assert persisted activation evidence rather than observing the live label.
-    const request = await (await page.request.get(`/api/v1/requests/${id}`)).json() as { grant_id?: string };
+    const request = (await apiGet<{ grant_id?: string }>(page, `/api/v1/requests/${id}`)).body;
     expect(request.grant_id).toBeTruthy();
     await expect.poll(async () => {
-      const grant = await (await page.request.get(`/api/v1/grants/${request.grant_id}`)).json() as { state: string; activated_at?: string };
+      const grant = (await apiGet<{ state: string; activated_at?: string }>(page, `/api/v1/grants/${request.grant_id}`)).body;
       return `${grant.state} ${grant.activated_at ? 'activated' : 'never-activated'}`;
     }, { timeout: 60_000, intervals: [500, 1000, 2000] }).toBe('REVOKED activated');
     await requestState(page, id, 'edge revoked; existing sessions may persist');

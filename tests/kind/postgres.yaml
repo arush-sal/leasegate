@@ -1,0 +1,30 @@
+# TEST ONLY (make test-kind): ephemeral PostgreSQL 18.7 (same digest as deploy/compose), emptyDir storage, fixed test password.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: postgres, namespace: leasegate}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: postgres}}
+  template:
+    metadata: {labels: {app: postgres}}
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:18.7@sha256:9f4fd4aa918f52ae3d6f3b687f1de90d8f867cd4d520021545a9a50c120eae3b
+          env:
+            - {name: POSTGRES_USER, value: leasegate}
+            - {name: POSTGRES_PASSWORD, value: kind-only-not-a-secret}
+            - {name: POSTGRES_DB, value: leasegate}
+            - {name: PGDATA, value: /var/lib/postgresql/data/pgdata}
+          ports: [{containerPort: 5432}]
+          # TCP login: the image restarts postgres once after init, so a socket check is not enough.
+          readinessProbe: {exec: {command: [pg_isready, -h, 127.0.0.1, -U, leasegate, -d, leasegate]}, periodSeconds: 2}
+          volumeMounts: [{name: data, mountPath: /var/lib/postgresql/data}]
+      volumes: [{name: data, emptyDir: {}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: postgres, namespace: leasegate}
+spec:
+  selector: {app: postgres}
+  ports: [{port: 5432, targetPort: 5432}]

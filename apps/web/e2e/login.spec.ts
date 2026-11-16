@@ -1,17 +1,22 @@
 import { test, expect } from '@playwright/test';
-import { email, loginAs, type User } from './helpers';
+import { apiGet, email, loginAs, type User } from './helpers';
 import { checkA11y } from './a11y';
 
 for (const [user, roles] of [['alice', ['admin', 'approver']], ['bob', ['requester']], ['carol', ['auditor']]] as [User, string[]][]) {
-  test(`${user} signs in with their roles and logs out`, async ({ page }) => {
+  test(`${user} signs in with their roles and logs out`, async ({ page, baseURL }) => {
     await loginAs(page, user);
     const header = page.getByRole('banner');
     await expect(header).toContainText(email(user));
+    if (baseURL?.startsWith('https:')) { // make test-kind: the session cookie is a real __Host- Secure cookie
+      const session = (await page.context().cookies()).filter(c => c.name.startsWith('__Host-'));
+      expect(session.length).toBeGreaterThan(0);
+      for (const c of session) expect([c.secure, c.httpOnly, c.path, c.domain]).toEqual([true, true, '/', new URL(baseURL).hostname]);
+    }
     for (const role of roles) await expect(header).toContainText(role);
     await checkA11y(page);
     await page.getByRole('button', { name: 'Log out', exact: true }).click();
     await expect(page.getByRole('link', { name: 'Sign in with SSO' })).toBeVisible();
-    expect((await page.request.get('/api/v1/me')).status()).toBe(401);
+    expect((await apiGet(page, '/api/v1/me')).status).toBe(401);
   });
 }
 test('replayed callback expires in a fresh context', async ({ page, browser, baseURL }) => {
@@ -35,6 +40,8 @@ test('login hides arbitrary error input and displays development hints', async (
   await expect(page.getByRole('heading', { name: 'Sign in to LeaseGate' })).toBeVisible();
   await expect(page.locator('body')).not.toContainText('<script>');
   await expect(page.getByRole('alert')).toHaveCount(0);
-  await expect(page.getByRole('complementary', { name: 'Development accounts' })).toContainText('password');
+  // Development hints only in dev; staging (make test-kind) is production-shaped and shows none.
+  if (process.env.E2E_ENV === 'staging') await expect(page.getByRole('complementary', { name: 'Development accounts' })).toHaveCount(0);
+  else await expect(page.getByRole('complementary', { name: 'Development accounts' })).toContainText('password');
   await checkA11y(page);
 });

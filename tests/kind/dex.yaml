@@ -1,0 +1,58 @@
+# TEST ONLY (make test-kind): Dex with the dev fixture users (alice/bob/carol, password "password") behind the ingress at
+# https://dex.leasegate.test/dex. The same issuer URL resolves from the browser (Chromium --host-resolver-rules to the kind
+# port mapping) and from pods (CoreDNS rewrite to the Traefik Service). Fixture users and a test-only client secret.
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: dex, namespace: leasegate}
+data:
+  config.yaml: |
+    issuer: https://dex.leasegate.test/dex
+    storage: {type: memory}
+    web: {http: 0.0.0.0:5556}
+    oauth2: {skipApprovalScreen: true}
+    enablePasswordDB: true
+    staticClients:
+      - id: leasegate
+        name: LeaseGate (kind)
+        secret: kind-only-not-a-secret
+        redirectURIs: [https://leasegate.test/auth/callback]
+    staticPasswords:
+      - {email: alice@example.com, username: alice, userID: 6d1b5a0e-6c0f-4a6e-9c1d-0a1b2c3d4e01, hash: "$2a$10$2b2cU8CPhOTaGrs1HRQuAueS7JTT5ZHsHSzYiFPm1leZck7Mc8T4W"}
+      - {email: bob@example.com, username: bob, userID: 6d1b5a0e-6c0f-4a6e-9c1d-0a1b2c3d4e02, hash: "$2a$10$2b2cU8CPhOTaGrs1HRQuAueS7JTT5ZHsHSzYiFPm1leZck7Mc8T4W"}
+      - {email: carol@example.com, username: carol, userID: 6d1b5a0e-6c0f-4a6e-9c1d-0a1b2c3d4e03, hash: "$2a$10$2b2cU8CPhOTaGrs1HRQuAueS7JTT5ZHsHSzYiFPm1leZck7Mc8T4W"}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: dex, namespace: leasegate}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: dex}}
+  template:
+    metadata: {labels: {app: dex}}
+    spec:
+      containers:
+        - name: dex
+          image: ghcr.io/dexidp/dex:v2.46.1@sha256:65b72ca0f4b0bf6d4ada84ec21da8851782563404ac7b8f926923d27ceced9ab
+          command: [dex, serve, /etc/dex/config.yaml]
+          ports: [{containerPort: 5556}]
+          readinessProbe: {httpGet: {path: /dex/.well-known/openid-configuration, port: 5556}, periodSeconds: 2}
+          volumeMounts: [{name: config, mountPath: /etc/dex}]
+      volumes: [{name: config, configMap: {name: dex}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: dex, namespace: leasegate}
+spec:
+  selector: {app: dex}
+  ports: [{name: http, port: 5556, targetPort: 5556}]
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: {name: dex, namespace: leasegate}
+spec:
+  ingressClassName: traefik
+  tls: [{hosts: [dex.leasegate.test], secretName: leasegate-tls}]
+  rules:
+    - host: dex.leasegate.test
+      http:
+        paths: [{path: /dex, pathType: Prefix, backend: {service: {name: dex, port: {name: http}}}}]

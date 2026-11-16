@@ -22,6 +22,13 @@ export async function loginAs(page: Page, user: User) {
   if (await grant.isVisible()) await grant.click();
   await expect(header).toContainText(email(user));
 }
+// GET from inside the page (browser cookies, DNS mapping and CA trust), not Playwright's Node-side request client.
+export async function apiGet<T = unknown>(page: Page, path: string): Promise<{ status: number; body: T }> {
+  return page.evaluate(async p => {
+    const r = await fetch(p, { headers: { Accept: 'application/json' } });
+    return { status: r.status, body: r.headers.get('content-type')?.includes('json') ? await r.json() : null };
+  }, path) as Promise<{ status: number; body: T }>;
+}
 export const uniqueReason = () => `e2e-${crypto.randomUUID().slice(0, 8)}`;
 export async function newRequest(page: Page, duration = 120) {
   await page.getByRole('button', { name: 'Requests', exact: true }).click();
@@ -56,7 +63,7 @@ export async function approve(page: Page, id: string) {
 }
 export async function requestState(page: Page, id: string, state: string) {
   if (state === 'verified active' || state === 'edge revoked; existing sessions may persist') {
-    const request = await (await page.request.get(`/api/v1/requests/${id}`)).json() as { grant_id?: string };
+    const request = (await apiGet<{ grant_id?: string }>(page, `/api/v1/requests/${id}`)).body;
     expect(request.grant_id).toBeTruthy();
     await page.getByRole('button', { name: 'Grants', exact: true }).click();
     const row = page.getByRole('listitem', { name: `Grant ${request.grant_id}`, exact: true });
