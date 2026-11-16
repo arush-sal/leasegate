@@ -16,6 +16,13 @@ make dev     # PostgreSQL 18.7 and Dex via Docker, migrate, seed, serve, worker,
 discovery tag, resources an admin selected as manageable, one tagged (protected) resource and one discovered but unselected
 resource.
 
+Open `http://localhost:5173` and sign in as `alice`, `bob` or `carol` (`@example.com`, password `password`). Vite serves the
+UI and proxies `/api` and `/auth` to the API on `127.0.0.1:8080`, so the login stays on one origin. alice is requester,
+approver and admin; bob is a requester; carol is a read-only auditor. Each requester has mock edges `dev-readers`
+(grantable), `prod-admins` (protected) and `unreviewed` (blocked), listed by `GET /api/v1/mock/requestables`.
+`LG_DEV_EMBEDDED=1 make dev` serves the embedded UI on `http://localhost:8080` instead, and `LEASEGATE_APPROVAL_TIMEOUT=2m`
+shortens the approval deadline. `make test-e2e` runs the browser tests against a throwaway stack on random ports.
+
 ## Configuration
 
 All configuration is environment variables named `LEASEGATE_<UPPER_SNAKE_PATH>` (for example `LEASEGATE_JOBS_JOB_TIMEOUT`).

@@ -12,7 +12,18 @@ export default defineConfig(({ mode }) => ({
     outDir: mode === "standalone" ? "dist-standalone" : "dist-embedded",
     emptyOutDir: true,
   },
-  // Dev only: same-origin /api/v1 and the /auth login flow are proxied to a local backend.
-  server: { proxy: { "/api": "http://localhost:8080", "/auth": "http://localhost:8080" } },
+  // Dev only (scripts/dev.sh): one origin for the UI, /api and /auth. The backend's PUBLIC_URL is this origin, so the
+  // Dex redirect, the login cookie and the CSRF origin check all agree. 127.0.0.1 avoids localhost resolving to ::1;
+  // changeOrigin stays false because CSRF protection compares Origin with the forwarded Host.
+  server: {
+    port: Number(process.env.LG_DEV_WEB_PORT ?? 5173),
+    strictPort: true,
+    proxy: Object.fromEntries(
+      ["/api", "/auth"].map((p) => [
+        p,
+        { target: `http://127.0.0.1:${process.env.LG_DEV_APP_PORT ?? 8080}`, changeOrigin: false },
+      ]),
+    ),
+  },
   test: { environment: "jsdom", setupFiles: ["./src/setup-tests.ts"] },
 }));

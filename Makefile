@@ -40,7 +40,7 @@ NVM := { [ ! -s "$${NVM_DIR:-$$HOME/.nvm}/nvm.sh" ] || { . "$${NVM_DIR:-$$HOME/.
 define not-implemented
 	@echo "make $@: not implemented" >&2; exit 1
 endef
-docker-local test-e2e verify-release sandbox-check:
+docker-local verify-release sandbox-check:
 	$(not-implemented)
 
 # Run a workstream-owned script; fail loudly until it is merged.
@@ -68,6 +68,10 @@ test-integration: build-web
 
 test-dex:
 	$(call script,scripts/test-dex.sh)
+
+# Browser E2E against a throwaway stack (random ports, unique compose project): embedded binary + Vite proxy topology.
+test-e2e:
+	$(NVM) scripts/test-e2e.sh
 
 # Optional: AWS IAM adapter SDK smoke test against a digest-pinned LocalStack on 127.0.0.1 (dummy creds; never AWS).
 test-aws-local:
