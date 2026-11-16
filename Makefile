@@ -33,7 +33,7 @@ NVM := { [ ! -s "$${NVM_DIR:-$$HOME/.nvm}/nvm.sh" ] || { . "$${NVM_DIR:-$$HOME/.
 	&& [ "$$(node --version)" = "v$$(tr -d '[:space:]' < .nvmrc)" ] \
 	|| { echo "node $$(node --version 2>&1) != v$$(tr -d '[:space:]' < .nvmrc) (.nvmrc); run nvm install/use" >&2; exit 1; };
 
-.PHONY: setup generate check-generated test test-embedded test-policy test-migrations test-integration test-dex test-e2e test-kind test-aws-local \
+.PHONY: setup generate check-generated test test-embedded test-policy test-migrations test-integration test-dex test-e2e test-kind test-aws-local test-backup test-alerts \
         lint lint-openapi lint-workflows security license-inventory build-web build-embedded build-standalone build build-chart snapshot \
         docker-local sbom release-manifest release-proof release dev docs verify-release sandbox-check
 
@@ -76,6 +76,15 @@ test-e2e:
 # Helm chart on a throwaway kind cluster (Traefik, cert-manager CA, in-cluster Postgres + Dex), then the browser E2E over https.
 test-kind:
 	$(NVM) scripts/test-kind.sh
+
+# Backup (pg_dump) -> restore into a fresh PostgreSQL -> doctor -> migrations at head -> read-only reconcile -> data equal.
+test-backup:
+	scripts/test-backup.sh
+
+# Alert rules: promtool check + unit tests; the chart's copy must be byte-identical to deploy/prometheus/rules.yaml.
+test-alerts:
+	cmp deploy/prometheus/rules.yaml deploy/helm/leasegate/files/prometheus-rules.yaml
+	cd deploy/prometheus && promtool check rules rules.yaml && promtool test rules rules_test.yaml
 
 # Optional: AWS IAM adapter SDK smoke test against a digest-pinned LocalStack on 127.0.0.1 (dummy creds; never AWS).
 test-aws-local:
@@ -163,12 +172,13 @@ sbom:
 	@shopt -s nullglob; for f in dist/*.tar.gz dist/*.zip dist/chart/*.tgz; do \
 		[ -f "$$f.spdx.json" ] || syft scan "$$f" --output spdx-json="$$f.spdx.json"; done; ls dist/*.spdx.json dist/chart/*.spdx.json 2>/dev/null || true
 
-# Full local release proof. Order matters: snapshot runs --clean and wipes dist/, so chart and SBOMs come after it.
+# Full local release proof (ends with an ephemeral-key cosign sign/verify of checksums and one image). Order matters: snapshot runs --clean and wipes dist/, so chart and SBOMs come after it.
 release-proof:
 	$(MAKE) snapshot
 	$(MAKE) build-chart
 	$(MAKE) sbom
 	$(MAKE) release-manifest
+	scripts/cosign-proof.sh
 
 # Publishing release: CI only (release.yml, after make build-web and registry login; needs GITHUB_TOKEN).
 release:

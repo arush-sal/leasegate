@@ -112,7 +112,7 @@ closed and `LEASEGATE_ENV` defaults to `production`. See the [setup guide](docs/
 - Terraform-managed targets are protected only through an admin-configured discovery tag and admin resource selection. LeaseGate does not read Terraform state.
 - A resource is changed only if it is discovered, admin-selected as manageable, not tag-protected and its evidence is fresh; otherwise it fails closed.
 - `ACTIVE` and `REVOKED` are recorded only after verification. Revoking an assignment does not end provider sessions already issued.
-- Report vulnerabilities per [SECURITY.md](SECURITY.md). Details: [security docs](docs/content/docs/security.md).
+- Report vulnerabilities per [SECURITY.md](SECURITY.md). Details: [security docs](docs/content/docs/security/_index.md).
 
 ## Contributing
 

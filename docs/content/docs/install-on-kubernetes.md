@@ -28,8 +28,10 @@ What the chart does:
 - **Availability:** resource requests and limits, probes on `/health/live` and `/health/ready`, and an api
   PodDisruptionBudget whenever `api.replicas > 1`.
 - **Monitoring (opt-in):** `metrics.podMonitor.enabled` and `metrics.prometheusRule.enabled`. These need the Prometheus
-  Operator CRDs. The alerts are revocation overdue (critical), grants at risk and OPA errors. The plain rule file is
-  `deploy/helm/leasegate/files/prometheus-rules.yaml` (`promtool check rules`).
+  Operator CRDs. The alerts are revocation overdue (critical), grants at risk before the deadline, OPA decision
+  errors, outbox backlog, notification failures, unacknowledged dead letters and open drift. The plain rule file is
+  `deploy/prometheus/rules.yaml` (the chart carries a byte-identical copy); `make test-alerts` runs `promtool check
+  rules` and the `promtool test rules` unit tests in `deploy/prometheus/rules_test.yaml`.
 - **NetworkPolicy:** a default-deny policy plus the `networkPolicy.ingressFrom` and `networkPolicy.egress` you add. It
   is only enforced when the CNI implements NetworkPolicy. Do not treat it as a control on a CNI that ignores it.
 

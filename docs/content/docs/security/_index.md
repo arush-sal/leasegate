@@ -18,3 +18,9 @@ weight: 5
 - No real provider has been tested. Sandbox validation gates (`tests/sandbox/README.md`) are pending authorization.
 
 Report vulnerabilities as described in [SECURITY.md](https://github.com/arush-sal/leasegate/blob/master/SECURITY.md).
+
+## Threat model
+
+[Threat model and control evidence]({{< relref "threat-model.md" >}}) describes implemented controls, test coverage and residual risks.
+
+The Phase 1 statements above are retained historical scope notes; consult the threat model for current source evidence.
