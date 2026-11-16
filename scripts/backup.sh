@@ -10,7 +10,9 @@ url=$1 out=$2
 image=${LEASEGATE_PG_IMAGE:-postgres:18.7@sha256:9f4fd4aa918f52ae3d6f3b687f1de90d8f867cd4d520021545a9a50c120eae3b}
 pg() { if command -v "$1" >/dev/null; then "$@"; else docker run --rm -i --network host -e PGPASSWORD "$image" "$@"; fi; }
 umask 077
-tmp="$out.partial"
+# Fresh mode-0600 file created with O_EXCL beside the destination (never a predictable, pre-existing or symlinked path),
+# then renamed atomically on the same filesystem.
+tmp=$(mktemp "$(dirname -- "$out")/.$(basename -- "$out").XXXXXX")
 trap 'rm -f "$tmp"' EXIT
 pg pg_dump --format=custom --no-owner --no-privileges --dbname="$url" >"$tmp"
 # A truncated dump must not look like a backup: list its table of contents before publishing it.
