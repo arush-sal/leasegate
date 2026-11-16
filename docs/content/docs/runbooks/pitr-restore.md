@@ -57,7 +57,8 @@ There is no verified API read-only switch; keep the API down. Suspend automation
 
    This reads every approved scope, records drift events and prints active, expired-unrevoked, `REVOKE_OVERDUE` and open
    drift counts. It never calls Apply/Revoke or enqueues jobs; it DOES write review evidence to the restored database.
-   Exit 1 means error. Resolve missing provider access rather than accepting incomplete counts.
+   Exit 1 means error, including any approved scope whose provider adapter is not enabled in this environment (named in
+   the output with `scopes_skipped`). Resolve missing provider access rather than accepting incomplete counts.
 
 5. Review drift and overdue grants against current provider state: database recovery does not rewind provider access.
    Obtain an explicit decision for ambiguous edges using the emergency revocation and drift procedures. After approval,

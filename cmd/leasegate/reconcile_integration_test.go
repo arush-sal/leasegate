@@ -59,7 +59,7 @@ func TestReconcileReadOnly(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("reconcile --read-only: %d\n%s", code, out)
 	}
-	for _, want := range []string{"expired_unrevoked=1", "revoke_overdue=0", "drift_open=0", "read-only"} {
+	for _, want := range []string{"expired_unrevoked=1", "revoke_overdue=0", "drift_open=0", "read-only", "scopes_scanned=1", "scopes_skipped=0"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}
@@ -78,5 +78,15 @@ func TestReconcileReadOnly(t *testing.T) {
 	}
 	if n := count(`SELECT count(*) FROM grants WHERE state <> 'EXPIRED' AND edge_key = 'e:ro'`); n != 0 {
 		t.Error("grant state moved")
+	}
+
+	// An approved scope whose adapter is not enabled was never inspected: fail, never a silent pass.
+	if _, err := pool.Exec(context.Background(), `INSERT INTO approved_provider_scopes (provider, scope_key, external_id, status, approved_by, approved_at, protect_tag_key, protect_tag_value)
+		SELECT 'aws', '111122223333', '111122223333', 'approved', id, now(), 'leasegate-protect', 'true' FROM identities LIMIT 1`); err != nil {
+		t.Fatal(err)
+	}
+	code, out = runCmd("reconcile", "--read-only")
+	if code != 1 || !strings.Contains(out, "scopes_skipped=1") || !strings.Contains(out, "aws/111122223333") {
+		t.Fatalf("uncovered scope: want exit 1 naming aws/111122223333, got %d\n%s", code, out)
 	}
 }

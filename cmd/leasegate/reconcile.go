@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/arush-sal/leasegate/internal/config"
+	"github.com/arush-sal/leasegate/internal/domain"
 	"github.com/arush-sal/leasegate/internal/jobs"
 	"github.com/arush-sal/leasegate/internal/observability"
 	"github.com/arush-sal/leasegate/internal/storage/postgres"
@@ -53,6 +55,19 @@ func reconcileCmd(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "leasegate reconcile: providers: %v\n", err)
 		return 1
 	}
+	// Every approved scope must have its adapter enabled here: ProviderDrift skips
+	// uncovered scopes, and a restore must not pass on scopes it never inspected.
+	scopes, err := db.New(st.Pool).ApprovedScopes(ctx)
+	if err != nil {
+		fmt.Fprintf(stderr, "leasegate reconcile: scopes: %v\n", err)
+		return 1
+	}
+	var skipped []string
+	for _, s := range scopes {
+		if prov[domain.ProviderKind(s.Provider)] == nil {
+			skipped = append(skipped, s.Provider+"/"+s.ScopeKey)
+		}
+	}
 	w := &jobs.Worker{Store: st, Providers: prov, Log: observability.NewLogger(stderr, cfg.LogLevel)}
 	drift, err := w.ProviderDrift(ctx)
 	if err != nil {
@@ -68,8 +83,12 @@ func reconcileCmd(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "leasegate reconcile: report: %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "read-only reconcile: new_drift=%d drift_open=%d active=%d expired_unrevoked=%d revoke_overdue=%d\n",
-		drift, open, active, expired, overdue)
+	fmt.Fprintf(stdout, "read-only reconcile: scopes_scanned=%d scopes_skipped=%d new_drift=%d drift_open=%d active=%d expired_unrevoked=%d revoke_overdue=%d\n",
+		len(scopes)-len(skipped), len(skipped), drift, open, active, expired, overdue)
 	fmt.Fprintln(stdout, "no provider writes were made; review drift and overdue grants before starting the worker")
+	if len(skipped) > 0 {
+		fmt.Fprintf(stderr, "leasegate reconcile: FAIL approved scopes not inspected (enable their provider adapters): %s\n", strings.Join(skipped, ", "))
+		return 1
+	}
 	return 0
 }
