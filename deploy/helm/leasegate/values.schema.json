@@ -284,6 +284,9 @@
         "ingressFrom": {
           "type": "array"
         },
+        "metricsFrom": {
+          "type": "array"
+        },
         "egress": {
           "type": "array"
         },

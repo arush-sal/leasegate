@@ -28,7 +28,8 @@ What the chart does:
 - **Availability:** resource requests and limits, probes on `/health/live` and `/health/ready`, and an api
   PodDisruptionBudget whenever `api.replicas > 1`.
 - **Monitoring (opt-in):** `metrics.podMonitor.enabled` and `metrics.prometheusRule.enabled`. These need the Prometheus
-  Operator CRDs. The alerts are revocation overdue (critical), grants at risk before the deadline, OPA decision
+  Operator CRDs. With the NetworkPolicy on, the PodMonitor also requires `networkPolicy.metricsFrom` (the Prometheus
+  pods or namespace), which opens port 9090 to that source only; the chart refuses to render without it. The alerts are revocation overdue (critical), grants at risk before the deadline, OPA decision
   errors, outbox backlog, notification failures, unacknowledged dead letters and open drift. The plain rule file is
   `deploy/prometheus/rules.yaml` (the chart carries a byte-identical copy); `make test-alerts` runs `promtool check
   rules` and the `promtool test rules` unit tests in `deploy/prometheus/rules_test.yaml`.

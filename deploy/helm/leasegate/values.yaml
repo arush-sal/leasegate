@@ -149,6 +149,7 @@ ingress:
 networkPolicy:
   enabled: true
   ingressFrom: []   # raw "from" entries allowed to reach api/web port, e.g. the ingress controller namespace
+  metricsFrom: []   # raw "from" entries allowed to scrape port 9090 (Prometheus); required when metrics.podMonitor.enabled
   egress: []
   dns: {namespace: kube-system, podLabel: kube-dns}   # DNS egress is limited to this namespace and k8s-app label
 

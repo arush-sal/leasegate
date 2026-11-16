@@ -57,5 +57,10 @@ for mode in embedded standalone; do
   if helm template rel $c -f $v --set directory.mode=static --set directory.static.existingConfigMap=x >/dev/null 2>&1; then bad "$mode: production allows the static directory"; fi
   helm template rel $c -f $v --set env=staging --set directory.mode=static --set directory.static.existingConfigMap=x | grep -q 'value: "/var/run/leasegate/static/groups.json"' || bad "$mode: staging static directory not wired"
 done
+# Monitoring through the default-deny NetworkPolicy: the scraper needs an explicit allowance on the metrics port only.
+if helm template rel $c -f $v --set metrics.podMonitor.enabled=true >/dev/null 2>&1; then bad "podMonitor without networkPolicy.metricsFrom must fail"; fi
+mon="$(helm template rel $c -f $v --set metrics.podMonitor.enabled=true --set-json 'networkPolicy.metricsFrom=[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"monitoring"}}}]')"
+[ "$(yq -r 'select(.kind=="NetworkPolicy").spec.ingress[]? | select(.from[].namespaceSelector.matchLabels."kubernetes.io/metadata.name"=="monitoring") | .ports[].port' <<<"$mon")" = 9090 ] \
+  || bad "metricsFrom does not open exactly port 9090 to the scraper"
 command -v promtool >/dev/null && { promtool check rules $c/files/prometheus-rules.yaml >/dev/null || bad "prometheus rules invalid"; }
 exit $fail
