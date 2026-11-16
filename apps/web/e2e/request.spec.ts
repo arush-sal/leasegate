@@ -24,7 +24,13 @@ test('bob request becomes active then expires and is verified revoked', async ({
     const alice = await context.newPage();
     await loginAs(alice, 'alice');
     await approve(alice, id);
-    await requestState(page, id, 'verified active');
+    // ACTIVE lasts ~8s, so assert persisted activation evidence rather than observing the live label.
+    const request = await (await page.request.get(`/api/v1/requests/${id}`)).json() as { grant_id?: string };
+    expect(request.grant_id).toBeTruthy();
+    await expect.poll(async () => {
+      const grant = await (await page.request.get(`/api/v1/grants/${request.grant_id}`)).json() as { state: string; activated_at?: string };
+      return `${grant.state} ${grant.activated_at ? 'activated' : 'never-activated'}`;
+    }, { timeout: 60_000, intervals: [500, 1000, 2000] }).toBe('REVOKED activated');
     await requestState(page, id, 'edge revoked; existing sessions may persist');
   } finally { await context.close(); }
 });
