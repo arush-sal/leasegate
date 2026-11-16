@@ -55,6 +55,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/meta": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Environment and provider mode (unauthenticated; for the login page) */
+        get: operations["getMeta"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/version": {
         parameters: {
             query?: never;
@@ -303,6 +320,23 @@ export interface paths {
         };
         /** Discovered resources with their eligibility class (admins also see selection detail) */
         get: operations["listResources"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mock/requestables": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Dev only (provider mode mock): the beneficiary's mock edges and whether each can be granted */
+        get: operations["listMockRequestables"];
         put?: never;
         post?: never;
         delete?: never;
@@ -765,6 +799,31 @@ export interface components {
             csrf_token: string;
             /** @description The caller's provider principal mappings (ID-003); requests for provider aws need an active one. */
             identity_mappings?: components["schemas"]["IdentityMappingSummary"][];
+        };
+        /** @description Unauthenticated deployment facts the login page needs. No build identity. */
+        Meta: {
+            /** @enum {string} */
+            env: "dev" | "production";
+            /** @enum {string} */
+            providers_mode: "mock" | "none";
+        };
+        MockRequestable: {
+            /** @description Send as POST /requests edge_key. */
+            edge_key: string;
+            name: string;
+            /**
+             * @description Only eligible edges can be granted; protected and unreviewed requests are refused by the guard.
+             * @enum {string}
+             */
+            state: "eligible" | "stale" | "unreviewed" | "protected";
+            /** @enum {string} */
+            provider: "mock";
+            entitlement: components["schemas"]["Entitlement"];
+        };
+        MockRequestables: {
+            /** @description mock:resource/<email local part>-dev; empty when the email has no usable local part. */
+            principal_key: string;
+            items: components["schemas"]["MockRequestable"][];
         };
         Version: {
             version: string;
@@ -1710,6 +1769,26 @@ export interface operations {
             default: components["responses"]["Error"];
         };
     };
+    getMeta: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Meta"];
+                };
+            };
+        };
+    };
     getVersion: {
         parameters: {
             query?: never;
@@ -2186,6 +2265,34 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            default: components["responses"]["Error"];
+        };
+    };
+    listMockRequestables: {
+        parameters: {
+            query?: {
+                /** @description Admin only (emergency grants for another identity). */
+                beneficiary_id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MockRequestables"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
             default: components["responses"]["Error"];
         };
     };

@@ -3,10 +3,15 @@
 -- Ownership model (ADR-0012): protected by admin discovery tag or admin selection only, tag wins, anything else UNKNOWN.
 --   mock:resource/dev-readers    untagged + MANAGEABLE + fresh => CONFIRMED_NON_TF (grantable)
 --   mock:resource/alice-dev      untagged + MANAGEABLE + fresh => CONFIRMED_NON_TF (grantable)
+--   mock:resource/bob-dev        untagged + MANAGEABLE + fresh => CONFIRMED_NON_TF (grantable)
 --   mock:resource/prod-admins    tagged  (+ MANAGEABLE, tag wins) => PROTECTED_TF (blocked)
 --   mock:resource/unreviewed     discovered, never selected        => UNKNOWN (blocked)
---   mock:edge/alice-dev:dev-readers   parents all CONFIRMED_NON_TF => grantable
---   mock:edge/alice-dev:prod-admins   one protected parent         => PROTECTED_TF (worst parent wins)
+-- Each requester (alice, bob) has a mock principal mock:resource/<user>-dev with three edges, listed for the UI by
+-- GET /api/v1/mock/requestables (the principal is named after the email local part):
+--   mock:edge/<user>-dev:dev-readers   parents all CONFIRMED_NON_TF => grantable (eligible)
+--   mock:edge/<user>-dev:prod-admins   one protected parent         => PROTECTED_TF (worst parent wins)
+--   mock:edge/<user>-dev:unreviewed    one never-selected parent    => UNKNOWN (blocked)
+-- Emergency grants (admin alice for bob) use the same eligible edges via POST /api/v1/admin/emergency-grants.
 BEGIN;
 
 -- Non-loginable identity that owns the seed's admin selections (FK target).
@@ -23,13 +28,14 @@ ON CONFLICT (provider, scope_key) DO UPDATE SET status = 'approved', protect_tag
 INSERT INTO resources (provider, key, kind, parent_keys, metadata)
 VALUES ('mock', 'mock:resource/dev-readers', 'resource', '{}', '{"tags":{}}'),
        ('mock', 'mock:resource/alice-dev', 'resource', '{}', '{"tags":{}}'),
+       ('mock', 'mock:resource/bob-dev', 'resource', '{}', '{"tags":{}}'),
        ('mock', 'mock:resource/prod-admins', 'resource', '{}', '{"tags":{"leasegate-protect":"true"}}'),
        ('mock', 'mock:resource/unreviewed', 'resource', '{}', '{"tags":{}}')
 ON CONFLICT (key) DO UPDATE SET lifecycle = 'active', metadata = EXCLUDED.metadata, last_seen_at = now();
 
 INSERT INTO resources (provider, key, kind, parent_keys, metadata)
-VALUES ('mock', 'mock:edge/alice-dev:dev-readers', 'edge', ARRAY['mock:resource/alice-dev', 'mock:resource/dev-readers'], '{}'),
-       ('mock', 'mock:edge/alice-dev:prod-admins', 'edge', ARRAY['mock:resource/alice-dev', 'mock:resource/prod-admins'], '{}')
+SELECT 'mock', 'mock:edge/' || u || '-dev:' || t, 'edge', ARRAY['mock:resource/' || u || '-dev', 'mock:resource/' || t], '{}'::jsonb
+FROM unnest(ARRAY['alice', 'bob']) AS u, unnest(ARRAY['dev-readers', 'prod-admins', 'unreviewed']) AS t
 ON CONFLICT (key) DO UPDATE SET lifecycle = 'active', parent_keys = EXCLUDED.parent_keys, last_seen_at = now();
 
 -- Fresh tag observations (discovery side). Only the tagged resource has tag_protected.
@@ -45,6 +51,6 @@ UPDATE protected_resources p SET admin_selection = 'MANAGEABLE', selected_by = i
   selected_at = now(), updated_at = now()
 FROM identities i
 WHERE i.issuer = 'leasegate-dev-seed' AND i.subject = 'seed-admin'
-  AND p.key IN ('mock:resource/dev-readers', 'mock:resource/alice-dev', 'mock:resource/prod-admins');
+  AND p.key IN ('mock:resource/dev-readers', 'mock:resource/alice-dev', 'mock:resource/bob-dev', 'mock:resource/prod-admins');
 
 COMMIT;

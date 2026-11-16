@@ -228,3 +228,30 @@ func TestMountsAuthAndReady(t *testing.T) {
 		t.Errorf("/metrics on public mux = %d", r.Code)
 	}
 }
+
+// GET /api/v1/meta is public: the SPA needs env and provider mode before login. No build identity.
+func TestMetaIsPublic(t *testing.T) {
+	h := New(Config{Version: "v", Commit: "c", Env: "dev", ProvidersMode: "mock", API: fakeAPI})
+	r := get(h, "GET", "/api/v1/meta")
+	if r.Code != 200 || body(r) != `{"env":"dev","providers_mode":"mock"}`+"\n" {
+		t.Errorf("meta = %d %q", r.Code, body(r))
+	}
+	if r := get(New(Config{StaticOnly: true, API: fakeAPI}), "GET", "/api/v1/meta"); r.Code != 404 {
+		t.Errorf("static-only meta = %d", r.Code)
+	}
+}
+
+// A headless dev binary answers / with a pointer to the UI origin instead of a bare 404.
+func TestHeadlessDevLanding(t *testing.T) {
+	h := New(Config{DevLanding: "http://localhost:5173"})
+	r := get(h, "GET", "/")
+	if r.Code != 200 || !strings.Contains(body(r), `href="http://localhost:5173"`) || !strings.HasPrefix(r.Header().Get("Content-Type"), "text/html") {
+		t.Errorf("dev landing = %d %q %v", r.Code, body(r), r.Header())
+	}
+	if r := get(h, "GET", "/requests"); r.Code != 404 {
+		t.Errorf("dev landing on /requests = %d", r.Code)
+	}
+	if r := get(New(Config{DevLanding: "http://x", UI: fixture}), "GET", "/"); !strings.Contains(body(r), "spa") {
+		t.Errorf("embedded UI must win over the landing: %q", body(r))
+	}
+}

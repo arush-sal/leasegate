@@ -19,7 +19,7 @@ servers:
 security:
   - session: []
 tags:
-  - {name: probes, description: Unauthenticated liveness and readiness.}
+  - {name: probes, description: "Unauthenticated liveness, readiness and deployment meta (env, provider mode)."}
   - {name: session, description: "The caller's session, build identity and write status."}
   - {name: requests, description: Access requests and their approval.}
   - {name: grants, description: Grants and early surrender.}
@@ -199,6 +199,36 @@ components:
           type: array
           description: The caller's provider principal mappings (ID-003); requests for provider aws need an active one.
           items: {$ref: '#/components/schemas/IdentityMappingSummary'}
+    Meta:
+      type: object
+      additionalProperties: false
+      description: Unauthenticated deployment facts the login page needs. No build identity.
+      required: [env, providers_mode]
+      properties:
+        env: {type: string, enum: [dev, production]}
+        providers_mode: {type: string, enum: [mock, none]}
+    MockRequestable:
+      type: object
+      additionalProperties: false
+      required: [edge_key, name, state, provider, entitlement]
+      properties:
+        edge_key: {type: string, description: Send as POST /requests edge_key.}
+        name: {type: string}
+        state:
+          type: string
+          enum: [eligible, stale, unreviewed, protected]
+          description: Only eligible edges can be granted; protected and unreviewed requests are refused by the guard.
+        provider: {type: string, enum: [mock]}
+        entitlement: {$ref: '#/components/schemas/Entitlement'}
+    MockRequestables:
+      type: object
+      additionalProperties: false
+      required: [principal_key, items]
+      properties:
+        principal_key: {type: string, description: "mock:resource/<email local part>-dev; empty when the email has no usable local part."}
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/MockRequestable'}
     Version:
       type: object
       required: [version, commit, ui]
@@ -1069,6 +1099,18 @@ paths:
               schema: {$ref: '#/components/schemas/Me'}
         "401": {$ref: '#/components/responses/Unauthorized'}
         default: {$ref: '#/components/responses/Error'}
+  /api/v1/meta:
+    get:
+      operationId: getMeta
+      tags: [probes]
+      summary: Environment and provider mode (unauthenticated; for the login page)
+      security: []
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Meta'}
   /api/v1/version:
     get:
       operationId: getVersion
@@ -1429,6 +1471,27 @@ paths:
         "400": {$ref: '#/components/responses/BadRequest'}
         "401": {$ref: '#/components/responses/Unauthorized'}
         "403": {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/mock/requestables:
+    get:
+      operationId: listMockRequestables
+      tags: [catalog]
+      summary: "Dev only (provider mode mock): the beneficiary's mock edges and whether each can be granted"
+      parameters:
+        - name: beneficiary_id
+          in: query
+          description: Admin only (emergency grants for another identity).
+          schema: {type: string, format: uuid}
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MockRequestables'}
+        "400": {$ref: '#/components/responses/BadRequest'}
+        "401": {$ref: '#/components/responses/Unauthorized'}
+        "403": {$ref: '#/components/responses/Forbidden'}
+        "404": {$ref: '#/components/responses/NotFound'}
         default: {$ref: '#/components/responses/Error'}
   /api/v1/iam/policy-analysis:
     get:

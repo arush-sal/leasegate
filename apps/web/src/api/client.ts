@@ -84,3 +84,12 @@ export const qs = (p: Record<string, string | string[] | undefined>) => {
   const s = u.toString();
   return s ? `?${s}` : "";
 };
+
+export type Meta = Schemas["Meta"];
+export async function getMeta(): Promise<Meta | null> {
+  try {
+    const res = await fetch('/api/v1/meta', { credentials: 'same-origin' });
+    if (!res.ok) return null;
+    return await res.json() as Meta;
+  } catch { return null; }
+}

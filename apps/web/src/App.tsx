@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
-import { getMe, listRequests, logout, type LeaseRequest, type Me } from "@/api/client";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { getMe, getMeta, listRequests, logout, type Meta, type LeaseRequest, type Me } from "@/api/client";
 import { Button } from "@/components/ui/button";
 import { statusLabel } from "@/lib/status";
 import { IdentityMappings } from "@/components/admin/IdentityMappings";
@@ -18,16 +18,28 @@ import { DriftEvents } from "@/components/admin/DriftEvents";
 
 import { Catalog, Approvals, Audit, ProtectedResources, Config, Notifications, Settings } from "@/components/portal/Portal";
 
+import { Login } from "@/components/login/Login";
+import { MockRequestForm } from "@/components/mock/MockRequestForm";
+
 type Session = { state: "loading" } | { state: "out" } | { state: "in"; me: Me } | { state: "error"; msg: string };
 
 export default function App() {
+  const [meta, setMeta] = useState<Meta | null>(null);
+  const [submitted, setSubmitted] = useState("");
+  const metaRequest = useRef<Promise<Meta | null> | null>(null);
+  useEffect(() => {
+    let live = true;
+    metaRequest.current ??= getMeta();
+    void metaRequest.current.then(m => { if (live) setMeta(m); });
+    return () => { live = false; };
+  }, []);
   const [session, setSession] = useState<Session>({ state: "loading" });
   // null = still loading, so "No requests." is never shown before the list arrives.
   const [requests, setRequests] = useState<LeaseRequest[] | null>(null);
   const [listError, setListError] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
   const [logoutError, setLogoutError] = useState(false);
-  const [view, setView] = useState<"list" | "catalog" | "approvals" | "grants" | "audit" | "settings" | "notifications" | "new" | "new-eks" | "new-github" | "admin" | { request: string }>(() => new URLSearchParams(window.location.search).get("github_link") === "callback" ? "new-github" : "list");
+  const [view, setView] = useState<"list" | "catalog" | "approvals" | "grants" | "audit" | "settings" | "notifications" | "new" | "new-eks" | "new-github" | "new-mock" | "admin" | { request: string }>(() => new URLSearchParams(window.location.search).get("github_link") === "callback" ? "new-github" : "list");
 
   const [githubCallback, setGithubCallback] = useState(() => new URLSearchParams(window.location.search).get("github_link") === "callback");
   const githubReady = useCallback(() => setGithubCallback(false), []);
@@ -50,6 +62,7 @@ export default function App() {
       .then(async (me) => {
         if (!live) return;
         if (!me) return setSession({ state: "out" });
+        if (window.location.pathname === "/login") window.history.replaceState(null, "", "/");
         setSession({ state: "in", me });
         await load(() => live);
       })
@@ -65,6 +78,7 @@ export default function App() {
     setLogoutError(false);
     try {
       await logout(session.me.csrf_token);
+      setSubmitted("");
       setRequests(null);
       setSession({ state: "out" });
     } catch {
@@ -104,20 +118,16 @@ export default function App() {
           Backend unreachable: {session.msg}
         </p>
       )}
-      {session.state === "out" && (
-        <p className="mt-6">
-          <a className="underline" href="/auth/login">
-            Sign in
-          </a>
-        </p>
-      )}
       {session.state === "in" && (
         <nav className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-4" aria-label="Sections">
           {([['list', 'Requests'], ['catalog', 'Catalog'], ...(approver ? [['approvals', 'Approvals']] : []), ['grants', 'Grants'], ...(admin || auditor ? [['audit', 'Audit'], ['admin', 'Admin']] : []), ['settings', 'Settings'], ['notifications', 'Notifications']] as [typeof view, string][]).map(([key, label]) => <Button key={label} variant="outline" aria-current={view === key ? 'page' : undefined} onClick={() => setView(key)}>{label}</Button>)}
         </nav>
       )}
       <main id="content" tabIndex={-1} className="mt-6 min-w-0 space-y-4">
+      {(session.state === "out" || (window.location.pathname === "/login" && session.state !== "in")) && <Login meta={meta} />}
+      {session.state === "in" && view === "list" && submitted && <div role="status">Request submitted: {submitted}. <Button variant="outline" onClick={() => setView({ request: submitted })}>Open request {submitted}</Button></div>}
       {session.state === "in" && (view === "list" || view === "catalog") && !auditor && <div className="grid grid-cols-1 gap-2 sm:grid-cols-3" aria-label="Provider request forms">
+        {meta?.providers_mode === "mock" && <Button variant="outline" onClick={() => setView("new-mock")}>New mock request</Button>}
         <Button variant="outline" onClick={() => setView("new")}>New AWS request</Button>
         <Button variant="outline" onClick={() => setView("new-eks")}>New EKS request</Button>
         <Button variant="outline" onClick={() => setView("new-github")}>New GitHub request</Button>
@@ -129,6 +139,7 @@ export default function App() {
       {session.state === "in" && view === "settings" && <Settings csrf={session.me.csrf_token} />}
       {session.state === "in" && view === "notifications" && <Notifications />}
 
+      {session.state === "in" && view === "new-mock" && !auditor && <MockRequestForm csrf={session.me.csrf_token} onDone={id => { setSubmitted(id); setView("list"); void load(() => true); }} />}
       {session.state === "in" && view === "new" && !auditor && (
         <IamRequestForm
           me={session.me}
@@ -179,6 +190,7 @@ export default function App() {
       {session.state === "in" && view === "list" && (
         <section className="mt-6" aria-label="Requests">
           <h2 className="text-lg font-medium">Requests</h2>
+          <Button variant="outline" onClick={() => void load(() => true)}>Refresh requests</Button>
           {listError ? (
             <div role="alert">
               <p>Could not load requests.</p>

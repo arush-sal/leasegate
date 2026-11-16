@@ -11,7 +11,8 @@
     "lint": "eslint .",
     "test": "vitest run",
     "gen:api": "openapi-typescript ../../api/openapi.yaml -o src/api/generated/schema.d.ts",
-    "lint:openapi": "redocly lint --config redocly.yaml ../../api/openapi.yaml"
+    "lint:openapi": "redocly lint --config redocly.yaml ../../api/openapi.yaml",
+    "e2e": "playwright test"
   },
   "dependencies": {
     "@radix-ui/react-slot": "^1.5.0",
@@ -23,6 +24,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@playwright/test": "1.65.1",
     "@redocly/cli": "^2.78.0",
     "@tailwindcss/vite": "^4.3.5",
     "@testing-library/dom": "^10.4.2",

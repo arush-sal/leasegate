@@ -17,8 +17,8 @@ function GrantItem({ g, csrf, canManage, refresh }: { g: Schemas['Grant']; csrf:
       await refresh();
     } catch (e) { setErr(errorText(e)); } finally { setBusy(false); }
   };
-  return <li className="p-3 text-sm space-y-2">
-    <span className="font-mono">{g.edge_key}</span> <span>{g.state === 'INVITED' ? `Invitation pending${g.invitation_deadline ? ` until ${g.invitation_deadline}` : ''}; not active` : statusLabel(g.state)}</span>
+  return <li aria-label={`Grant ${g.id}`} className="p-3 text-sm space-y-2">
+    <span className="font-mono">{g.id}</span> <span className="font-mono">{g.edge_key}</span> <span>{g.state === 'INVITED' ? `Invitation pending${g.invitation_deadline ? ` until ${g.invitation_deadline}` : ''}; not active` : statusLabel(g.state)}</span>
     {g.state === 'BLOCKED' && <p>{reasonText(g.reason_code ?? 'BLOCKED')}</p>}
     <ol aria-label="Grant timeline">{([['Created', g.created_at], ['Verified active', g.activated_at], ['Expiry deadline (edge may still be assigned)', g.expires_at], ['Early revocation requested', g.early_revoked_at], ['Edge revoked; existing sessions may persist', g.revoke_verified_at], ['Revocation overdue', g.overdue_at]] as const).filter(([, date]) => date).map(([label, date]) => <li key={label}>{label}: {date}</li>)}</ol>
     {g.residual_exposure && <ResidualNote r={g.residual_exposure} />}
@@ -40,5 +40,5 @@ export function Grants({ csrf = '', canManage = false }: { csrf?: string; canMan
     return () => { live = false; };
   }, [before]);
   const refresh = async () => { const p = await api<Schemas['GrantPage']>('GET', '/api/v1/grants' + qs({ before })); setItems(p.items); setNext(p.next_cursor); };
-  return <>{err && <p role="alert">{err}</p>}{loading ? <p>Loading grants...</p> : <><ul className="mt-2 divide-y rounded-lg border">{items?.map(g => <GrantItem key={g.id} g={g} csrf={csrf} canManage={canManage} refresh={refresh} />)}</ul>{items?.length === 0 && <p>No grants.</p>}<Button disabled={!next} onClick={() => { setLoading(true); setBefore(next ?? undefined); }}>Next page</Button></>}</>;
+  return <><Button variant="outline" onClick={() => void refresh().catch(e => setErr(errorText(e)))}>Refresh grants</Button>{err && <p role="alert">{err}</p>}{loading ? <p>Loading grants...</p> : <><ul className="mt-2 divide-y rounded-lg border">{items?.map(g => <GrantItem key={g.id} g={g} csrf={csrf} canManage={canManage} refresh={refresh} />)}</ul>{items?.length === 0 && <p>No grants.</p>}<Button disabled={!next} onClick={() => { setLoading(true); setBefore(next ?? undefined); }}>Next page</Button></>}</>;
 }

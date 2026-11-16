@@ -62,6 +62,7 @@ export function RequestDetail({ id, csrf, canApprove, canCancel = false, onBack 
       <Button variant="outline" onClick={onBack}>
         Back
       </Button>
+      <Button variant="outline" onClick={() => void load()}>Refresh request</Button>
       <h2 className="mt-3 text-lg font-medium">
         Request <span className="font-mono">{req.id}</span> ({statusLabel(req.status)})
       </h2>

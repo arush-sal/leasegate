@@ -57,6 +57,10 @@ make setup
 make dev     # PostgreSQL 18.7 and Dex in Docker, migrate, seed, API + worker (mock), Vite dev server
 ```
 
+Open `http://localhost:5173`, choose **Sign in with SSO** and log in as `alice@example.com` (requester, approver, admin),
+`bob@example.com` (requester) or `carol@example.com` (read-only auditor), password `password`. Ports, users and a walk
+through every flow are in [setup](docs/content/docs/setup.md); `scripts/dev.sh down` removes the dev stack.
+
 For Kubernetes, `deploy/helm/leasegate` takes the database URL and OIDC client secret as references to existing Secrets
 (placeholders in `ci/demo-values.yaml`), never inline values. Production mode refuses the mock provider, so a Phase 1 build
 cannot be run in production.

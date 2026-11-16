@@ -15,7 +15,7 @@ Companion files: `THIRD_PARTY_NOTICES.md` (DRAFT), `docs/adr/0007-license-bsl.md
 | Go modules linked into the `leasegate` binary (third-party, excl. LeaseGate) | **38** (MIT 20, Apache-2.0 6 (two also carry BSD-3-Clause files), BSD-3-Clause 6, MPL-2.0 5, MIT AND Apache-2.0 1 (`go.yaml.in/yaml/v3`)) plus Go stdlib (BSD-3-Clause) |
 | Go packages reported by go-licenses (incl. vendored/internal sub-licenses) | 43 (8 Apache-2.0, 9 BSD-3-Clause, 21 MIT, 5 MPL-2.0) |
 | npm packages bundled into the web `dist` | **8** (7 MIT, 1 Apache-2.0); lockfile marks 10 as prod; the other 2 (`@types/react`, `csstype`, MIT) are type-only and not in `dist` |
-| npm packages in lockfile (dev included, not redistributed) | 310: MIT 245, Apache-2.0 20, MPL-2.0 13 (incl. dev-only `axe-core` 4.14.0, test-time a11y checks, not bundled), ISC 12, BSD-2 8, BlueOak 4, BSD-3 3, 0BSD 2, Python-2.0 1, CC-BY-4.0 1, MIT OR CC0-1.0 1 |
+| npm packages in lockfile (dev included, not redistributed) | 313: MIT 245, Apache-2.0 23, MPL-2.0 13 (incl. dev-only `axe-core` 4.14.0, test-time a11y checks, not bundled), ISC 12, BSD-2 8, BlueOak 4, BSD-3 3, 0BSD 2, Python-2.0 1, CC-BY-4.0 1, MIT OR CC0-1.0 1 |
 | Copyleft in linked Go deps | **MPL-2.0: `github.com/riverqueue/river` and 4 sub-modules** (file-level, weak copyleft) |
 | Copyleft or unknown in bundled npm | **none** |
 | Unknown / NOASSERTION in linked or bundled | **none** (all 42 npm "unknown" rows were uninstalled optional platform packages; lockfile `license` field gives MIT/MPL-2.0/0BSD) |
@@ -173,6 +173,7 @@ Not part of any release artifact, so their licences impose no redistribution dut
 | Component | Version | License | Distributed as | Matters only if redistributed? | Risk | Action |
 |---|---|---|---|---|---|---|
 | TypeScript | 6.0.3 (npm dev) | Apache-2.0 | dev only | Apache notice | Low | none |
+| @playwright/test, playwright, playwright-core (+ Chromium downloaded at test time) | 1.65.1 | Apache-2.0 (Chromium: BSD-3 and others) | dev/CI only (`make test-e2e`) | Apache notice; browser binaries never shipped | Low | Keep out of images |
 | Vite / vitest / @vitejs/plugin-react | 8.3.8 / 5.1.0 / 6.3.0 | MIT | dev only | MIT notice | Low | none |
 | ESLint, typescript-eslint, testing-library, jsdom | see lockfile | MIT / BSD | dev only | notice | Low | none |
 | lightningcss (+ 11 platform binaries) | 1.33.0 | **MPL-2.0** | dev only (Tailwind/Vite CSS pipeline) | MPL only if the binary is shipped; output CSS is not covered | Low | Do not ship `node_modules`; keep out of images |

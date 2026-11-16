@@ -774,3 +774,47 @@ func TestTokenExchangeFailureLogHasNoUpstreamBody(t *testing.T) {
 		}
 	}
 }
+
+// A browser (Accept: text/html) gets a 302 to the SPA login page with a fixed code; the reason stays in logs and audit.
+func TestBrowserLoginFailuresRedirect(t *testing.T) {
+	html := map[string]string{"Accept": "text/html,application/xhtml+xml,*/*;q=0.8"}
+	want := func(t *testing.T, what string, w *httptest.ResponseRecorder, code string) {
+		t.Helper()
+		if loc := w.Header().Get("Location"); w.Code != http.StatusFound || loc != "https://leasegate.example.com/login?error="+code {
+			t.Errorf("%s: %d Location=%q, want 302 to /login?error=%s", what, w.Code, loc, code)
+		}
+		if c := cookie(w, CookieName(false)); c != nil && c.MaxAge >= 0 {
+			t.Errorf("%s: session cookie issued", what)
+		}
+	}
+	e := newEnv(t, nil)
+	want(t, "no login cookie", e.do("GET", "/auth/callback?code=x&state=y", nil, html), "login_expired")
+	pre, state := e.loginStart("/auth/login")
+	if w := e.do("GET", "/auth/callback?code=x&state="+state, []*http.Cookie{pre}, html); w.Code != http.StatusFound || w.Header().Get("Location") != "/" {
+		t.Fatalf("browser login: %d %q", w.Code, w.Header().Get("Location"))
+	}
+	want(t, "replay", e.do("GET", "/auth/callback?code=x&state="+state, []*http.Cookie{pre}, html), "login_expired")
+	pre, state = e.loginStart("/auth/login")
+	e.now = e.now.Add(11 * time.Minute)
+	want(t, "expired", e.do("GET", "/auth/callback?code=x&state="+state, []*http.Cookie{pre}, html), "login_expired")
+	pre, _ = e.loginStart("/auth/login")
+	want(t, "state mismatch", e.do("GET", "/auth/callback?code=x&state=wrong", []*http.Cookie{pre}, html), "login_failed")
+	e.fa.id = &oidc.Identity{Subject: "sub-bob", Email: "bob@example.com", Connector: "google"}
+	pre, state = e.loginStart("/auth/login")
+	want(t, "policy denied", e.do("GET", "/auth/callback?code=x&state="+state, []*http.Cookie{pre}, html), "not_permitted")
+	if _, err := e.st.Pool.Exec(context.Background(), "UPDATE identities SET status='disabled'"); err != nil {
+		t.Fatal(err)
+	}
+	e.fa.id = &oidc.Identity{Subject: "sub-alice", Email: "alice@example.com", Connector: "google", UpstreamSubject: "u1"}
+	pre, state = e.loginStart("/auth/login")
+	want(t, "disabled", e.do("GET", "/auth/callback?code=x&state="+state, []*http.Cookie{pre}, html), "not_permitted")
+	pre, state = e.loginStart("/auth/login")
+	// API clients keep the JSON contract.
+	if w := e.do("GET", "/auth/callback?code=x&state="+state, []*http.Cookie{pre}, map[string]string{"Accept": "application/json"}); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "NOT_AUTHORIZED") {
+		t.Errorf("JSON client: %d %s", w.Code, w.Body)
+	}
+	pre, state = e.loginStart("/auth/login")
+	e.st.Pool.Close()
+	want(t, "login start fault", e.do("GET", "/auth/login", nil, html), "unavailable")
+	want(t, "callback fault", e.do("GET", "/auth/callback?code=x&state="+state, []*http.Cookie{pre}, html), "unavailable")
+}

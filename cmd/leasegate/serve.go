@@ -109,7 +109,7 @@ func serve(args []string, stdout, stderr io.Writer) int {
 		DefaultDuration: cfg.Policy.DefaultRequestDuration, WritesPerMinute: cfg.RateLimit.WritesPerActorPerMinute,
 		EvidenceTTL: cfg.Guard.EvidenceTTL, Catalog: catalog,
 		PublicURL: strings.TrimRight(cfg.PublicURL.String(), "/"), ApprovalTimeout: cfg.Approval.Timeout,
-		EmergencyMaxPerDay: cfg.Emergency.MaxPerDay,
+		EmergencyMaxPerDay: cfg.Emergency.MaxPerDay, ProvidersMode: cfg.Providers.Mode,
 		AdminConfig: api.AdminConfig{PolicyDigest: engine.Digest(),
 			ApprovalReminderSeconds: int64(cfg.Approval.ReminderEvery / time.Second),
 			Channels: api.ChannelsState{Slack: cfg.Slack.Enabled, Jira: cfg.Jira.Enabled, Email: cfg.Email.Enabled,
@@ -127,8 +127,12 @@ func serve(args []string, stdout, stderr io.Writer) int {
 	}
 	apiHandler := api.New(apiDeps)
 	ui, _ := webui.FS()
-	srv := httpserver.NewServer(cfg.HTTPAddr, httpserver.New(httpserver.Config{Version: version, Commit: commit, UIMode: uiMode,
-		UI: ui, API: apiHandler, Auth: authHandler, Ready: health.Ready()}))
+	hc := httpserver.Config{Version: version, Commit: commit, UIMode: uiMode,
+		UI: ui, API: apiHandler, Auth: authHandler, Ready: health.Ready(), Env: cfg.Env, ProvidersMode: cfg.Providers.Mode}
+	if cfg.Env == config.EnvDev {
+		hc.DevLanding = cfg.PublicURL.String() // headless dev: / points at the UI origin (make dev's Vite)
+	}
+	srv := httpserver.NewServer(cfg.HTTPAddr, httpserver.New(hc))
 	msrv := httpserver.NewServer(cfg.MetricsAddr, observability.MetricsHandler(reg)) // never on the public mux
 
 	errc := make(chan error, 2)

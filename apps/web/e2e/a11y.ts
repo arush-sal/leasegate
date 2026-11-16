@@ -1,0 +1,12 @@
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { expect, type Page } from '@playwright/test';
+import type { AxeResults } from 'axe-core';
+const require = createRequire(import.meta.url);
+export async function checkA11y(page: Page) {
+  // evaluate (CDP) is exempt from the page CSP, unlike an injected <script>.
+  await page.evaluate(readFileSync(require.resolve('axe-core/axe.min.js'), 'utf8'));
+  const results = await page.evaluate(() => (window as unknown as { axe: { run: () => Promise<AxeResults> } }).axe.run());
+  const serious = results.violations.filter(v => v.impact === 'serious' || v.impact === 'critical');
+  expect(serious.map(v => v.id), `Accessibility violations: ${serious.map(v => v.id).join(', ')}`).toEqual([]);
+}

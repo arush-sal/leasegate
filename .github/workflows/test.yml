@@ -106,7 +106,31 @@ jobs:
       # Docker is preinstalled on ubuntu-latest; the scripts start a throwaway Postgres 18.7 by digest.
       - run: make test-migrations
       - run: make test-integration
-      # make test-e2e is not implemented in Phase 1 (browser E2E is out of scope); add a job when it lands.
+
+  e2e:
+    name: e2e
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: ${{ inputs.cache != false }}
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: ${{ inputs.cache != false && 'npm' || '' }}
+          cache-dependency-path: apps/web/package-lock.json
+      - run: make setup
+      # Chromium for the pinned @playwright/test; Docker (PostgreSQL + Dex) comes from the runner image.
+      - run: npm --prefix apps/web exec -- playwright install --with-deps chromium
+      # Throwaway stack on random ports: embedded binary and the Vite proxy (make dev) topology.
+      - run: make test-e2e
 
   dex:
     name: dex
