@@ -86,7 +86,7 @@ banner() {
 
   LeaseGate dev is up:  $LEASEGATE_PUBLIC_URL
   Sign in with SSO, then the Dex form (password "password" for everyone):
-    alice@example.com  requester, approver, admin  approves bob's requests (never her own), emergency grants, revokes
+    alice@example.com  requester, approver, admin  approves or rejects bob's requests (never her own); admin pages
     bob@example.com    requester                   requests mock edges (dev-readers grants; prod-admins/unreviewed blocked)
     carol@example.com  auditor (read only)         sees requests, grants and the audit log; no request or approve actions
   API http://127.0.0.1:$LG_DEV_APP_PORT  metrics http://$LEASEGATE_METRICS_ADDR/metrics (worker :$LG_DEV_WORKER_METRICS_PORT)  Dex $LEASEGATE_OIDC_ISSUER
