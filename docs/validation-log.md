@@ -170,3 +170,22 @@ Integration ran headless and `embedded_ui` against throwaway `postgres:18.7` and
 127.0.0.1 (containers removed); `opa test` 59/59. `dist/leasegate version`: commit `0a99d5c`, policy
 `sha256:639333baabf80be2ca2480a60b27ff61fbfe0f55e2ec046bb55e10a091f6f7e7`, `ui=embedded`.
 Not run: `test-aws-local`, `test-dex`, `release-proof`, `docs`, `build-chart`. Exit gate PENDING-TENANT.
+
+## 2026-11-16 Checkpoint 1 run
+
+Source: `cp1` at `f72f3b8` (Codex fix), in the `cp1` worktree. One run; `test-e2e` rerun once after the harness
+fix `dc901f8` (Chromium was not installed). No AWS, GitHub, Slack, Jira or SMTP call.
+
+| Command | Exit |
+|---|---|
+| `make check-generated` | 0 |
+| `make lint` | 0 |
+| `make test` | 0 |
+| `make test-integration` | 0 |
+| `make test-e2e` | 2 at `f72f3b8` (browser executable missing); 0 at `dc901f8`, 24/24 (embedded + Vite) |
+| `make security` | 0 |
+| `make build` | 0 |
+
+E2E ran against throwaway PostgreSQL + Dex under a unique compose project on random 127.0.0.1 ports (removed).
+`dist/leasegate version`: commit `f72f3b8`, policy
+`sha256:639333baabf80be2ca2480a60b27ff61fbfe0f55e2ec046bb55e10a091f6f7e7`, `ui=embedded`.
