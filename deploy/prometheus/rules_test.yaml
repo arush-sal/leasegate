@@ -1,0 +1,83 @@
+# promtool unit tests for rules.yaml (make test-alerts). Each alert fires on its condition and stays silent otherwise.
+rule_files: [rules.yaml]
+evaluation_interval: 1m
+tests:
+  - name: overdue revocation pages critical; expired within grace is only at-risk
+    interval: 1m
+    input_series:
+      # api and worker pods export the same SQL-backed gauge: alerts must not double count.
+      - {series: 'leasegate_revocation_overdue{pod="api"}', values: '0 0 0 0 1 1 1 1'}
+      - {series: 'leasegate_revocation_overdue{pod="worker"}', values: '0 0 0 0 1 1 1 1'}
+      - {series: 'leasegate_grants_expired_unrevoked{pod="api"}', values: '0 1 1 1 1 1 1'}
+    alert_rule_test:
+      - {eval_time: 2m, alertname: LeaseGateRevocationOverdue, exp_alerts: []}
+      - eval_time: 5m
+        alertname: LeaseGateRevocationOverdue
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations:
+              summary: "1 grant(s) are REVOKE_OVERDUE: access past expiry has not been verified removed."
+              runbook: docs/content/docs/runbooks/provider-outage.md
+      - eval_time: 3m
+        alertname: LeaseGateGrantsAtRisk
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "1 grant(s) are past expiry, inside the revocation grace, not yet verified revoked."
+              runbook: docs/content/docs/runbooks/provider-outage.md
+      # Once overdue it is the critical alert's job, not at-risk.
+      - {eval_time: 6m, alertname: LeaseGateGrantsAtRisk, exp_alerts: []}
+  - name: OPA decision errors
+    interval: 1m
+    input_series:
+      - {series: 'leasegate_opa_decision_errors{pod="api"}', values: '0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0'}
+      - {series: 'leasegate_opa_decision_errors{pod="worker"}', values: '0 0 0 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2'}
+    alert_rule_test:
+      - {eval_time: 2m, alertname: LeaseGateOPADecisionErrors, exp_alerts: []}
+      - eval_time: 5m
+        alertname: LeaseGateOPADecisionErrors
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: {summary: "OPA evaluations failed closed in the last 10 minutes.", runbook: docs/content/docs/runbooks/_index.md}
+      - {eval_time: 30m, alertname: LeaseGateOPADecisionErrors, exp_alerts: []}
+  - name: outbox backlog only after 15m above threshold
+    interval: 1m
+    input_series:
+      - {series: 'leasegate_outbox_pending{pod="worker"}', values: '50 150x30'}
+    alert_rule_test:
+      - {eval_time: 10m, alertname: LeaseGateOutboxBacklog, exp_alerts: []}
+      - eval_time: 20m
+        alertname: LeaseGateOutboxBacklog
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: {summary: "150 outbox message(s) pending for 15m: notifications and audit export are behind.", runbook: docs/content/docs/runbooks/_index.md}
+  - name: notification failures
+    interval: 1m
+    input_series:
+      - {series: 'leasegate_notifications_failed{pod="worker"}', values: '3x5 4x60'}
+    alert_rule_test:
+      - {eval_time: 4m, alertname: LeaseGateNotificationFailures, exp_alerts: []}
+      - eval_time: 8m
+        alertname: LeaseGateNotificationFailures
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: {summary: "Notification deliveries failed permanently in the last 30 minutes.", runbook: docs/content/docs/runbooks/_index.md}
+      - {eval_time: 50m, alertname: LeaseGateNotificationFailures, exp_alerts: []}
+  - name: dead letters and open drift
+    interval: 1m
+    input_series:
+      - {series: 'leasegate_jobs_deadlettered{pod="worker"}', values: '0 1x90'}
+      - {series: 'leasegate_drift_events{pod="worker"}', values: '0 2x90'}
+    alert_rule_test:
+      - {eval_time: 3m, alertname: LeaseGateJobsDeadLettered, exp_alerts: []}
+      - eval_time: 10m
+        alertname: LeaseGateJobsDeadLettered
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: {summary: "1 dead-lettered job(s) not acknowledged.", runbook: docs/content/docs/runbooks/_index.md}
+      - {eval_time: 30m, alertname: LeaseGateDriftOpen, exp_alerts: []}
+      - eval_time: 70m
+        alertname: LeaseGateDriftOpen
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: {summary: "2 external change(s) await review.", runbook: docs/content/docs/runbooks/drift-review.md}

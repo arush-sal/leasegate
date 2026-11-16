@@ -61,6 +61,20 @@ func TestMigrateIdempotent(t *testing.T) {
 	if code, out := runCmd("migrate", "status"); code != 0 || !strings.Contains(out, "goose 0/") || !strings.Contains(out, "river 0/") {
 		t.Fatalf("status on empty db: %d %q", code, out)
 	}
+	// Status (doctor, migrate status) is read-only: it must not create goose's version table.
+	if code, _ := runCmd("doctor"); code != 1 {
+		t.Fatal("doctor passed on an empty db")
+	}
+	if pool, err := pgxpool.New(context.Background(), dsn); err != nil {
+		t.Fatal(err)
+	} else {
+		var n int
+		err := pool.QueryRow(context.Background(), `SELECT count(*) FROM pg_tables WHERE schemaname NOT IN ('pg_catalog', 'information_schema')`).Scan(&n)
+		pool.Close()
+		if err != nil || n != 0 {
+			t.Fatalf("status wrote to an empty db: %d tables (%v)", n, err)
+		}
+	}
 	for i := range 2 {
 		if code, out := runCmd("migrate"); code != 0 {
 			t.Fatalf("migrate #%d: %d %q", i+1, code, out)

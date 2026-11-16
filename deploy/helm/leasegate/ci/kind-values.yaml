@@ -1,0 +1,41 @@
+# make test-kind (scripts/test-kind.sh): prod-like install on kind. env=staging is production-shaped (https, __Host- Secure
+# cookies, HSTS, required secrets) but runs the mock provider and the static directory (ADR-0021). The script creates the
+# referenced Secrets/ConfigMap and sets image.repository/tag to the locally built image (pullPolicy Never).
+env: staging
+image: {pullPolicy: Never}
+publicUrl: https://leasegate.test
+database: {existingSecret: leasegate-db}
+dex:
+  issuer: https://dex.leasegate.test/dex
+  redirectUrl: https://leasegate.test/auth/callback
+  clientSecret: {existingSecret: leasegate-dex}
+session: {auditPseudonymKey: {existingSecret: leasegate-audit}}
+trustedCA: {existingSecret: leasegate-tls, key: ca.crt}
+directory: {mode: static, static: {existingConfigMap: leasegate-groups}}
+auth:
+  allowedDomains: [example.com]
+  allowedConnectors: [local]
+  allowedGroups: [engineers@example.com]
+  adminGroups: [admins@example.com]
+  approverGroups: [platform-approvers@example.com]
+  auditorGroups: [auditors@example.com]
+ingress:
+  enabled: true
+  className: traefik
+  host: leasegate.test
+  tls: {secretName: leasegate-tls}
+# Test-only timings so grants expire and are verified revoked within seconds; no write budget in the way of the suite.
+tuning:
+  LEASEGATE_JOBS_RECONCILE_EVERY: 2s
+  LEASEGATE_JOBS_OVERDUE_EVERY: 2s
+  LEASEGATE_OUTBOX_POLL_EVERY: 500ms
+  LEASEGATE_RATE_LIMIT_WRITES_PER_ACTOR_PER_MINUTE: 1000
+# Enforced only if the CNI implements NetworkPolicy; egress to Postgres, Dex (via Traefik) and in-namespace pods.
+networkPolicy:
+  enabled: true
+  ingressFrom:
+    - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: traefik}}
+  egress:
+    - to:
+        - podSelector: {}
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: traefik}}

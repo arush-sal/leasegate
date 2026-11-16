@@ -122,7 +122,7 @@ func TestRejects(t *testing.T) {
 		"bad int":               {map[string]string{"LEASEGATE_JOBS_MAX_WORKERS": "many"}, "LEASEGATE_JOBS_MAX_WORKERS"},
 		"bad bool":              {map[string]string{"LEASEGATE_AUTH_ALLOW_ANY_DOMAIN_USER": "yes please"}, "LEASEGATE_AUTH_ALLOW_ANY_DOMAIN_USER"},
 		"bad level":             {map[string]string{"LEASEGATE_LOG_LEVEL": "loud"}, "LEASEGATE_LOG_LEVEL"},
-		"bad env":               {map[string]string{"LEASEGATE_ENV": "staging"}, "LEASEGATE_ENV"},
+		"bad env":               {map[string]string{"LEASEGATE_ENV": "qa"}, "LEASEGATE_ENV"},
 		"no database":           {map[string]string{"LEASEGATE_DATABASE_URL": ""}, "LEASEGATE_DATABASE_URL"},
 		"relative public url":   {map[string]string{"LEASEGATE_PUBLIC_URL": "/x"}, "LEASEGATE_PUBLIC_URL"},
 		"evidence ttl > 24h":    {map[string]string{"LEASEGATE_GUARD_EVIDENCE_TTL": "25h"}, "LEASEGATE_GUARD_EVIDENCE_TTL"},
@@ -281,6 +281,53 @@ func TestEKSProvider(t *testing.T) {
 	} {
 		if _, err := config.Load(env(eksEnv(kv))); err == nil || !strings.Contains(err.Error(), "LEASEGATE_PROVIDERS_EKS_") {
 			t.Errorf("%s: %v, want a LEASEGATE_PROVIDERS_EKS_* error", name, err)
+		}
+	}
+}
+
+// TestStagingEnv: staging (ADR-0021) is production-shaped (https, required pseudonym key, Secure cookies) but
+// allows the mock provider and the static directory so kind/CI can run end to end without real providers.
+func TestStagingEnv(t *testing.T) {
+	base := func() map[string]string {
+		return map[string]string{
+			"LEASEGATE_ENV":                         "staging",
+			"LEASEGATE_DATABASE_URL":                "postgres://lg@db/lg",
+			"LEASEGATE_PUBLIC_URL":                  "https://leasegate.test",
+			"LEASEGATE_SESSION_AUDIT_PSEUDONYM_KEY": "0123456789abcdef0123456789abcdef",
+			"LEASEGATE_DIRECTORY_MODE":              "static",
+			"LEASEGATE_DIRECTORY_STATIC_FILE":       "/groups.json",
+		}
+	}
+	c, err := config.Load(env(base()))
+	if err != nil {
+		t.Fatalf("staging with mock + static directory: %v", err)
+	}
+	if c.Env != config.EnvStaging || c.Providers.Mode != "mock" {
+		t.Errorf("env %q mode %q", c.Env, c.Providers.Mode)
+	}
+	for name, kv := range map[string][2]string{
+		"LEASEGATE_PUBLIC_URL":                   {"LEASEGATE_PUBLIC_URL", "http://leasegate.test"},
+		"LEASEGATE_SESSION_INSECURE_DEV_COOKIES": {"LEASEGATE_SESSION_INSECURE_DEV_COOKIES", "true"},
+		"LEASEGATE_SESSION_AUDIT_PSEUDONYM_KEY":  {"LEASEGATE_SESSION_AUDIT_PSEUDONYM_KEY", ""},
+	} {
+		e := base()
+		e[kv[0]] = kv[1]
+		if _, err := config.Load(env(e)); err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("staging accepted bad %s: %v", name, err)
+		}
+	}
+	e := base()
+	e["LEASEGATE_ENV"] = "prod"
+	if _, err := config.Load(env(e)); err == nil || !strings.Contains(err.Error(), "LEASEGATE_ENV") {
+		t.Errorf("unknown env accepted: %v", err)
+	}
+	// Production with https and a key still refuses the mock provider and the static directory.
+	e = base()
+	e["LEASEGATE_ENV"] = "production"
+	_, err = config.Load(env(e))
+	for _, want := range []string{"LEASEGATE_PROVIDERS_MODE", "LEASEGATE_DIRECTORY_MODE"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("production error lacks %s: %v", want, err)
 		}
 	}
 }

@@ -24,8 +24,8 @@ spec:
           imagePullPolicy: {{ .Values.web.image.pullPolicy }}
           ports:
             - {name: http, containerPort: 8080}
-          livenessProbe: {httpGet: {path: /health/live, port: http}}
-          readinessProbe: {httpGet: {path: /health/ready, port: http}}
+          livenessProbe: {httpGet: {path: /health/live, port: http}, periodSeconds: 10, failureThreshold: 3}
+          readinessProbe: {httpGet: {path: /health/ready, port: http}, periodSeconds: 5, failureThreshold: 3}
           securityContext: {{ include "leasegate.containerSecurity" . | nindent 12 }}
           {{- with .Values.web.resources }}
           resources: {{ toYaml . | nindent 12 }}

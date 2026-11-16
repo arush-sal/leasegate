@@ -26,7 +26,7 @@ func main() {
 
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "usage: leasegate <serve|worker|migrate|doctor|version>")
+		fmt.Fprintln(stderr, "usage: leasegate <serve|worker|migrate|doctor|reconcile|version>")
 		return 2
 	}
 	switch args[0] {
@@ -50,6 +50,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return migrate(args[1:], stdout, stderr)
 	case "doctor":
 		return doctor(args[1:], stdout, stderr)
+	case "reconcile":
+		return reconcileCmd(args[1:], stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "leasegate: unknown subcommand %q\n", args[0])
 		return 2

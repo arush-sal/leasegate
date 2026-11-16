@@ -117,6 +117,9 @@ func New(c Config) http.Handler {
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("X-Frame-Options", "DENY")
+		if c.Env != "dev" { // dev is plain http on localhost; everything else is served over https (ADR-0021)
+			h.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+		}
 		mux.ServeHTTP(w, r)
 	})
 }

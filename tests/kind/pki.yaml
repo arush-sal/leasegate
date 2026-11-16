@@ -1,0 +1,33 @@
+# TEST ONLY (make test-kind): a throwaway self-signed root CA issued by cert-manager, a CA ClusterIssuer from it, and one
+# serving certificate for both test hosts. The CA's ca.crt is trusted by the Playwright browser (NSS db) and by the
+# LeaseGate pods (chart trustedCA -> SSL_CERT_DIR). Nothing here is a secret worth keeping: the cluster is deleted on exit.
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata: {name: leasegate-selfsigned}
+spec: {selfSigned: {}}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata: {name: leasegate-kind-ca, namespace: cert-manager}
+spec:
+  isCA: true
+  commonName: LeaseGate kind test CA
+  secretName: leasegate-kind-ca
+  duration: 24h
+  privateKey: {algorithm: ECDSA, size: 256}
+  issuerRef: {name: leasegate-selfsigned, kind: ClusterIssuer, group: cert-manager.io}
+---
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata: {name: leasegate-ca}
+spec: {ca: {secretName: leasegate-kind-ca}}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata: {name: leasegate-tls, namespace: leasegate}
+spec:
+  secretName: leasegate-tls
+  duration: 24h
+  dnsNames: [leasegate.test, dex.leasegate.test]
+  privateKey: {algorithm: ECDSA, size: 256}
+  issuerRef: {name: leasegate-ca, kind: ClusterIssuer, group: cert-manager.io}

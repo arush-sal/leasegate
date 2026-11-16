@@ -165,12 +165,12 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 
 type dbCollector struct {
 	pool  *pgxpool.Pool
-	descs [7]*prometheus.Desc
+	descs [9]*prometheus.Desc
 }
 
 // Names, in query column order.
-var gaugeNames = [7]string{"requests_pending", "grants_active", "grants_expired_unrevoked", "revocation_overdue",
-	"jobs_deadlettered", "drift_events", "orphaned_temporary_resources"}
+var gaugeNames = [9]string{"requests_pending", "grants_active", "grants_expired_unrevoked", "revocation_overdue",
+	"jobs_deadlettered", "drift_events", "orphaned_temporary_resources", "outbox_pending", "notifications_failed"}
 
 const gaugeSQL = `SELECT
  (SELECT count(*) FROM requests WHERE status = 'PENDING_APPROVAL'),
@@ -180,7 +180,9 @@ const gaugeSQL = `SELECT
  (SELECT count(*) FROM job_dead_letters WHERE acknowledged_at IS NULL),
  (SELECT count(*) FROM drift_events WHERE review_status = 'OPEN'),
  (SELECT count(*) FROM provider_assignments pa WHERE pa.broker_created AND pa.state <> 'REMOVED_VERIFIED'
-    AND NOT EXISTS (SELECT 1 FROM grant_assignment_refs r WHERE r.assignment_id = pa.id AND r.state = 'ACTIVE'))`
+    AND NOT EXISTS (SELECT 1 FROM grant_assignment_refs r WHERE r.assignment_id = pa.id AND r.state = 'ACTIVE')),
+ (SELECT count(*) FROM outbox WHERE state = 'PENDING'),
+ (SELECT count(*) FROM notification_deliveries WHERE state = 'FAILED')`
 
 func (c *dbCollector) Describe(ch chan<- *prometheus.Desc) {
 	for _, d := range c.descs {
@@ -193,8 +195,8 @@ func (c *dbCollector) Describe(ch chan<- *prometheus.Desc) {
 func (c *dbCollector) Collect(ch chan<- prometheus.Metric) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	var v [7]int64
-	if err := c.pool.QueryRow(ctx, gaugeSQL).Scan(&v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6]); err != nil {
+	var v [9]int64
+	if err := c.pool.QueryRow(ctx, gaugeSQL).Scan(&v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7], &v[8]); err != nil {
 		for _, d := range c.descs {
 			ch <- prometheus.NewInvalidMetric(d, err)
 		}
@@ -207,7 +209,8 @@ func (c *dbCollector) Collect(ch chan<- prometheus.Metric) {
 
 // RegisterDBCollector registers the SQL-backed gauges (requests_pending,
 // grants_active, grants_expired_unrevoked, revocation_overdue,
-// jobs_deadlettered, drift_events, orphaned_temporary_resources), evaluated per scrape.
+// jobs_deadlettered, drift_events, orphaned_temporary_resources, outbox_pending,
+// notifications_failed), evaluated per scrape.
 func RegisterDBCollector(reg prometheus.Registerer, pool *pgxpool.Pool) {
 	c := &dbCollector{pool: pool}
 	for i, n := range gaugeNames {
