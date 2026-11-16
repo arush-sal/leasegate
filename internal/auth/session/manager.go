@@ -147,6 +147,27 @@ func writeErr(w http.ResponseWriter, status int, code domain.ErrorCode, msg stri
 	_ = json.NewEncoder(w).Encode(map[string]string{"code": string(code), "message": msg})
 }
 
+// Browser login failure codes (GET <PUBLIC_URL>/login?error=<code>). The SPA maps only these to messages;
+// a disabled identity is not_permitted so the page never reveals whether an identity exists.
+const (
+	loginExpired      = "login_expired"
+	loginFailed       = "login_failed"
+	loginNotPermitted = "not_permitted"
+	loginUnavailable  = "unavailable"
+)
+
+// loginFail answers a login or callback failure: a browser navigation (Accept: text/html) is sent to the
+// SPA login page with a fixed code, every other client keeps the JSON error.
+func (m *Manager) loginFail(w http.ResponseWriter, r *http.Request, status int, code domain.ErrorCode, msg, browserCode string) {
+	if m.public != nil && strings.Contains(r.Header.Get("Accept"), "text/html") {
+		u := *m.public
+		u.Path, u.RawPath, u.RawQuery, u.Fragment = strings.TrimRight(u.Path, "/")+"/login", "", url.Values{"error": {browserCode}}.Encode(), ""
+		http.Redirect(w, r, u.String(), http.StatusFound)
+		return
+	}
+	writeErr(w, status, code, msg)
+}
+
 func (m *Manager) setCookie(w http.ResponseWriter, name, val string, maxAge int) {
 	//nolint:gosec // Secure is false only in config-validated dev loopback mode.
 	http.SetCookie(w, &http.Cookie{Name: name, Value: val, Path: "/", MaxAge: maxAge, HttpOnly: true,
@@ -165,7 +186,7 @@ func (m *Manager) login(w http.ResponseWriter, r *http.Request) {
 	ar, err := m.oc.AuthStart()
 	tok, err2 := randToken()
 	if err != nil || err2 != nil {
-		writeErr(w, http.StatusInternalServerError, codeInternal, "login unavailable")
+		m.loginFail(w, r, http.StatusInternalServerError, codeInternal, "login unavailable", loginUnavailable)
 		return
 	}
 	now := m.now()
@@ -174,7 +195,7 @@ func (m *Manager) login(w http.ResponseWriter, r *http.Request) {
 	if err := q.CreateAuthRequest(r.Context(), db.CreateAuthRequestParams{TokenHash: hash(tok), State: ar.State, Nonce: ar.Nonce,
 		Verifier: ar.Verifier, ReturnTo: safeReturnTo(r.URL.Query().Get("return_to")), ExpiresAt: now.Add(authRequestTTL)}); err != nil {
 		m.logErr(r.Context(), "auth request insert", err)
-		writeErr(w, http.StatusInternalServerError, codeInternal, "login unavailable")
+		m.loginFail(w, r, http.StatusInternalServerError, codeInternal, "login unavailable", loginUnavailable)
 		return
 	}
 	m.setCookie(w, LoginCookieName(m.cfg.InsecureDevCookies), tok, int(authRequestTTL/time.Second))
@@ -184,7 +205,7 @@ func (m *Manager) login(w http.ResponseWriter, r *http.Request) {
 func (m *Manager) callback(w http.ResponseWriter, r *http.Request) {
 	lc, err := r.Cookie(LoginCookieName(m.cfg.InsecureDevCookies))
 	if err != nil || lc.Value == "" {
-		writeErr(w, http.StatusBadRequest, domain.ErrCodeInvalidRequest, "login not started or already used")
+		m.loginFail(w, r, http.StatusBadRequest, domain.ErrCodeInvalidRequest, "login not started or already used", loginExpired)
 		return
 	}
 	m.setCookie(w, LoginCookieName(m.cfg.InsecureDevCookies), "", -1)
@@ -193,11 +214,11 @@ func (m *Manager) callback(w http.ResponseWriter, r *http.Request) {
 	row, err := q.ConsumeAuthRequest(ctx, db.ConsumeAuthRequestParams{TokenHash: hash(lc.Value), Now: m.now()})
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
-		writeErr(w, http.StatusBadRequest, domain.ErrCodeInvalidRequest, "login not started or already used")
+		m.loginFail(w, r, http.StatusBadRequest, domain.ErrCodeInvalidRequest, "login not started or already used", loginExpired)
 		return
 	case err != nil:
 		m.logErr(ctx, "auth request consume", err)
-		writeErr(w, http.StatusInternalServerError, codeInternal, "login unavailable")
+		m.loginFail(w, r, http.StatusInternalServerError, codeInternal, "login unavailable", loginUnavailable)
 		return
 	}
 	qv := r.URL.Query()
@@ -205,14 +226,14 @@ func (m *Manager) callback(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		m.log.WarnContext(ctx, "oidc login failed", "error_class", oidc.Class(err), "correlation_id", observability.CorrelationID(ctx))
 		m.auditDenied(ctx, q, denyOIDC, nil, "")
-		writeErr(w, http.StatusBadRequest, domain.ErrCodeInvalidRequest, "login failed")
+		m.loginFail(w, r, http.StatusBadRequest, domain.ErrCodeInvalidRequest, "login failed", loginFailed)
 		return
 	}
 	d := m.pol.Evaluate(ctx, id)
 	if !d.Allowed {
 		m.log.WarnContext(ctx, "login denied", "reason", d.Reason, "correlation_id", observability.CorrelationID(ctx))
 		m.auditDenied(ctx, q, denyPolicy, id, d.Reason)
-		writeErr(w, http.StatusForbidden, domain.ErrCodeNotAuthorized, "not permitted to use LeaseGate")
+		m.loginFail(w, r, http.StatusForbidden, domain.ErrCodeNotAuthorized, "not permitted to use LeaseGate", loginNotPermitted)
 		return
 	}
 	// Identity upsert (which locks the identity row), session and audit commit together.
@@ -239,10 +260,10 @@ func (m *Manager) callback(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case err != nil:
 		m.logErr(ctx, "session issue", err)
-		writeErr(w, http.StatusInternalServerError, codeInternal, "login unavailable")
+		m.loginFail(w, r, http.StatusInternalServerError, codeInternal, "login unavailable", loginUnavailable)
 		return
 	case disabled:
-		writeErr(w, http.StatusForbidden, domain.ErrCodeNotAuthorized, "identity disabled")
+		m.loginFail(w, r, http.StatusForbidden, domain.ErrCodeNotAuthorized, "identity disabled", loginNotPermitted)
 		return
 	}
 	m.setCookie(w, CookieName(m.cfg.InsecureDevCookies), tok, int(m.cfg.AbsoluteTTL/time.Second))
