@@ -85,10 +85,30 @@ func TestDBCollectorSeededValues(t *testing.T) {
 	mustExec(t, pool, `INSERT INTO provider_assignments (provider, edge_key, broker_created, state) VALUES ('mock','external',false,'PRESENT_VERIFIED')`)
 	mustExec(t, pool, `INSERT INTO grant_assignment_refs (grant_id, assignment_id) VALUES ($1,$2)`, live, owned)
 
+	// 8 pending outbox messages (plus 1 delivered, 1 failed); 9 failed notification deliveries (plus 1 pending).
+	for i, st := range []string{"PENDING", "PENDING", "PENDING", "PENDING", "PENDING", "PENDING", "PENDING", "PENDING", "DELIVERED", "FAILED"} {
+		var oid uuid.UUID
+		if err := pool.QueryRow(context.Background(), `INSERT INTO outbox (topic, key, payload, state, delivered_at)
+			VALUES ('t',$1,'{}',$2::text, CASE WHEN $2='DELIVERED' THEN now() END) RETURNING id`, fmt.Sprint(i), st).Scan(&oid); err != nil {
+			t.Fatal(err)
+		}
+		if i == 9 {
+			for j := range 10 {
+				ds := "FAILED"
+				if j == 9 {
+					ds = "PENDING"
+				}
+				r := uuid.New()
+				mustExec(t, pool, `INSERT INTO identities (id, issuer, subject, connector_id, email) VALUES ($1::uuid,'i',$1::text,'c','n@example.com')`, r)
+				mustExec(t, pool, `INSERT INTO notification_deliveries (outbox_id, channel, recipient_id, template, state) VALUES ($1,'email',$2,'t',$3)`, oid, r, ds)
+			}
+		}
+	}
+
 	reg := prometheus.NewPedanticRegistry()
 	observability.RegisterDBCollector(reg, pool)
 	want := map[string]float64{"requests_pending": 2, "grants_active": 3, "grants_expired_unrevoked": 5, "revocation_overdue": 1,
-		"jobs_deadlettered": 4, "drift_events": 6, "orphaned_temporary_resources": 7}
+		"jobs_deadlettered": 4, "drift_events": 6, "orphaned_temporary_resources": 7, "outbox_pending": 8, "notifications_failed": 9}
 	fams, err := reg.Gather()
 	if err != nil {
 		t.Fatal(err)
@@ -102,8 +122,8 @@ func TestDBCollectorSeededValues(t *testing.T) {
 			t.Errorf("leasegate_%s = %v, want %v", k, got["leasegate_"+k], v)
 		}
 	}
-	if n := len(fams); n != 7 {
-		t.Errorf("%d series, want 7", n)
+	if n := len(fams); n != len(want) {
+		t.Errorf("%d series, want %d", n, len(want))
 	}
 }
 
