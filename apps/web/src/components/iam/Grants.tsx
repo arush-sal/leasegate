@@ -5,7 +5,7 @@ import { errorText, reasonText } from "@/lib/errors";
 import { Button } from '../ui/button';
 import { ResidualNote } from "./ResidualNote";
 
-function GrantItem({ g, csrf, canManage, refresh }: { g: Schemas['Grant']; csrf: string; canManage: boolean; refresh: () => Promise<void> }) {
+export function GrantItem({ g, csrf, canManage, refresh }: { g: Schemas['Grant']; csrf: string; canManage: boolean; refresh: () => Promise<void> }) {
   const [duration, setDuration] = useState(21600); const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false); const [err, setErr] = useState(''); const [msg, setMsg] = useState('');
   const act = async (kind: 'extend' | 'surrender') => {

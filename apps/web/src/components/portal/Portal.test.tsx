@@ -7,7 +7,7 @@ import { Grants } from '../iam/Grants';
 import { RequestDetail } from '../iam/RequestDetail';
 import App from '@/App';
 
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); window.history.replaceState(null, '', '/'); });
 const item = { id: 't1', title: 'Read logs', description: 'Logs', provider: 'mock', request_edge_key: 'mock/logs', entitlement: { kind: 'read', permission: 'read' } };
 const request = { id: 'r1', version: 2, provider: 'mock', status: 'PENDING_APPROVAL', duration_seconds: 21600, reason: 'debug', edge_key: 'mock/logs', entitlement: item.entitlement };
 async function accessible(container: HTMLElement) {
@@ -118,14 +118,15 @@ it.each(['config', 'settings', 'extend'])('%s stub errors explain the code', asy
 it('auditor shell exposes read views without provisioning controls', async () => {
   stub({ 'GET /api/v1/me': json(200, { sub: 'u', email: 'audit@example.com', roles: ['auditor', 'approver'], csrf_token: 'c' }), 'GET /api/v1/requests': json(200, { items: [request] }), 'GET /api/v1/requests/r1': json(200, request), 'GET /api/v1/grants': json(200, { items: [{ id: 'g', state: 'ACTIVE' }] }), 'GET /api/v1/admin/protected-resources': json(200, { items: [] }) });
   const { container } = render(<App />);
-  fireEvent.click(await screen.findByRole('button', { name: 'r1' }));
+  fireEvent.click(await screen.findByRole('link', { name: 'r1' }));
   await screen.findByRole('region', { name: 'Request detail' });
-  expect(screen.queryByRole('button', { name: /^(Approve|Reject|Cancel request|New .* request)$/ })).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: 'Grants' }));
+  expect(screen.queryByRole('button', { name: /^(Approve|Reject|Cancel request)$/ })).not.toBeInTheDocument();
+  expect(screen.queryByRole('link', { name: /^(Request access|Approvals)/ })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('link', { name: 'Grants' }));
   await screen.findByText('verified active');
   expect(screen.queryByRole('button', { name: /Extend|Surrender/ })).not.toBeInTheDocument();
   expect(screen.getByRole('link', { name: 'Skip to content' })).toHaveAttribute('href', '#content');
-  expect(screen.getByRole('navigation')).toHaveClass('grid-cols-1');
+  expect(screen.getByRole('navigation', { name: 'Main' })).toBeInTheDocument();
   await accessible(container);
 });
 it('non-admin catalog hides emergency templates and tab', async () => {
@@ -155,14 +156,22 @@ it('approval duration rejects an increase and accepts a shorter integer', async 
 it('auditors see protected evidence without admin configuration controls', async () => {
   const f = stub({ 'GET /api/v1/me': json(200, { identity_id: 'u', email: 'audit@example.com', roles: ['auditor', 'admin'], csrf_token: 'c' }), 'GET /api/v1/requests': json(200, { items: [] }), 'GET /api/v1/admin/protected-resources': json(200, { items: [] }) });
   render(<App />);
-  fireEvent.click(await screen.findByRole('button', { name: 'Admin' }));
+  fireEvent.click(await screen.findByRole('link', { name: 'Admin' }));
   await screen.findByText('No protected resources.');
   expect(screen.queryByRole('region', { name: 'Scopes' })).not.toBeInTheDocument();
   expect(f.mock.calls.some(([url]) => url === '/api/v1/admin/config')).toBe(false);
 });
 it('request owner can cancel from the shell using the session identity ID', async () => {
-  stub({ 'GET /api/v1/me': json(200, { identity_id: 'owner', email: 'owner@example.com', roles: ['requester'], csrf_token: 'c' }), 'GET /api/v1/requests': json(200, { items: [{ ...request, requester_id: 'owner' }] }), 'GET /api/v1/requests/r1': json(200, request) });
+  stub({ 'GET /api/v1/me': json(200, { identity_id: 'owner', email: 'owner@example.com', roles: ['requester'], csrf_token: 'c' }), 'GET /api/v1/requests': json(200, { items: [{ ...request, requester_id: 'owner' }] }), 'GET /api/v1/requests/r1': json(200, { ...request, requester_id: 'owner' }) });
   render(<App />);
-  fireEvent.click(await screen.findByRole('button', { name: 'r1' }));
+  fireEvent.click(await screen.findByRole('link', { name: 'r1' }));
   expect(await screen.findByRole('button', { name: 'Cancel request' })).toBeInTheDocument();
+});
+it.each([[false, false], [true, true]])('own pending request: self_approver %s sees Approve %s', async (self, shown) => {
+  stub({ 'GET /api/v1/requests/r1': json(200, { ...request, requester_id: 'me' }) });
+  render(<RequestDetail id="r1" csrf="c" canApprove canSelfApprove={self} viewerId="me" onBack={() => {}} />);
+  await screen.findByRole('region', { name: 'Request detail' });
+  expect(screen.queryByRole('button', { name: 'Approve' })).toBe(shown ? screen.getByRole('button', { name: 'Approve' }) : null);
+  expect(screen.queryByText(/You can't approve your own request/)).toBe(shown ? null : screen.getByText(/You can't approve your own request/));
+  expect(screen.getByRole('button', { name: 'Cancel request' })).toBeInTheDocument();
 });

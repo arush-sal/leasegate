@@ -14,7 +14,7 @@ Companion files: `THIRD_PARTY_NOTICES.md` (DRAFT), `docs/adr/0007-license-bsl.md
 |---|---|
 | Go modules linked into the `leasegate` binary (third-party, excl. LeaseGate) | **38** (MIT 20, Apache-2.0 6 (two also carry BSD-3-Clause files), BSD-3-Clause 6, MPL-2.0 5, MIT AND Apache-2.0 1 (`go.yaml.in/yaml/v3`)) plus Go stdlib (BSD-3-Clause) |
 | Go packages reported by go-licenses (incl. vendored/internal sub-licenses) | 43 (8 Apache-2.0, 9 BSD-3-Clause, 21 MIT, 5 MPL-2.0) |
-| npm packages bundled into the web `dist` | **8** (7 MIT, 1 Apache-2.0); lockfile marks 10 as prod; the other 2 (`@types/react`, `csstype`, MIT) are type-only and not in `dist` |
+| npm packages bundled into the web `dist` | **8** at Phase 0 (7 MIT, 1 Apache-2.0); **cp2 (2026-11-16): runtime closure is 55** (50 MIT, 1 Apache-2.0, 1 ISC `lucide-react`, 1 0BSD `tslib`, 2 OFL-1.1 fonts), see 3.2 cp2 additions |
 | npm packages in lockfile (dev included, not redistributed) | 313: MIT 245, Apache-2.0 23, MPL-2.0 13 (incl. dev-only `axe-core` 4.14.0, test-time a11y checks, not bundled), ISC 12, BSD-2 8, BlueOak 4, BSD-3 3, 0BSD 2, Python-2.0 1, CC-BY-4.0 1, MIT OR CC0-1.0 1 |
 | Copyleft in linked Go deps | **MPL-2.0: `github.com/riverqueue/river` and 4 sub-modules** (file-level, weak copyleft) |
 | Copyleft or unknown in bundled npm | **none** |
@@ -165,6 +165,21 @@ Notes on specific modules:
 | shadcn/ui component source | n/a (copied into `apps/web/src`) | MIT | copied source | Keep shadcn MIT notice if any component source is copied verbatim | Yes | OK | Low | Add shadcn/ui notice to final THIRD_PARTY_NOTICES if applicable |
 | Tailwind CSS v4 (build input) | 4.3.5 | MIT | generated CSS only | The emitted CSS carries Tailwind's MIT header only if not stripped; not required for utility output | Yes | OK | Low | Optional notice |
 | Fonts / icons / images | none found in `apps/web` | n/a | n/a | n/a | n/a | n/a | Low | Re-check when logo/fonts/icons are added |
+
+#### cp2 additions (UI redesign foundation, 2026-11-16)
+
+Runtime closure from `npm ls --omit=dev --all` in `apps/web` (55 packages, all listed with copyright in `THIRD_PARTY_NOTICES.md`). Vite tree-shakes unused components, so the shipped subset is smaller; the matrix covers the superset.
+
+| Component | Version | License (SPDX) | Distributed as | Obligations | BSL now | GPLv3 at CD | Risk | Action |
+|---|---|---|---|---|---|---|---|---|
+| react-router (+ `@remix-run/route-pattern` 0.22.1, `cookie-es` 3.1.1) | 8.5.1 | MIT | bundled | Notice | Yes | OK | Low | Listed in notices |
+| lucide-react (icons, SVG paths in JS) | 1.73.0 | ISC | bundled | Notice + license text (ISC is MIT-equivalent) | Yes | OK | Low | Listed in notices |
+| @radix-ui/react-tooltip, react-tabs, react-dropdown-menu and their `@radix-ui/*` dependencies (29 packages) | see notices | MIT | bundled when used | Notice | Yes | OK | Low | Listed in notices |
+| @floating-ui/core, dom, react-dom, utils | 1.8.0 / 1.8.0 / 2.1.9 / 0.2.12 | MIT | bundled (via Radix popper) | Notice | Yes | OK | Low | Listed in notices |
+| react-remove-scroll, react-remove-scroll-bar, react-style-singleton, use-callback-ref, use-sidecar, aria-hidden, get-nonce, detect-node-es | see notices | MIT | bundled (via Radix menu) | Notice | Yes | OK | Low | Listed in notices |
+| tslib | 2.9.1 | 0BSD | bundled (helper runtime) | none (0BSD) | Yes | OK | Low | Listed for completeness |
+| **@fontsource-variable/inter** (Inter variable font) | 5.3.0 | **OFL-1.1** | `.woff2` files in `dist` | Keep copyright + OFL text with the fonts; fonts may not be sold by themselves; Reserved Font Name rules only apply to modified fonts (we ship unmodified) | Yes (font is a separate work, bundling allowed by OFL s2) | OK (OFL fonts may be bundled with GPL software; the font stays OFL) | Low | Ship OFL text in notices; never modify or rename the font files |
+| **@fontsource-variable/jetbrains-mono** (JetBrains Mono variable font) | 5.3.0 | **OFL-1.1** | `.woff2` files in `dist` | same as Inter | Yes | OK | Low | same |
 
 ### 3.3 Dev-only tooling (not redistributed)
 

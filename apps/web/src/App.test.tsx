@@ -5,6 +5,7 @@ import App from "./App";
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  window.history.replaceState(null, "", "/");
 });
 
 const json = (status: number, body: unknown) => ({ ok: status < 400, status, json: async () => body });
@@ -38,7 +39,7 @@ it("signed-in header shows email and roles; list uses honest labels", async () =
   });
   render(<App />);
   expect(await screen.findByText("a@example.com")).toBeInTheDocument();
-  expect(screen.getByText(/requester, approver/)).toBeInTheDocument();
+  expect(screen.getByText("Requester · Approver")).toBeInTheDocument();
   expect(await screen.findByText("verified active")).toBeInTheDocument();
   expect(screen.getByText("expired, may still be assigned")).toBeInTheDocument();
   expect(screen.getByText("edge revoked; existing sessions may persist")).toBeInTheDocument();
@@ -160,16 +161,20 @@ it("list error offers retry; success clears the error and shows the list", async
 
 it("IAM navigation: new request, request detail, and admin only for admins", async () => {
   const mk = (roles: string[]) => ({ ...me, roles, identity_mappings: [] });
-  stub({ "/api/v1/me": json(200, mk(["requester"])), "/api/v1/requests": json(200, { items: [{ id: "r1", status: "PENDING_APPROVAL" }] }) });
+  stub({ "/api/v1/me": json(200, mk(["requester"])), "/api/v1/requests": json(200, { items: [{ id: "r1", status: "PENDING_APPROVAL" }] }), "/api/v1/requests/r1": json(200, { id: "r1", provider: "mock", entitlement: { kind: "mock_edge", permission: "read" }, status: "PENDING_APPROVAL", duration_seconds: 300 }) });
   render(<App />);
   expect(await screen.findByText("r1")).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Admin" })).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "New AWS request" }));
-  expect(screen.getByText(/no active aws identity mapping/i)).toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "Admin" })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("link", { name: "Request access" }));
+  fireEvent.click(await screen.findByRole("link", { name: "AWS IAM" }));
+  expect(await screen.findByText(/no active aws identity mapping/i)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("link", { name: "My requests" }));
+  fireEvent.click(await screen.findByRole("link", { name: "r1" }));
+  expect(await screen.findByRole("region", { name: "Request detail" })).toBeInTheDocument();
   cleanup();
   stub({ "/api/v1/me": json(200, mk(["admin"])), "/api/v1/requests": json(200, { items: [] }) });
   render(<App />);
-  fireEvent.click(await screen.findByRole("button", { name: "Admin" }));
+  fireEvent.click(await screen.findByRole("link", { name: "Admin" }));
   expect(screen.getByRole("region", { name: "Scopes" })).toBeInTheDocument();
 });
 
@@ -222,11 +227,14 @@ it('successful session on /login replaces the URL with /', async () => {
 
 it.each([['requester', 'mock', true], ['auditor', 'mock', false], ['requester', 'none', false]])('mock request entry for %s in %s mode', async (role, mode, shown) => {
   stub({ '/api/v1/me': json(200, { ...me, roles: [role] }), '/api/v1/requests': json(200, { items: [] }), '/api/v1/meta': json(200, { env: 'dev', providers_mode: mode }) });
+  window.history.replaceState(null, '', '/requests/new');
   render(<App />);
   await screen.findByText(me.email);
-  expect(screen.queryByRole('button', { name: 'New mock request' })).toBe(shown ? screen.getByRole('button', { name: 'New mock request' }) : null);
+  if (role === 'auditor') expect(await screen.findByText("You don't have access to this page")).toBeInTheDocument();
+  else await screen.findByRole('link', { name: 'AWS IAM' });
+  await waitFor(() => expect(screen.queryByRole('link', { name: 'Mock' })).toBe(shown ? screen.getByRole('link', { name: 'Mock' }) : null));
 });
-it('opens the submitted mock request from the success message', async () => {
+it('opens the submitted mock request after submitting', async () => {
   stub({
     '/api/v1/me': json(200, me), '/api/v1/meta': json(200, { env: 'dev', providers_mode: 'mock' }), '/api/v1/requests': json(200, { items: [] }),
     '/api/v1/mock/requestables': json(200, { items: [{ name: 'dev-readers', edge_key: 'edge', state: 'eligible', entitlement: { kind: 'mock_edge', permission: 'read' } }] }),
@@ -236,12 +244,38 @@ it('opens the submitted mock request from the success message', async () => {
   const original = globalThis.fetch;
   vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => init?.method === 'POST' && url === '/api/v1/requests' ? Promise.resolve(json(202, { request_id: 'r9' })) : original(url, init)));
   render(<App />);
-  fireEvent.click(await screen.findByRole('button', { name: 'New mock request' }));
+  fireEvent.click(await screen.findByRole('link', { name: 'Request access' }));
   fireEvent.click(await screen.findByRole('radio', { name: /dev-readers/ }));
   fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'test' } });
   fireEvent.click(screen.getByRole('button', { name: 'Submit request' }));
-  expect(await screen.findByRole('status')).toHaveTextContent('Request submitted: r9');
-  fireEvent.click(screen.getByRole('button', { name: 'Open request r9' }));
   expect(await screen.findByRole('region', { name: 'Request detail' })).toHaveTextContent('r9');
+  expect(window.location.pathname).toBe('/requests/r9');
+  expect(screen.getByText('Request submitted')).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Approve' })).toBeVisible();
+});
+
+it('Approvals nav resets an open approval detail', async () => {
+  stub({ '/api/v1/me': json(200, me), '/api/v1/requests': json(200, { items: [] }), '/api/v1/requests/r1': json(200, { id: 'r1', provider: 'mock', entitlement: { kind: 'mock_edge', permission: 'read' }, status: 'PENDING_APPROVAL', duration_seconds: 300 }) });
+  window.history.replaceState(null, '', '/approvals/r1');
+  render(<App />);
+  expect(await screen.findByRole('region', { name: 'Request detail' })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('link', { name: /^Approvals/ }));
+  await waitFor(() => expect(screen.queryByRole('region', { name: 'Request detail' })).not.toBeInTheDocument());
+  expect(window.location.pathname).toBe('/approvals');
+});
+it('signed-out deep links go to /login', async () => {
+  stub({ '/api/v1/me': json(401, {}) });
+  window.history.replaceState(null, '', '/requests/abc');
+  render(<App />);
+  expect(await screen.findByRole('link', { name: 'Sign in with SSO' })).toBeInTheDocument();
+  expect(window.location.pathname).toBe('/login');
+});
+it('the theme toggle switches the html class', async () => {
+  stub({ '/api/v1/me': json(401, {}) });
+  render(<App />);
+  fireEvent.click(await screen.findByRole('radio', { name: 'Dark theme' }));
+  expect(document.documentElement).toHaveClass('dark');
+  fireEvent.click(screen.getByRole('radio', { name: 'Light theme' }));
+  expect(document.documentElement).not.toHaveClass('dark');
+  fireEvent.click(screen.getByRole('radio', { name: 'System theme' }));
 });

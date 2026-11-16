@@ -129,18 +129,67 @@ MPL-2.0 (River, 5 modules): Source Code Form is at https://github.com/riverqueue
 `rivertype/v0.51.2`). LeaseGate does not modify these files. Any future modification of a River file must
 be published under MPL-2.0.
 
-## npm packages bundled into the web build (8)
+## npm packages in the web build's runtime dependency closure (cp2, 2026-11-16)
 
-From `apps/web/package-lock.json`; the bundled set was determined from a sourcemap build of
-`build:standalone` (Vite 8.3.8).
+From `apps/web/package-lock.json` (`npm ls --omit=dev --all`, type-only `@types/*`/`csstype` excluded). Any of these
+may be bundled into `dist` as UI screens adopt the shared components (Vite tree-shakes unused ones); the list is the
+superset so notices stay complete. The two `@fontsource-variable/*` packages ship font files (`.woff2`) in `dist`
+under the SIL Open Font License 1.1: the fonts are bundled unmodified and are not sold by themselves; keep the OFL
+text with the notices.
 
 | Package | Version | License (SPDX) | Copyright |
 |---|---|---|---|
-| @radix-ui/react-compose-refs | 1.1.5 | MIT | Copyright (c) 2022 WorkOS |
-| @radix-ui/react-slot | 1.5.0 | MIT | Copyright (c) 2022 WorkOS |
+| aria-hidden | 1.2.6 | MIT | Copyright (c) 2017 Anton Korzunov |
 | class-variance-authority | 0.7.1 | Apache-2.0 | Copyright 2022 Joe Bell |
 | clsx | 2.1.1 | MIT | Copyright (c) Luke Edwards |
-| react-dom | 19.3.1 | MIT | Copyright (c) Meta Platforms, Inc. and affiliates. |
+| cookie-es | 3.1.1 | MIT | Cookie-es copyright (c) Pooya Parsa <pooya@pi0.io> |
+| detect-node-es | 1.1.0 | MIT | Copyright (c) 2017 Ilya Kantor |
+| @floating-ui/core | 1.8.0 | MIT | Copyright (c) 2021-present Floating UI contributors |
+| @floating-ui/dom | 1.8.0 | MIT | Copyright (c) 2021-present Floating UI contributors |
+| @floating-ui/react-dom | 2.1.9 | MIT | Copyright (c) 2021-present Floating UI contributors |
+| @floating-ui/utils | 0.2.12 | MIT | Copyright (c) 2021-present Floating UI contributors |
+| @fontsource-variable/inter | 5.3.0 | OFL-1.1 | Copyright 2016 The Inter Project Authors (https://github.com/rsms/inter) |
+| @fontsource-variable/jetbrains-mono | 5.3.0 | OFL-1.1 | Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono) |
+| get-nonce | 1.0.1 | MIT | Copyright (c) 2020 Anton Korzunov |
+| lucide-react | 1.73.0 | ISC | Copyright (c) 2026 Lucide Icons and Contributors |
+| @radix-ui/primitive | 1.2.0 | MIT | Copyright (c) 2022 WorkOS |
+| @radix-ui/react-arrow | 1.1.17 | MIT | Copyright (c) 2022 WorkOS |
+| @radix-ui/react-collection | 1.2.0 | MIT | Copyright (c) 2022 WorkOS |
+| @radix-ui/react-compose-refs | 1.1.5 | MIT | Copyright (c) 2022 WorkOS |
+| @radix-ui/react-context | 1.3.0 | MIT | Copyright (c) 2022 WorkOS |
+| @radix-ui/react-direction | 1.2.0 | MIT | Copyright (c) 2022 WorkOS |
+| @radix-ui/react-dismissable-layer | 1.2.1 | MIT | Copyright (c) 2022 WorkOS |
+| @radix-ui/react-dropdown-menu | 2.2.1 | MIT | Copyright (c) 2022 WorkOS |
+| @radix-ui/react-focus-guards | 1.2.0 | MIT | Copyright (c) 2022 WorkOS |
+| @radix-ui/react-focus-scope | 1.3.1 | MIT | Copyright (c) 2022 WorkOS |
+| @radix-ui/react-id | 1.1.4 | MIT | Copyright (c) 2022 WorkOS |
+| @radix-ui/react-menu | 2.2.1 | MIT | Copyright (c) 2022 WorkOS |
+| @radix-ui/react-popper | 1.4.0 | MIT | Copyright (c) 2022 WorkOS |
+| @radix-ui/react-portal | 1.2.0 | MIT | Copyright (c) 2022 WorkOS |
+| @radix-ui/react-presence | 1.1.11 | MIT | Copyright (c) 2022 WorkOS |
+| @radix-ui/react-primitive | 2.2.0 | MIT | Copyright (c) 2022 WorkOS |
+| @radix-ui/react-roving-focus | 1.2.1 | MIT | Copyright (c) 2022 WorkOS |
+| @radix-ui/react-slot | 1.5.0 | MIT | Copyright (c) 2022 WorkOS |
+| @radix-ui/react-tabs | 1.2.1 | MIT | Copyright (c) 2022 WorkOS |
+| @radix-ui/react-tooltip | 1.4.1 | MIT | Copyright (c) 2022 WorkOS |
+| @radix-ui/react-use-callback-ref | 1.1.5 | MIT | Copyright (c) 2022 WorkOS |
+| @radix-ui/react-use-controllable-state | 1.3.0 | MIT | Copyright (c) 2022 WorkOS |
+| @radix-ui/react-use-effect-event | 0.0.5 | MIT | Copyright (c) 2022 WorkOS |
+| @radix-ui/react-use-is-hydrated | 0.1.3 | MIT | Copyright (c) 2022 WorkOS |
+| @radix-ui/react-use-layout-effect | 1.1.4 | MIT | Copyright (c) 2022 WorkOS |
+| @radix-ui/react-use-rect | 1.1.4 | MIT | Copyright (c) 2022 WorkOS |
+| @radix-ui/react-use-size | 1.1.5 | MIT | Copyright (c) 2022 WorkOS |
+| @radix-ui/react-visually-hidden | 1.2.13 | MIT | Copyright (c) 2022 WorkOS |
+| @radix-ui/rect | 1.1.3 | MIT | Copyright (c) 2022 WorkOS |
 | react | 19.3.1 | MIT | Copyright (c) Meta Platforms, Inc. and affiliates. |
+| react-dom | 19.3.1 | MIT | Copyright (c) Meta Platforms, Inc. and affiliates. |
+| react-remove-scroll | 2.7.2 | MIT | Copyright (c) 2017 Anton Korzunov |
+| react-remove-scroll-bar | 2.3.8 | MIT | Copyright (c) 2017 Anton Korzunov |
+| react-router | 8.5.1 | MIT | Copyright (c) React Training LLC 2015-2019 |
+| react-style-singleton | 2.2.3 | MIT | Copyright (c) 2017 Anton Korzunov |
+| @remix-run/route-pattern | 0.22.1 | MIT | Copyright (c) 2025 Shopify Inc. |
 | scheduler | 0.28.0 | MIT | Copyright (c) Meta Platforms, Inc. and affiliates. |
 | tailwind-merge | 3.7.0 | MIT | Copyright (c) 2021 Dany Castillo |
+| tslib | 2.9.1 | 0BSD | Copyright (c) Microsoft Corporation. |
+| use-callback-ref | 1.3.3 | MIT | Copyright (c) 2017 Anton Korzunov |
+| use-sidecar | 1.1.3 | MIT | Copyright (c) 2017 Anton Korzunov |

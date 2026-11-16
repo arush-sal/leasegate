@@ -1,9 +1,9 @@
 import { test, expect, type Page } from '@playwright/test';
-import { approve, loginAs, newRequest, openRequest, requestState, uniqueReason } from './helpers';
+import { approve, loginAs, nav, newRequest, openRequest, requestState, uniqueReason } from './helpers';
 
 // A second context gives alice an independent cookie jar from bob.
 async function grantRow(page: Page, id: string) {
-  await page.getByRole('button', { name: 'Grants', exact: true }).click();
+  await nav(page, 'Grants').click();
   // Read the request's grant id to isolate the row from older grants for this edge.
   const response = await page.request.get(`/api/v1/requests/${id}`);
   const request = await response.json() as { grant_id?: string };
@@ -37,16 +37,16 @@ test('bob request becomes active then expires and is verified revoked', async ({
 test('alice cannot approve her own request', async ({ page }) => {
   await loginAs(page, 'alice');
   const id = await newRequest(page);
-  await openRequest(page, id);
-  await page.getByRole('button', { name: 'Approve', exact: true }).click();
-  await expect(page.getByRole('alert')).toBeVisible();
+  await openRequest(page, id, true);
+  await expect(page.getByText("You can't approve your own request")).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Approve', exact: true })).toHaveCount(0);
   // Leave the shared mock edge free for subsequent tests.
   await page.getByRole('button', { name: 'Cancel request' }).click();
   await expect(page.getByRole('status')).toContainText('Cancellation submitted');
 });
 test('protected prod-admins is blocked without creating a request', async ({ page }) => {
   await loginAs(page, 'bob');
-  await page.getByRole('button', { name: 'New mock request', exact: true }).click();
+  await page.goto('/requests/new?provider=mock');
   await page.getByRole('radio', { name: /prod-admins/ }).click();
   await page.getByLabel('Reason', { exact: true }).fill(uniqueReason());
   const submission = page.waitForResponse(r => r.url().endsWith('/api/v1/requests') && r.request().method() === 'POST');
@@ -55,7 +55,7 @@ test('protected prod-admins is blocked without creating a request', async ({ pag
   expect(response.status()).toBe(403);
   expect(await response.json()).not.toHaveProperty('request_id');
   await expect(page.getByRole('alert')).toContainText(/protected/i);
-  await expect(page.getByRole('button', { name: /^Open request / })).toHaveCount(0);
+  await expect(page).toHaveURL(/\/requests\/new\?provider=mock$/);
 });
 test('alice rejects and bob sees the rejection reason', async ({ page, browser, baseURL }) => {
   await loginAs(page, 'bob');

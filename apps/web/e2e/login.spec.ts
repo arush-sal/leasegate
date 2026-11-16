@@ -5,9 +5,9 @@ import { checkA11y } from './a11y';
 for (const [user, roles] of [['alice', ['admin', 'approver']], ['bob', ['requester']], ['carol', ['auditor']]] as [User, string[]][]) {
   test(`${user} signs in with their roles and logs out`, async ({ page }) => {
     await loginAs(page, user);
-    const header = page.getByRole('banner');
-    await expect(header).toContainText(email(user));
-    for (const role of roles) await expect(header).toContainText(role);
+    const account = page.getByRole('region', { name: 'Account' });
+    await expect(account).toContainText(email(user));
+    for (const role of roles) await expect(account).toContainText(new RegExp(role, 'i'));
     await checkA11y(page);
     await page.getByRole('button', { name: 'Log out', exact: true }).click();
     await expect(page.getByRole('link', { name: 'Sign in with SSO' })).toBeVisible();

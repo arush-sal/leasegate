@@ -8,5 +8,5 @@ export async function checkA11y(page: Page) {
   await page.evaluate(readFileSync(require.resolve('axe-core/axe.min.js'), 'utf8'));
   const results = await page.evaluate(() => (window as unknown as { axe: { run: () => Promise<AxeResults> } }).axe.run());
   const serious = results.violations.filter(v => v.impact === 'serious' || v.impact === 'critical');
-  expect(serious.map(v => v.id), `Accessibility violations: ${serious.map(v => v.id).join(', ')}`).toEqual([]);
+  expect(serious.map(v => v.id), `Accessibility violations: ${serious.map(v => `${v.id} at ${v.nodes.map(n => `${n.target.join(' ')} (${n.failureSummary ?? ''})`).join('; ')}`).join(', ')}`).toEqual([]);
 }

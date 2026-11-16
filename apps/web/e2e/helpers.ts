@@ -16,38 +16,29 @@ export async function loginAs(page: Page, user: User) {
   await login.fill(email(user));
   await page.locator('input[name="password"]').fill(process.env.E2E_PASSWORD ?? 'password');
   await page.locator('button[type="submit"], input[type="submit"]').first().click();
-  const header = page.getByRole('banner').filter({ hasText: email(user) });
+  const account = page.getByRole('region', { name: 'Account' }).filter({ hasText: email(user) });
   const grant = page.getByRole('button', { name: /^(grant access|approve|accept)$/i });
-  await expect(header.or(grant).first()).toBeVisible();
+  await expect(account.or(grant).first()).toBeVisible();
   if (await grant.isVisible()) await grant.click();
-  await expect(header).toContainText(email(user));
+  await expect(account).toContainText(email(user));
 }
+// Sidebar navigation (desktop viewport). Names may carry a pending-count suffix ("Approvals, 3 pending").
+export const nav = (page: Page, name: string) => page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: new RegExp(`^${name}`) });
 export const uniqueReason = () => `e2e-${crypto.randomUUID().slice(0, 8)}`;
 export async function newRequest(page: Page, duration = 120) {
-  await page.getByRole('button', { name: 'Requests', exact: true }).click();
-  await page.getByRole('button', { name: 'New mock request', exact: true }).click();
+  await page.goto('/requests/new?provider=mock');
   await page.getByRole('radio', { name: /dev-readers/ }).click();
   await page.getByLabel('Duration (seconds)', { exact: true }).fill(String(duration));
   await page.getByLabel('Reason', { exact: true }).fill(uniqueReason());
   await page.getByRole('button', { name: 'Submit request', exact: true }).click();
-  const open = page.getByRole('button', { name: /^Open request / });
-  await expect(open).toBeVisible();
-  return (await open.innerText()).replace('Open request ', '').trim();
+  // A successful submission opens the new request's detail page.
+  await page.waitForURL(/\/requests\/(?!new)[^/?#]+$/);
+  return new URL(page.url()).pathname.split('/').pop()!;
 }
+// Deep link (also exercises the server's SPA fallback for /requests/:id and /approvals/:id).
 export async function openRequest(page: Page, id: string, approvals = false) {
-  await page.getByRole('button', { name: approvals ? 'Approvals' : 'Requests', exact: true }).click();
-  const back = page.getByRole('button', { name: 'Back', exact: true });
-  if (await back.isVisible()) await back.click();
-  // Walk pages when a shared database contains more than one page of requests.
-  for (let count = 0; count < 100; count++) {
-    const button = page.getByRole('button', { name: id, exact: true });
-    if (await button.count()) { await button.click(); return; }
-    const next = page.getByRole('button', { name: 'Next page', exact: true });
-    if (await next.count() && await next.isEnabled()) await next.click();
-    else { await expect(button).toBeVisible(); await button.click(); return; }
-    await expect(page.getByRole('status').filter({ hasText: 'Loading...' })).toHaveCount(0);
-  }
-  throw new Error(`Request ${id} not found`);
+  await page.goto(`/${approvals ? 'approvals' : 'requests'}/${id}`);
+  await expect(page.getByRole('region', { name: 'Request detail' })).toContainText(id);
 }
 export async function approve(page: Page, id: string) {
   await openRequest(page, id, true);
@@ -58,7 +49,7 @@ export async function requestState(page: Page, id: string, state: string) {
   if (state === 'verified active' || state === 'edge revoked; existing sessions may persist') {
     const request = await (await page.request.get(`/api/v1/requests/${id}`)).json() as { grant_id?: string };
     expect(request.grant_id).toBeTruthy();
-    await page.getByRole('button', { name: 'Grants', exact: true }).click();
+    await nav(page, 'Grants').click();
     const row = page.getByRole('listitem', { name: `Grant ${request.grant_id}`, exact: true });
     await expect.poll(async () => {
       await page.getByRole('button', { name: 'Refresh grants' }).click();

@@ -7,7 +7,9 @@ import { IamReview } from "./IamReview";
 import { GitHubReview } from "../github/GitHubReview";
 import { EksReview } from "../eks/EksReview";
 
-export function RequestDetail({ id, csrf, canApprove, canCancel = false, onBack }: { id: string; csrf: string; canApprove: boolean; canCancel?: boolean; onBack: () => void }) {
+// canCancel: may cancel anyone's request (admin). viewerId: the signed-in identity, so the requester can cancel
+// their own request and is never offered Approve on it unless canSelfApprove (self_approver role).
+export function RequestDetail({ id, csrf, canApprove, canCancel = false, viewerId, canSelfApprove = false, onBack }: { id: string; csrf: string; canApprove: boolean; canCancel?: boolean; viewerId?: string; canSelfApprove?: boolean; onBack: () => void }) {
   const [req, setReq] = useState<LeaseRequest | null>(null);
   const [duration, setDuration] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
@@ -56,6 +58,8 @@ export function RequestDetail({ id, csrf, canApprove, canCancel = false, onBack 
   const needAck = !!(rv?.requires_ack || req.github_review?.requires_ack);
   const pending = req.status === "PENDING_APPROVAL";
   const expired = !!req.approval_expires_at && Date.parse(req.approval_expires_at) <= now;
+  const own = !!viewerId && req.requester_id === viewerId;
+  const mayCancel = canCancel || own;
   const invalidDuration = duration !== null && (!Number.isInteger(duration) || duration <= 0 || duration > req.duration_seconds);
   return (
     <section aria-label="Request detail" className="mt-4">
@@ -74,13 +78,14 @@ export function RequestDetail({ id, csrf, canApprove, canCancel = false, onBack 
       {req.status === "TIMED_OUT" && <p>The approval deadline passed. Submit a new request if access is still needed.</p>}
       {req.status === "BLOCKED" && <p>{reasonText(req.status_reason ?? 'BLOCKED')}</p>}
       {pending && req.approval_expires_at && <p>Approval deadline: {req.approval_expires_at} ({expired ? 'expired' : `${Math.max(0, Math.ceil((Date.parse(req.approval_expires_at) - now) / 1000))} seconds remaining`})</p>}
-      {canCancel && (pending || req.status === "APPROVED") && <Button disabled={busy} onClick={() => void decide("cancel")}>Cancel request</Button>}
+      {mayCancel && (pending || req.status === "APPROVED") && <Button disabled={busy} onClick={() => void decide("cancel")}>Cancel request</Button>}
       {rv && <IamReview review={rv} />}
       {req.eks_review && <EksReview review={req.eks_review} />}
       {req.github_review && <GitHubReview review={req.github_review} />}
       {err && <p role="alert">{err}</p>}
       {msg && <p role="status">{msg}</p>}
-      {canApprove && pending && (
+      {canApprove && pending && own && !canSelfApprove && <p className="mt-4 text-sm text-muted-foreground">You can't approve your own request. Another approver must review it.</p>}
+      {canApprove && pending && (!own || canSelfApprove) && (
         <div className="mt-4 space-y-2">
           <label className="block">Approved duration (seconds)<input type="number" min="1" max={req.duration_seconds} value={duration ?? req.duration_seconds ?? ''} onChange={e => setDuration(Number(e.target.value))} /></label>
           {needAck && (
