@@ -1,21 +1,16 @@
-// TODO(cp2 group C): owns this file. Approvals inbox (/approvals) and approval detail (/approvals/:id: diff-style
-// change preview, warnings, acknowledgment, approve/reject, event timeline). Temporary cp2-foundation wrapper.
-import { useNavigate, useParams } from "react-router";
+// Group C: approvals inbox (/approvals) and approval detail (/approvals/:id).
+import { ChevronRight } from "lucide-react";
+import { Link, useNavigate, useParams } from "react-router";
 import { useMe, useRoles } from "@/app/session";
+import { Approvals } from "@/components/approvals/Approvals";
 import { RequestDetail } from "@/components/iam/RequestDetail";
-import { Approvals } from "@/components/portal/Portal";
-import { Card } from "@/components/ui/card";
 import { PageHeader } from "@/components/ui/page-header";
 
 export function ApprovalsPage() {
-  const me = useMe();
-  const navigate = useNavigate();
   return (
     <>
-      <PageHeader title="Approvals" description="Requests waiting for an approver's decision." />
-      <Card className="p-5 sm:p-6">
-        <Approvals csrf={me.csrf_token} onOpen={(id) => navigate(`/approvals/${id}`)} />
-      </Card>
+      <PageHeader title="Approvals" description="Requests waiting for an approver's decision. Review the exact change before you approve." />
+      <Approvals />
     </>
   );
 }
@@ -26,8 +21,12 @@ export function ApprovalDetailPage() {
   const roles = useRoles();
   const navigate = useNavigate();
   return (
-    <Card className="p-5 sm:p-6">
-      <RequestDetail key={id} id={id} csrf={me.csrf_token} canApprove canSelfApprove={roles.selfApprover} canCancel={roles.admin} viewerId={me.identity_id} onBack={() => navigate("/approvals")} />
-    </Card>
+    <>
+      <PageHeader
+        title="Review request"
+        eyebrow={<span className="inline-flex items-center gap-1"><Link to="/approvals">All approvals</Link><ChevronRight aria-hidden className="size-3" />Review</span>}
+      />
+      <RequestDetail key={id} id={id} csrf={me.csrf_token} canApprove canSelfApprove={roles.selfApprover} canCancel={roles.admin} viewerId={me.identity_id} showAudit={roles.admin} onBack={() => navigate("/approvals")} />
+    </>
   );
 }

@@ -3,7 +3,6 @@ import type { ReactNode } from 'react';
 import { api, qs, type Schemas } from '@/api/client';
 import { errorText } from '@/lib/errors';
 import { Button } from '../ui/button';
-import { RequestDetail } from '../iam/RequestDetail';
 import { GitHubLink } from '../github/GitHubLink';
 
 // All list pagination uses the OpenAPI `before` cursor. Ignore responses after navigation.
@@ -26,16 +25,6 @@ function PageState({ loading, err, children }: { loading: boolean; err: string; 
 }
 function Pager({ page, next, first, before, loading }: { page: { next_cursor?: string | null } | null; next: () => void; first: () => void; before?: string; loading: boolean }) {
   return <div className="flex gap-2"><Button disabled={!before || loading} onClick={first}>First page</Button><Button disabled={!page?.next_cursor || loading} onClick={next}>Next page</Button></div>;
-}
-// onOpen: route-driven detail (/approvals/:id). Without it the list keeps its own detail state (tests).
-export function Approvals({ csrf, onOpen }: { csrf: string; onOpen?: (id: string) => void }) {
-  const p = usePage<Schemas['Request']>('/api/v1/requests', 'PENDING_APPROVAL');
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => { const timer = window.setInterval(() => setNow(Date.now()), 1000); return () => window.clearInterval(timer); }, []);
-  const [id, setId] = useState('');
-  if (id) return <RequestDetail key={id} id={id} csrf={csrf} canApprove onBack={() => { setId(''); p.first(); }} />;
-  const pending = p.page?.items.filter(r => r.status === 'PENDING_APPROVAL');
-  return <section aria-label="Approvals"><PageState {...p}><ul>{pending?.map(r => <li key={r.id}><Button onClick={() => (onOpen ?? setId)(r.id)}>{r.id}</Button>{r.approval_expires_at && <p>Approval deadline: {r.approval_expires_at} ({Math.max(0, Math.ceil((Date.parse(r.approval_expires_at) - now) / 1000))} seconds remaining)</p>}</li>)}</ul>{pending?.length === 0 && <p>No pending approvals on this page.</p>}</PageState><Pager {...p} /></section>;
 }
 export function Audit() {
   const p = usePage<Schemas['AuditEvent']>('/api/v1/audit');
