@@ -175,7 +175,8 @@ it("IAM navigation: new request, request detail, and admin only for admins", asy
   stub({ "/api/v1/me": json(200, mk(["admin"])), "/api/v1/requests": json(200, { items: [] }) });
   render(<App />);
   fireEvent.click(await screen.findByRole("link", { name: "Admin" }));
-  expect(screen.getByRole("region", { name: "Scopes" })).toBeInTheDocument();
+  fireEvent.click(await screen.findByRole("link", { name: "Scopes" }));
+  expect(await screen.findByRole("region", { name: "Scopes" })).toBeInTheDocument();
 });
 
 it("opens the GitHub view for OAuth callbacks while signed in", async () => {

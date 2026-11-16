@@ -1,3 +1,7 @@
+import { Alert } from "../ui/alert";
+import { Badge } from "../ui/badge";
+import { SkeletonRows } from "../ui/skeleton";
+import { errorText } from "@/lib/errors";
 import { useEffect, useRef, useState } from "react";
 import { api, ApiError, type Schemas } from "@/api/client";
 import { Button } from "@/components/ui/button";
@@ -20,7 +24,7 @@ export function GitHubLink({ csrf, onReady, assign = (url: string) => window.loc
             await api("POST", "/api/v1/github/link/complete", { csrf, body: { code, state } satisfies Schemas["GitHubLinkComplete"] });
             return "";
           } catch (e) {
-            return e instanceof ApiError && e.status === 409 ? "That GitHub account is linked to another user" : e instanceof Error ? e.message : "link failed";
+            return e instanceof ApiError && e.status === 409 ? "That GitHub account is linked to another user" : errorText(e);
           } finally {
             window.history.replaceState(window.history.state, "", window.location.pathname + window.location.hash);
           }
@@ -32,7 +36,7 @@ export function GitHubLink({ csrf, onReady, assign = (url: string) => window.loc
       try {
         const result = await api<Schemas["GitHubLink"]>("GET", "/api/v1/github/link");
         if (live) setLink(result);
-      } catch (e) { if (live) setErr(e instanceof ApiError ? `${e.code}: ${e.message}` : "load failed"); }
+      } catch (e) { if (live) setErr(errorText(e)); }
       finally { if (live) onReady?.(); }
     };
     void load();
@@ -41,12 +45,12 @@ export function GitHubLink({ csrf, onReady, assign = (url: string) => window.loc
   const start = async () => {
     setErr("");
     try { const result = await api<Schemas["GitHubLinkStart"]>("GET", "/api/v1/github/link/authorize"); assign(result.authorize_url); }
-    catch (e) { setErr(e instanceof ApiError ? `${e.code}: ${e.message}` : "link failed"); }
+    catch (e) { setErr(errorText(e)); }
   };
-  return <section aria-label="GitHub account" className="mt-4 space-y-2 text-sm">
-    {err && <p role="alert">{err}</p>}
-    {!link ? <p>Loading GitHub link...</p> : link.linked ? <p>GitHub: {link.login} (id {link.github_user_id})</p> : <>
-      <p>Link your GitHub account first</p><Button onClick={() => void start()}>Link GitHub account</Button>
+  return <section aria-label="GitHub account" className="space-y-4 text-sm">
+    {err && <Alert tone="danger" role="alert">{err}</Alert>}
+    {!link ? <SkeletonRows label="Loading GitHub link..." /> : link.linked ? <div className="space-y-2"><Badge tone="success">GitHub linked</Badge><p className="font-mono">GitHub: {link.login} (id {link.github_user_id})</p></div> : <>
+      <p className="text-muted-foreground">Link your GitHub account first</p><Button onClick={() => void start()}>Link GitHub account</Button>
     </>}
   </section>;
 }

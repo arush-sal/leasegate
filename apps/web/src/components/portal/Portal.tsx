@@ -4,7 +4,6 @@ import { api, qs, type Schemas } from '@/api/client';
 import { errorText } from '@/lib/errors';
 import { Button } from '../ui/button';
 import { RequestDetail } from '../iam/RequestDetail';
-import { GitHubLink } from '../github/GitHubLink';
 
 export function Catalog({ csrf, admin, readOnly }: { csrf: string; admin: boolean; readOnly: boolean }) {
   const [items, setItems] = useState<Schemas['CatalogItem'][] | null>(null);
@@ -69,31 +68,4 @@ export function Approvals({ csrf, onOpen }: { csrf: string; onOpen?: (id: string
   if (id) return <RequestDetail key={id} id={id} csrf={csrf} canApprove onBack={() => { setId(''); p.first(); }} />;
   const pending = p.page?.items.filter(r => r.status === 'PENDING_APPROVAL');
   return <section aria-label="Approvals"><PageState {...p}><ul>{pending?.map(r => <li key={r.id}><Button onClick={() => (onOpen ?? setId)(r.id)}>{r.id}</Button>{r.approval_expires_at && <p>Approval deadline: {r.approval_expires_at} ({Math.max(0, Math.ceil((Date.parse(r.approval_expires_at) - now) / 1000))} seconds remaining)</p>}</li>)}</ul>{pending?.length === 0 && <p>No pending approvals on this page.</p>}</PageState><Pager {...p} /></section>;
-}
-export function Audit() {
-  const p = usePage<Schemas['AuditEvent']>('/api/v1/audit');
-  const [actor, setActor] = useState(''); const [action, setAction] = useState(''); const [since, setSince] = useState(''); const [until, setUntil] = useState('');
-  const rows = p.page?.items.filter(e => (!actor || e.actor_id === actor) && (!action || e.action.includes(action)) && (!since || Date.parse(e.occurred_at) >= Date.parse(since)) && (!until || Date.parse(e.occurred_at) <= Date.parse(until)));
-  return <section aria-label="Audit" className="space-y-3"><p>Filters apply to the current page. Use Next page to search older events. Dates use your local time.</p>
-    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">{([['Actor ID', actor, setActor, 'text'], ['Action', action, setAction, 'text'], ['Since', since, setSince, 'datetime-local'], ['Until', until, setUntil, 'datetime-local']] as const).map(([label, value, change, type]) => <label key={label}>{label}<input type={type} value={value} onChange={e => change(e.target.value)} /></label>)}</div>
-    <PageState {...p}><ul>{rows?.map(e => <li key={e.id}>{e.occurred_at} {e.actor_id} {e.action}: {e.reason}</li>)}</ul>{rows?.length === 0 && <p>No matching events on this page.</p>}</PageState><Pager {...p} /></section>;
-}
-export function ProtectedResources() {
-  const p = usePage<Schemas['ProtectedResource']>('/api/v1/admin/protected-resources');
-  return <section aria-label="Protected resources"><h2>Protected resources</h2><PageState {...p}><ul>{p.page?.items.map(r => <li key={r.resource_id} className="my-3"><p>{r.key}</p><p>Source: {r.source}; tag protected: {String(r.tag_protected)}; selection: {r.admin_selection ?? 'none'}</p><p>Observed: {r.observed_at}; {r.stale ? 'stale - writes refused' : 'current evidence'}</p><p>Evidence: {r.evidence_digest}; {r.selection_reason}</p></li>)}</ul>{p.page?.items.length === 0 && <p>No protected resources.</p>}</PageState><Pager {...p} /></section>;
-}
-export function Config() {
-  const [config, setConfig] = useState<Schemas['AdminConfig'] | null>(null); const [err, setErr] = useState('');
-  useEffect(() => { let live = true; api<Schemas['AdminConfig']>('GET', '/api/v1/admin/config').then(c => { if (live) setConfig(c); }).catch(e => { if (live) setErr(errorText(e)); }); return () => { live = false; }; }, []);
-  return <section aria-label="Config"><h2>Config (read-only)</h2>{err && <p role="alert">{err}</p>}{config ? <dl>{Object.entries(config).map(([k, v]) => <div key={k}><dt>{k.replaceAll('_', ' ')}</dt><dd>{typeof v === 'object' ? Object.entries(v).map(([channel, enabled]) => `${channel}: ${enabled ? 'enabled' : 'disabled'}`).join(', ') : String(v)}</dd></div>)}</dl> : !err && <p>Loading config...</p>}</section>;
-}
-export function Notifications() {
-  const p = usePage<Schemas['Notification']>('/api/v1/notifications');
-  return <section aria-label="Notifications"><PageState {...p}><ul>{p.page?.items.map(n => <li key={n.id}>{n.topic} - {n.state} {n.status} {n.created_at}{n.request_id && <p>Request: {n.request_id}</p>}{n.grant_id && <p>Grant: {n.grant_id}</p>}</li>)}</ul>{p.page?.items.length === 0 && <p>No notifications.</p>}</PageState><Pager {...p} /></section>;
-}
-export function Settings({ csrf }: { csrf: string }) {
-  const [link, setLink] = useState<Schemas['SlackLink'] | null>(null); const [code, setCode] = useState<Schemas['SlackLinkStart'] | null>(null); const [err, setErr] = useState(''); const [busy, setBusy] = useState(false);
-  useEffect(() => { let live = true; api<Schemas['SlackLink']>('GET', '/api/v1/channels/slack/link').then(l => { if (live) setLink(l); }).catch(e => { if (live) setErr(errorText(e)); }); return () => { live = false; }; }, []);
-  const start = async () => { setBusy(true); setErr(''); setCode(null); try { setCode(await api<Schemas['SlackLinkStart']>('GET', '/api/v1/channels/slack/link/start')); } catch (e) { setErr(errorText(e)); } finally { setBusy(false); } };
-  return <section aria-label="Settings"><h3>Slack account</h3>{err && <p role="alert">{err}</p>}{link ? link.linked ? <p>Slack linked: {link.slack_user}</p> : <><p>Slack account is not linked.</p><Button disabled={busy} onClick={() => void start()}>Link Slack account</Button></> : !err && <p>Loading Slack link...</p>}{code && <div role="status"><code>{code.command}</code><p>Expires: {code.expires_at}</p></div>}<GitHubLink csrf={csrf} /></section>;
 }
