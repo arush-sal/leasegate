@@ -189,3 +189,20 @@ fix `dc901f8` (Chromium was not installed). No AWS, GitHub, Slack, Jira or SMTP 
 E2E ran against throwaway PostgreSQL + Dex under a unique compose project on random 127.0.0.1 ports (removed).
 `dist/leasegate version`: commit `f72f3b8`, policy
 `sha256:639333baabf80be2ca2480a60b27ff61fbfe0f55e2ec046bb55e10a091f6f7e7`, `ui=embedded`.
+
+## 2026-11-16 Checkpoint 2 run
+
+Source: `cp2` at `b85bdb4` (Codex fixes), in the `cp2` worktree. One run; `test-e2e` rerun once after the harness
+fix `881b0d2` (axe sampled mid-fade). No AWS, GitHub, Slack, Jira or SMTP call.
+
+| Command | Exit |
+|---|---|
+| `make check-generated` | 0 |
+| `make lint` | 0 |
+| `make test` | 0 |
+| `make test-integration` | 0 |
+| `make test-e2e` | 2 at `b85bdb4` (axe color-contrast during `animate-in`); 0 at `881b0d2`, 28 passed, 1 skipped |
+| `make build` | 0 |
+
+E2E ran under `scripts/test-e2e.sh` (throwaway compose project, random 127.0.0.1 ports, removed); the owner's
+5556/8080/5173 stack was not touched. Not run: `security`, `test-policy`, `release-proof`.
