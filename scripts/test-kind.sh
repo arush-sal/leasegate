@@ -112,7 +112,8 @@ helm upgrade leasegate "${chart[@]}" --set podAnnotations.leasegate-upgrade-test
 [ "$(helm -n "$ns" history leasegate -o json | jq -r '[.[].status] | join(",")')" = "superseded,deployed" ] || { helm -n "$ns" history leasegate; exit 1; }
 
 # https-only response headers through the ingress.
-headers="$(curl -fsS -D - -o /dev/null --cacert "$state/ca.crt" --connect-to "leasegate.test:443:127.0.0.1:$port" https://leasegate.test/login)"
+# Retry: right after the rolling restart Traefik can briefly still route to a terminated pod (504).
+headers="$(curl -fsS --retry 10 --retry-all-errors --retry-delay 2 -D - -o /dev/null --cacert "$state/ca.crt" --connect-to "leasegate.test:443:127.0.0.1:$port" https://leasegate.test/login)"
 grep -qi '^strict-transport-security: max-age=31536000' <<<"$headers" || { echo "test-kind: HSTS missing: $headers" >&2; exit 1; }
 
 # Chromium on Linux trusts the NSS db under $HOME/.pki/nssdb; give the browser its own HOME with only the test CA added.
