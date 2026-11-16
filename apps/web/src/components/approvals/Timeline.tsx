@@ -9,8 +9,9 @@ const dot = {
   current: "border-primary bg-primary ring-4 ring-ring/25",
   upcoming: "border-input bg-card",
   problem: "border-danger bg-danger",
+  skipped: "border-dashed border-muted-foreground bg-card",
 };
-const spoken = { done: "completed", current: "in progress", upcoming: "not yet", problem: "stopped" };
+const spoken = { done: "completed", current: "in progress", upcoming: "not yet", problem: "stopped", skipped: "skipped" };
 
 // Vertical by default; "horizontal" lays the steps out as a stepper from the sm breakpoint (stacked on phones).
 export function Timeline({ steps, label, horizontal = false }: { steps: Step[]; label: string; horizontal?: boolean }) {
@@ -23,7 +24,7 @@ export function Timeline({ steps, label, horizontal = false }: { steps: Step[]; 
           )}
           <span aria-hidden className={cn("relative mt-1 size-3 shrink-0 rounded-full border-2", horizontal && "sm:mt-0", dot[s.state])} />
           <div className="min-w-0 space-y-0.5">
-            <p className={cn("leading-snug font-medium", s.state === "upcoming" && "text-muted-foreground", s.state === "problem" && "text-danger")}>
+            <p className={cn("leading-snug font-medium", (s.state === "upcoming" || s.state === "skipped") && "text-muted-foreground", s.state === "problem" && "text-danger")}>
               {s.label}
               <span className="sr-only"> ({spoken[s.state]})</span>
             </p>
@@ -37,7 +38,7 @@ export function Timeline({ steps, label, horizontal = false }: { steps: Step[]; 
 }
 
 // Audit trail for one entity (admins and auditors only; the server refuses everyone else, so only ask when allowed).
-export function useAuditSteps(entityType: string, id: string, enabled: boolean) {
+export function useAuditSteps(entityType: string, id: string, enabled: boolean, reloadKey: unknown = 0) {
   const [steps, setSteps] = useState<Step[] | null>(null);
   useEffect(() => {
     if (!enabled) return;
@@ -45,6 +46,6 @@ export function useAuditSteps(entityType: string, id: string, enabled: boolean) 
     api<Schemas["AuditPage"]>("GET", "/api/v1/audit" + qs({ entity_type: entityType, entity_id: id }))
       .then((p) => live && setSteps(auditSteps(p.items)), () => live && setSteps(null));
     return () => { live = false; };
-  }, [entityType, id, enabled]);
+  }, [entityType, id, enabled, reloadKey]);
   return enabled ? steps : null;
 }

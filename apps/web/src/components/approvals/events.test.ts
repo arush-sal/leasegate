@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { LeaseRequest, Schemas } from "@/api/client";
-import { approvalStats, auditSteps, grantStats, grantSteps, requestSteps, secondsLeft } from "./events";
+import { approvalStats, auditSteps, grantPending, grantStats, grantSteps, requestSteps, secondsLeft } from "./events";
 
 const now = Date.parse("2026-11-16T12:00:00Z");
 const grant = (g: Partial<Schemas["Grant"]>) => ({ id: "g", state: "PLANNED", created_at: "2026-11-16T10:00:00Z", ...g }) as Schemas["Grant"];
@@ -25,6 +25,15 @@ it("grant steps use honest labels for invitations, early revocation, overdue and
   expect(overdue[4]).toMatchObject({ label: "Revocation overdue", at: "2026-11-16T11:50:00Z", state: "problem" });
   expect(grantSteps(grant({ state: "REVOKED", revoke_verified_at: "z" }), now)[4].label).toBe("Edge revoked; existing sessions may persist");
   expect(states({ state: "BLOCKED" })).toEqual(["planned:done", "applied:problem", "active:upcoming", "expiry:upcoming", "revoked:upcoming"]);
+});
+
+it("grant steps never claim verified activation without activated_at (rollback is explicit)", () => {
+  for (const state of ["REVOKED", "VERIFY_REVOKE", "REVOKING", "REVOKE_OVERDUE", "RELEASED", "EXPIRED"] as const) {
+    const [, applied, active] = grantSteps(grant({ state, invitation_deadline: "2026-11-15T00:00:00Z" }), now);
+    expect(active).toMatchObject({ label: "Never activated", state: "skipped" });
+    expect(applied.state).toBe("done");
+  }
+  expect(grantSteps(grant({ state: "REVOKED", activated_at: "2026-11-16T10:01:00Z" }), now)[2]).toMatchObject({ label: "Verified active", state: "done" });
 });
 
 const req = (r: Partial<LeaseRequest>) => ({ id: "r", status: "PENDING_APPROVAL", created_at: "2026-11-16T11:00:00Z", source_channel: "web", ...r }) as LeaseRequest;
@@ -55,4 +64,9 @@ it("stats count from the current page", () => {
   expect(grantStats([grant({ state: "ACTIVE", expires_at: soon }), grant({ state: "ACTIVE" }), grant({ state: "REVOKE_OVERDUE" }), grant({ state: "REVOKED" })], now)).toEqual({ active: 2, expiringSoon: 1, overdue: 1 });
   expect(secondsLeft("2026-11-16T12:01:00.5Z", now)).toBe(61);
   expect(secondsLeft("2026-11-16T11:00:00Z", now)).toBe(0);
+});
+
+it("grantPending is true only while a lifecycle operation is still moving", () => {
+  for (const s of ["PLANNED", "PREFLIGHT", "PROVISIONING", "INVITED", "VERIFYING", "EXPIRED", "REVOKING", "VERIFY_REVOKE", "REVOKE_OVERDUE"]) expect(grantPending(s)).toBe(true);
+  for (const s of ["ACTIVE", "REVOKED", "RELEASED", "BLOCKED", "CANCELLED"]) expect(grantPending(s)).toBe(false);
 });

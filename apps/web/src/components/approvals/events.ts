@@ -1,8 +1,9 @@
 import type { LeaseRequest, Schemas } from "@/api/client";
 import { formatDuration } from "@/lib/time";
 
-// One point on a request or grant timeline. "current" is the live stage; "problem" is where it stopped or went wrong.
-export type StepState = "done" | "current" | "upcoming" | "problem";
+// One point on a request or grant timeline. "current" is the live stage; "problem" is where it stopped or went wrong;
+// "skipped" is a stage the lifecycle passed without reaching (e.g. rolled back before verified activation).
+export type StepState = "done" | "current" | "upcoming" | "problem" | "skipped";
 export type Step = { key: string; label: string; at?: string; detail?: string; state: StepState };
 
 const before = (iso: string | undefined, now: number) => !!iso && Date.parse(iso) <= now;
@@ -19,7 +20,10 @@ export function grantSteps(g: Schemas["Grant"], now = Date.now()): Step[] {
     s === "INVITED"
       ? { key: "applied", label: "Invitation pending", at: g.invitation_deadline, detail: "Not active until accepted and verified", state: "current" }
       : { key: "applied", label: "Applied", state: early ? "current" : "done" },
-    { key: "active", label: "Verified active", at: g.activated_at, state: s === "VERIFYING" || s === "ACTIVE" ? "current" : g.activated_at || ending || s === "EXPIRED" ? "done" : "upcoming" },
+    // Only activated_at proves verified activation; an ended grant without it was rolled back before activating.
+    !g.activated_at && (ending || s === "EXPIRED")
+      ? { key: "active", label: "Never activated", detail: "Rolled back before access was verified active", state: "skipped" }
+      : { key: "active", label: "Verified active", at: g.activated_at, state: s === "VERIFYING" || s === "ACTIVE" ? "current" : g.activated_at ? "done" : "upcoming" },
     g.early_revoked_at
       ? { key: "expiry", label: "Early revocation requested", at: g.early_revoked_at, detail: g.early_revoke_reason, state: "done" }
       : { key: "expiry", label: "Expiry deadline", at: g.expires_at, detail: s === "EXPIRED" ? "Edge may still be assigned" : undefined, state: s === "EXPIRED" ? "current" : ending || before(g.expires_at, now) ? "done" : "upcoming" },
@@ -35,6 +39,9 @@ export function grantSteps(g: Schemas["Grant"], now = Date.now()): Step[] {
   }
   return steps;
 }
+
+// States the worker is still moving (the detail page polls these); ACTIVE, REVOKED, RELEASED, BLOCKED and CANCELLED rest.
+export const grantPending = (state: string) => !["ACTIVE", "REVOKED", "RELEASED", "BLOCKED", "CANCELLED"].includes(state);
 
 export function requestSteps(r: LeaseRequest): Step[] {
   const steps: Step[] = [{ key: "submitted", label: "Submitted", at: r.created_at, detail: r.source_channel ? `Via ${r.source_channel}` : undefined, state: "done" }];

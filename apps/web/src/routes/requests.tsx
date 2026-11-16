@@ -142,6 +142,11 @@ export function NewRequestPage() {
     </>}
   </div>;
 }
+// Auditors browse the curated catalog read-only (the catalog API allows their reads; requesters use Request access).
+export function CatalogPage() {
+  const me = useMe();
+  return <div className="min-w-0 space-y-6"><PageHeader title="Catalog" description="Curated access your administrators have made requestable. Read-only." /><Card className="min-w-0 p-5 sm:p-7"><Catalog csrf={me.csrf_token} admin={false} readOnly /></Card></div>;
+}
 export function RequestDetailPage() {
   const { id = '' } = useParams();
   const me = useMe();

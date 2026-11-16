@@ -281,3 +281,16 @@ it('the theme toggle switches the html class', async () => {
   expect(document.documentElement).not.toHaveClass('dark');
   fireEvent.click(screen.getByRole('radio', { name: 'System theme' }));
 });
+
+it('auditors browse the catalog read-only from the nav', async () => {
+  stub({
+    '/api/v1/me': json(200, { ...me, roles: ['auditor'] }), '/api/v1/meta': json(200, { env: 'dev' }), '/api/v1/requests': json(200, { items: [] }),
+    '/api/v1/catalog': json(200, { items: [{ id: 'c1', title: 'Read S3 logs', description: 'Read-only S3 access', request_edge_key: 'edge' }] }),
+  });
+  window.history.replaceState(null, '', '/');
+  render(<App />);
+  fireEvent.click(await screen.findByRole('link', { name: 'Catalog' }));
+  expect(await screen.findByText('Read-only S3 access')).toBeInTheDocument();
+  expect(window.location.pathname).toBe('/catalog');
+  expect(screen.queryByRole('button', { name: 'Read S3 logs' })).toBeNull();
+});

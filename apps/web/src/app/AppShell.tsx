@@ -1,4 +1,4 @@
-import { Bell, CheckSquare, FileText, KeyRound, LayoutDashboard, LogOut, Menu, ScrollText, Settings, ShieldHalf, type LucideIcon } from "lucide-react";
+import { Bell, BookOpen, CheckSquare, FileText, KeyRound, LayoutDashboard, LogOut, Menu, ScrollText, Settings, ShieldHalf, type LucideIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 import { NavLink, Outlet, useLocation } from "react-router";
 import { api, qs, type Schemas } from "@/api/client";
@@ -67,6 +67,7 @@ function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
     { to: "/requests", label: roles.requester ? "My requests" : "Requests", icon: FileText },
     ...(roles.approver ? [{ to: "/approvals", label: "Approvals", icon: CheckSquare, badge: pending }] : []),
     { to: "/grants", label: "Grants", icon: KeyRound },
+    ...(roles.auditor ? [{ to: "/catalog", label: "Catalog", icon: BookOpen }] : []),
   ];
   const governance: Item[] = roles.admin || roles.auditor ? [{ to: "/audit", label: "Audit", icon: ScrollText }, { to: "/admin", label: "Admin", icon: ShieldHalf }] : [];
   const personal: Item[] = [{ to: "/notifications", label: "Notifications", icon: Bell }, { to: "/settings", label: "Settings", icon: Settings }];

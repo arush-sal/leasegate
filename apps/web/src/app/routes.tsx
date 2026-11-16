@@ -11,7 +11,7 @@ import { ApprovalDetailPage, ApprovalsPage } from "@/routes/approvals";
 import { AuditPage } from "@/routes/audit";
 import { GrantDetailPage, GrantsPage } from "@/routes/grants";
 import { NotificationsPage } from "@/routes/notifications";
-import { DashboardPage, MyRequestsPage, NewRequestPage, RequestDetailPage } from "@/routes/requests";
+import { CatalogPage, DashboardPage, MyRequestsPage, NewRequestPage, RequestDetailPage } from "@/routes/requests";
 import { SettingsPage } from "@/routes/settings";
 import { AppShell } from "./AppShell";
 import { useRoles, useSession } from "./session";
@@ -71,6 +71,9 @@ export function AppRoutes() {
           <Route path="requests/new" element={<NewRequestPage />} />
         </Route>
         <Route path="requests/:id" element={<RequestDetailPage />} />
+        <Route element={<RequireRole any={["auditor"]} />}>
+          <Route path="catalog" element={<CatalogPage />} />
+        </Route>
         <Route element={<RequireRole any={["approver"]} />}>
           <Route path="approvals" element={<ApprovalsPage />} />
           <Route path="approvals/:id" element={<ApprovalDetailPage />} />
