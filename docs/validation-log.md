@@ -189,3 +189,23 @@ fix `dc901f8` (Chromium was not installed). No AWS, GitHub, Slack, Jira or SMTP 
 E2E ran against throwaway PostgreSQL + Dex under a unique compose project on random 127.0.0.1 ports (removed).
 `dist/leasegate version`: commit `f72f3b8`, policy
 `sha256:639333baabf80be2ca2480a60b27ff61fbfe0f55e2ec046bb55e10a091f6f7e7`, `ui=embedded`.
+
+## 2026-11-16 Checkpoint 3 run
+
+Source: `cp3` at `4163a45` (Codex fixes), in the `cp3` worktree. One run. No AWS, GitHub, Slack, Jira or SMTP call;
+`make dev` stack untouched.
+
+| Command | Exit |
+|---|---|
+| `make check-generated` | 0 |
+| `make lint` | 0 |
+| `make test` | 0 |
+| `make test-integration` | 0 |
+| `make test-kind` | 0 (13/13 Playwright over https on kind `leasegate-e2e-639354-32486`, deleted on exit) |
+| `make security` | 0 |
+| `make build` | 0 |
+| `make test-backup` | 0 |
+| `make test-alerts` | 0 |
+
+`dist/leasegate version`: commit `4163a45`, policy
+`sha256:639333baabf80be2ca2480a60b27ff61fbfe0f55e2ec046bb55e10a091f6f7e7`, `ui=embedded`.
