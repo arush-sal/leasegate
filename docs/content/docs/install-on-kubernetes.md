@@ -63,6 +63,25 @@ helm upgrade leasegate deploy/helm/leasegate -n leasegate -f deploy/helm/leasega
   --set image.repository=<repo> --set image.tag=<tag> --wait
 ```
 
+### Verification status
+
+Verified on 2026-11-16 by `make test-kind` (exit 0, commit c1aa03c; kind node v1.36.1, Traefik chart 42.4.0,
+cert-manager v1.21.3), which runs these exact steps:
+
+| Step | Verified on kind | Notes |
+| --- | --- | --- |
+| 1. Traefik, cert-manager, CA issuer + certificate | yes | `tests/kind/pki.yaml` is TEST ONLY |
+| 2. PostgreSQL and Dex | yes (test manifests) | managed PostgreSQL and Dex with Google: not verified |
+| 3. Secrets and directory ConfigMap by reference | yes | `directory.mode: google` + service account: not verified |
+| 4. `helm install` (migrate pre-install hook, doctor init container) | yes | |
+| 4. seed + `helm upgrade` (pre-upgrade hook; history superseded,deployed) | yes | |
+| HSTS through the ingress, Dex discovery through the CA | yes | |
+| Browser login/approve/revoke over https (13 Playwright specs) | yes | `__Host-` cookie Secure, HttpOnly, Path=/ |
+| `env: production`, public certificate, real issuer, `providers.mode: none` | no | config refuses mock in production |
+| PodMonitor / PrometheusRule objects | templated only | no Prometheus Operator CRDs on kind; rules pass `make test-alerts` |
+| NetworkPolicy enforcement | no | enabled in kind values; kindnet enforcement not proven |
+| Backup/restore | separately, by `make test-backup` (containers, not kind) | |
+
 The production differences are:
 
 - `env: production` (the default).

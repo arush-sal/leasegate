@@ -27,7 +27,9 @@ echo "tampered copy rejected"
 cp "$key/cosign.pub" dist/cosign-proof.pub
 
 echo "== image (local registry)"
-img="$(docker images --format '{{.Repository}}:{{.Tag}}' 'ghcr.io/arush-sal/leasegate' | grep -- '-headless' | sort | head -1)"  # amd64 sorts before arm64
+# This snapshot's image only (older snapshots may still be loaded); amd64 sorts before arm64.
+version="$(jq -er .version dist/metadata.json)"
+img="$(docker images --format '{{.Repository}}:{{.Tag}}' 'ghcr.io/arush-sal/leasegate' | grep -F -- "$version-headless" | sort | head -1)"
 [ -n "$img" ] || { echo "no snapshot leasegate image loaded; run make snapshot" >&2; exit 1; }
 docker run -d --name "$reg" -p 127.0.0.1::5000 "$registry_image" >/dev/null
 port="$(docker port "$reg" 5000/tcp | head -1 | sed 's/.*://')"
