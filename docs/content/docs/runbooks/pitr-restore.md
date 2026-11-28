@@ -75,7 +75,14 @@ There is no verified API read-only switch; keep the API down. Suspend automation
 Doctor passes, migrations are at head, read-only reconcile succeeds, and every overdue/drift finding has a disposition
 before writes resume. `make test-backup` is the proof gate: seeded Postgres backup/restore to a fresh
 container, doctor, migrations at head, mock read-only reconcile with zero Apply/Revoke calls, and equal table data.
-It proves the self-managed flow, not a managed provider's PITR retention or production recovery time.
+It also proves self-managed point-in-time recovery on PostgreSQL 18.7 containers: the source runs with
+`archive_mode=on` and an `archive_command` that copies each completed WAL segment to an archive volume, `pg_basebackup
+-X stream` takes the base backup, one write lands before and an incorrect write after the chosen target, and a fresh
+server starts on the base backup with `recovery.signal`, `restore_command = 'cp /wal/%f %p'`,
+`recovery_target_time = '<target>'` and `recovery_target_action = promote`. The test requires the log line
+`recovery stopping before commit`, the before-target write present and the after-target write absent, every table equal
+to the source as of the target, then doctor, migrations at head and the mock read-only reconcile with zero
+Apply/Revoke calls. It proves the self-managed flow, not a managed provider's PITR retention or production recovery time.
 
 ## Evidence to keep
 

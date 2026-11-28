@@ -142,6 +142,9 @@ func TestAWSUserPolicyLifecycle(t *testing.T) {
 	if !a.attached(a.reports.ARN) {
 		t.Fatal("policy not attached")
 	}
+	if got := a.Str(`SELECT residual_kind || ':' || residual_max_seconds FROM grants WHERE id = $1`, g.ID); got != "PROPAGATION:0" {
+		t.Fatalf("persisted residual %q", got)
+	}
 	if n := a.Count(`SELECT count(*) FROM provider_assignments WHERE edge_key = $1 AND broker_created AND state = 'PRESENT_VERIFIED'`, edge); n != 1 {
 		t.Fatalf("%d owned assignments", n)
 	}
@@ -240,6 +243,13 @@ func TestAWSRoleAssume(t *testing.T) {
 	if r.Trust == nil || r.Trust.Verdict != iampolicy.TrustDelegatesToAccount || r.Residual.Kind != iampolicy.ResidualSTSSession ||
 		r.Residual.MaxSeconds != 3600 {
 		t.Fatalf("review %+v", r)
+	}
+	// IAM-005: the review's bound is persisted on the grant and frozen once active (the role's limit may change later).
+	if got := a.Str(`SELECT residual_kind || ':' || residual_max_seconds FROM grants WHERE id = $1`, g.ID); got != "STS_SESSION:3600" {
+		t.Fatalf("persisted residual %q", got)
+	}
+	if _, err := a.Pool.Exec(ctx, `UPDATE grants SET residual_max_seconds = 60 WHERE id = $1`, g.ID); err == nil {
+		t.Fatal("residual bound changed after activation")
 	}
 	if err := a.w.Revoke(ctx, g.ID, jobs.RevokeSurrender); err != nil {
 		t.Fatal(err)

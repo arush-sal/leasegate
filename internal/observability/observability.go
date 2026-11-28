@@ -134,6 +134,8 @@ func NewLogger(w io.Writer, level slog.Level) *slog.Logger {
 type Metrics struct {
 	OPADecisionErrors, OPADenials, TerraformBlocks, OwnershipUnknownBlocks, ProviderWriteErrors, WebhookReplayRejected prometheus.Counter
 	ApprovalsWaitingSeconds, ProvisioningSeconds, GrantActivationLagSeconds, RevocationLatencySeconds                  prometheus.Histogram
+	// ReconcileScopesSkipped is set by the worker's drift scan (0 on the api): approved scopes it could not inspect.
+	ReconcileScopesSkipped prometheus.Gauge
 }
 
 // NewMetrics creates and registers the metrics on reg (panics on duplicate registration).
@@ -156,10 +158,12 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		ProvisioningSeconds:       h("provisioning_seconds", "Time from approval to verified grant."),
 		GrantActivationLagSeconds: h("grant_activation_lag_seconds", "Lag between provider write and verified activation."),
 		RevocationLatencySeconds:  h("revocation_latency_seconds", "Time from expiry to verified revocation."),
+		ReconcileScopesSkipped: prometheus.NewGauge(prometheus.GaugeOpts{Name: "leasegate_reconcile_scopes_skipped",
+			Help: "Approved scopes the last drift scan could not inspect (no enabled provider adapter)."}),
 	}
 	reg.MustRegister(m.OPADecisionErrors, m.OPADenials, m.TerraformBlocks, m.OwnershipUnknownBlocks, m.ProviderWriteErrors,
 		m.WebhookReplayRejected, m.ApprovalsWaitingSeconds, m.ProvisioningSeconds, m.GrantActivationLagSeconds,
-		m.RevocationLatencySeconds)
+		m.RevocationLatencySeconds, m.ReconcileScopesSkipped)
 	return m
 }
 

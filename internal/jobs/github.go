@@ -170,14 +170,14 @@ func (w *Worker) githubCheck(ctx context.Context, q *db.Queries, req db.Request,
 		case a.Decision != "APPROVE" || a.IamReviewDigest == nil || *a.IamReviewDigest != github.TeamScopeDigest(obs.Attributes[github.AttrTeamRepos]):
 			return domain.ReasonScopeConflict, nil // the team's scope changed since approval: a new approval is needed
 		}
-		var reach []repoReach
-		if json.Unmarshal([]byte(obs.Attributes[github.AttrTeamRepos]), &reach) != nil {
-			return domain.ReasonScopeConflict, nil
+		if reason := githubReachDenied(cfg, row, obs); reason != "" {
+			return reason, nil
 		}
+		var reach []repoReach
+		_ = json.Unmarshal([]byte(obs.Attributes[github.AttrTeamRepos]), &reach) // githubReachDenied parsed it
 		for _, rk := range ent.GitHub.Repos {
 			_, repo, _ := github.ParseRepoKey(rk) // CheckEntitlement parsed it
-			i := slices.IndexFunc(reach, func(r repoReach) bool { return r.RepoID == repo })
-			if i < 0 || !cfg.Allows(repo, reach[i].Permission) {
+			if !slices.ContainsFunc(reach, func(r repoReach) bool { return r.RepoID == repo }) {
 				return domain.ReasonScopeConflict, nil
 			}
 		}
@@ -208,6 +208,34 @@ func (w *Worker) githubCheck(ctx context.Context, q *db.Queries, req db.Request,
 type repoReach struct {
 	RepoID     int64  `json:"repo_id"`
 	Permission string `json:"permission"`
+}
+
+// githubReachDenied checks every repository an existing team reaches on a
+// fresh readback, not only the requested ones: each must be allowlisted at
+// the team's permission (GH-005/006) and its live tags must be present and
+// lack the org's protect tag (TF-001). Missing tags fail closed.
+func githubReachDenied(cfg github.OrgConfig, row db.GitHubOrgScopeRow, obs providers.ObservedState) domain.ReasonCode {
+	var reach []repoReach
+	if json.Unmarshal([]byte(obs.Attributes[github.AttrTeamRepos]), &reach) != nil {
+		return domain.ReasonScopeConflict
+	}
+	var tags map[string]map[string]string
+	_ = json.Unmarshal([]byte(obs.Attributes[github.AttrTeamRepoTags]), &tags) // absent or malformed: no tags, fail closed below
+	for _, r := range reach {
+		if !cfg.Allows(r.RepoID, r.Permission) {
+			return domain.ReasonScopeConflict
+		}
+	}
+	for _, r := range reach {
+		t, ok := tags[strconv.FormatInt(r.RepoID, 10)]
+		if !ok || row.ProtectTagKey == nil || row.ProtectTagValue == nil {
+			return domain.ReasonOwnershipUnknown
+		}
+		if v, ok := t[*row.ProtectTagKey]; ok && v == *row.ProtectTagValue {
+			return domain.ReasonProtectedTerraform
+		}
+	}
+	return ""
 }
 
 // githubTagged evaluates the org's protect tag on the live repo tags of a

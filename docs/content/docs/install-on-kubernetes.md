@@ -27,14 +27,20 @@ What the chart does:
 - **Pod security:** non-root (65532), read-only root filesystem, all capabilities dropped, seccomp `RuntimeDefault`.
 - **Availability:** resource requests and limits, probes on `/health/live` and `/health/ready`, and an api
   PodDisruptionBudget whenever `api.replicas > 1`.
+- **Graceful termination:** api and worker containers get a native `preStop` sleep (`shutdown.preStopSleepSeconds`,
+  default 10) so endpoints and the ingress drop a terminating pod while it still serves; SIGTERM then drains HTTP for
+  up to `shutdown.timeoutSeconds` (default 10, `LEASEGATE_SHUTDOWN_TIMEOUT`). `terminationGracePeriodSeconds` is
+  their sum plus 5. The sleep action needs Kubernetes >= 1.30 (the chart's `kubeVersion`).
 - **Monitoring (opt-in):** `metrics.podMonitor.enabled` and `metrics.prometheusRule.enabled`. These need the Prometheus
   Operator CRDs. With the NetworkPolicy on, the PodMonitor also requires `networkPolicy.metricsFrom` (the Prometheus
   pods or namespace), which opens port 9090 to that source only; the chart refuses to render without it. The alerts are revocation overdue (critical), grants at risk before the deadline, OPA decision
-  errors, outbox backlog, notification failures, unacknowledged dead letters and open drift. The plain rule file is
+  errors, outbox backlog, notification failures, unacknowledged dead letters, open drift and approved scopes the
+  drift scan could not inspect (`leasegate_reconcile_scopes_skipped`). The plain rule file is
   `deploy/prometheus/rules.yaml` (the chart carries a byte-identical copy); `make test-alerts` runs `promtool check
   rules` and the `promtool test rules` unit tests in `deploy/prometheus/rules_test.yaml`.
 - **NetworkPolicy:** a default-deny policy plus the `networkPolicy.ingressFrom` and `networkPolicy.egress` you add. It
   is only enforced when the CNI implements NetworkPolicy. Do not treat it as a control on a CNI that ignores it.
+  `TEST_KIND_CNI=calico make test-kind` proves enforcement on kind with Calico (see Verification status).
 
 ## Steps (exactly what `make test-kind` runs)
 
@@ -80,8 +86,9 @@ cert-manager v1.21.3), which runs these exact steps:
 | Browser login/approve/revoke over https (13 Playwright specs) | yes | `__Host-` cookie Secure, HttpOnly, Path=/ |
 | `env: production`, public certificate, real issuer, `providers.mode: none` | no | config refuses mock in production |
 | PodMonitor / PrometheusRule objects | templated only | no Prometheus Operator CRDs on kind; rules pass `make test-alerts` |
-| NetworkPolicy enforcement | no | enabled in kind values; kindnet enforcement not proven |
-| Backup/restore | separately, by `make test-backup` (containers, not kind) | |
+| NetworkPolicy enforcement | yes, with `TEST_KIND_CNI=calico` (Calico v3.33.1, manifest sha256-pinned, images by digest) | a fresh pod in `default` or in `leasegate` (not in `ingressFrom`) cannot reach `leasegate-api:8080`; the same probe from the `traefik` namespace can, and the browser suite passes through the ingress. Default kindnet runs do not assert enforcement |
+| Rolling upgrade without 5xx | yes | the post-upgrade HSTS check through the ingress runs once, without retries, right after `helm upgrade --wait` (preStop sleep) |
+| Backup/restore | separately, by `make test-backup` (containers, not kind) | `pg_dump` restore, and PITR: WAL archive + `pg_basebackup` + `recovery_target_time` |
 
 The production differences are:
 
@@ -104,4 +111,8 @@ exactly. `make test-kind` handles this as follows:
 - **Image:** built locally from `deploy/docker/Dockerfile.embedded`, loaded with `kind load docker-image`, and run with
   `pullPolicy: Never`. It is referenced by tag because a locally built image has no registry digest. Production pins
   `image.embedded.digest`.
+- **CNI:** kindnet by default. `TEST_KIND_CNI=calico` creates the cluster without the default CNI
+  (`podSubnet: 192.168.0.0/16`), installs Calico from its checksum-verified manifest with images rewritten to digests,
+  and after the upgrade runs a busybox `wget` probe of the api Service from the `traefik`, `default` and `leasegate`
+  namespaces, expecting `traefik=Succeeded default=Failed leasegate=Failed`.
 - **Debugging:** set `KEEP_CLUSTER=1` to keep the cluster after the run.

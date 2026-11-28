@@ -2,6 +2,7 @@ package github_test
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"reflect"
@@ -308,6 +309,13 @@ func TestExistingTeamMembership(t *testing.T) {
 	want := fmt.Sprintf(`[{"repo_id":%d,"permission":"write"},{"repo_id":%d,"permission":"read"}]`, x.repo, other)
 	if !v.Present || !v.MatchesExpected || v.Observed.Attributes[github.AttrTeamRepos] != want {
 		t.Fatalf("verify %+v", v)
+	}
+	// Live tags of every repo the team reaches (incl. the parent's), for the worker's fresh protect-tag check.
+	var tags map[string]map[string]string
+	if err := json.Unmarshal([]byte(v.Observed.Attributes[github.AttrTeamRepoTags]), &tags); err != nil || len(tags) != 2 ||
+		tags[fmt.Sprint(other)] == nil || len(tags[fmt.Sprint(other)]) != 0 ||
+		tags[fmt.Sprint(x.repo)]["owner"] != "platform" || tags[fmt.Sprint(x.repo)]["topic:backend"] != "true" {
+		t.Fatalf("team repo tags %q (%v)", v.Observed.Attributes[github.AttrTeamRepoTags], err)
 	}
 	if s := x.f.Snapshot(); s.Teams[tm].Repos[x.repo] != "write" || len(s.Teams[tm].Repos) != 1 {
 		t.Fatalf("existing team repos changed: %+v", s.Teams[tm].Repos)

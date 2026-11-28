@@ -159,7 +159,7 @@ func worker(args []string, _, stderr io.Writer) int {
 			code = 1
 		}
 	}
-	shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	shutCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
 	defer cancel()
 	if err := srv.Shutdown(shutCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Error("metrics shutdown", "error", err)

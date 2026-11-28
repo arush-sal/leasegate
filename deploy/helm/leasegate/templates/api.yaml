@@ -17,6 +17,7 @@ spec:
     spec:
       serviceAccountName: {{ include "leasegate.sa" . }}
       {{- include "leasegate.common" . | nindent 6 }}
+      {{- include "leasegate.terminationGrace" . | nindent 6 }}
       {{- include "leasegate.volumes" . | nindent 6 }}
       {{- if .Values.doctor.enabled }}
       # Fast read-only preflight (config, DB + migrations at head, policy digest, OIDC discovery, directory). Runs after
@@ -46,6 +47,7 @@ spec:
             - {name: metrics, containerPort: 9090}
           livenessProbe: {httpGet: {path: /health/live, port: http}, periodSeconds: 10, failureThreshold: 3}
           readinessProbe: {httpGet: {path: /health/ready, port: http}, periodSeconds: 5, failureThreshold: 3}
+          {{- include "leasegate.lifecycle" . | nindent 10 }}
           {{- include "leasegate.volumeMounts" . | nindent 10 }}
           securityContext: {{ include "leasegate.containerSecurity" . | nindent 12 }}
           {{- with .Values.api.resources }}

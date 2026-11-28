@@ -248,6 +248,15 @@ func (g *Guard) check(ctx context.Context, op Operation, path checkPath) (Snapsh
 
 func sortedSet(s []string) []string { return slices.Compact(slices.Sorted(slices.Values(s))) }
 
+// CheckResources classifies keys the way Check classifies an edge's parents
+// (protected > unknown > stale): nil only when every key has fresh
+// CONFIRMED_NON_TF evidence. It covers resources a mutation reaches beyond its
+// canonical parents, such as every repository an existing GitHub team reaches.
+func (g *Guard) CheckResources(ctx context.Context, keys []string) error {
+	_, _, err := g.terraform(ctx, keys)
+	return err
+}
+
 // terraform classifies every key and returns the worst status, an evidence
 // digest, and the most severe error (protected > unknown > stale).
 func (g *Guard) terraform(ctx context.Context, keys []string) (TerraformStatus, string, error) {

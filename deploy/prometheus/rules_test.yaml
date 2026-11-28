@@ -81,3 +81,16 @@ tests:
         exp_alerts:
           - exp_labels: {severity: warning}
             exp_annotations: {summary: "2 external change(s) await review.", runbook: docs/content/docs/runbooks/drift-review.md}
+  - name: drift scan skipping approved scopes
+    interval: 1m
+    input_series:
+      - {series: 'leasegate_reconcile_scopes_skipped{pod="api"}', values: '0x30'}
+      - {series: 'leasegate_reconcile_scopes_skipped{pod="worker"}', values: '0 0 2x20 0x10'}
+    alert_rule_test:
+      - {eval_time: 5m, alertname: LeaseGateReconcileScopesSkipped, exp_alerts: []}
+      - eval_time: 15m
+        alertname: LeaseGateReconcileScopesSkipped
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: {summary: "2 approved scope(s) not inspected by the drift scan: enable their provider adapters.", runbook: docs/content/docs/runbooks/drift-review.md}
+      - {eval_time: 26m, alertname: LeaseGateReconcileScopesSkipped, exp_alerts: []}

@@ -266,11 +266,14 @@ type residualView struct {
 var worstResidual = iampolicy.Residual{Kind: iampolicy.ResidualSTSSession, MaxSeconds: iampolicy.MaxSTSSessionSeconds,
 	Note: "review unavailable; sessions issued before the revoke may stay valid up to the 12 h STS maximum"}
 
-// activeResidual is disclosed for a grant that was ever active. ponytail:
-// historical exposure is not persisted, so the bound is the STS maximum even
-// for user-direct policies; persist per-grant bounds when precision matters.
+// activeResidual is disclosed for a grant that was ever active without a
+// persisted bound (activated before grants.residual_kind existed).
 var activeResidual = iampolicy.Residual{Kind: iampolicy.ResidualSTSSession, MaxSeconds: iampolicy.MaxSTSSessionSeconds,
 	Note: "conservative bound: permissions or role session limits may have changed while the grant was active; " +
 		"STS sessions issued before the revoke may stay valid up to 12 h; LeaseGate never invalidates sessions"}
+
+// persistedResidualNote accompanies the per-grant bound recorded at activation.
+const persistedResidualNote = "bound recorded from the approved IAM review when the grant activated; " +
+	"LeaseGate never invalidates STS sessions issued before the revoke"
 
 func isAWS(provider string) bool { return provider == string(domain.ProviderAWS) }
