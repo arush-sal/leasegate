@@ -39,3 +39,10 @@ it("empty inbox says so and pages with the before cursor", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Next page" }));
   await waitFor(() => expect(f.mock.calls.some(([u]) => u.includes("before=c2"))).toBe(true));
 });
+
+it('shows requester email and falls back to a short id', async () => {
+  stub({ 'GET /api/v1/requests': json(200, { items: [{ ...request, requester_email: 'bob@example.com' }, { ...request, id: 'r2' }] }) });
+  renderList();
+  expect(await screen.findByText('bob@example.com')).toBeInTheDocument();
+  expect(screen.getByText('11111111...')).toBeInTheDocument();
+});

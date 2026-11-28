@@ -68,6 +68,9 @@ func (s *server) listGrants(w http.ResponseWriter, r *http.Request, p session.Pr
 			}
 		}
 	}
+	if err := enrichIdentityEmails(r.Context(), q, nil, page.Items, nil); err != nil {
+		return err
+	}
 	writeJSON(w, http.StatusOK, page)
 	return nil
 }
@@ -94,7 +97,11 @@ func (s *server) getGrant(w http.ResponseWriter, r *http.Request, p session.Prin
 			return err
 		}
 	}
-	writeJSON(w, http.StatusOK, v)
+	views := []grantView{v}
+	if err := enrichIdentityEmails(ctx, db.New(s.d.Store.Pool), nil, views, nil); err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, views[0])
 	return nil
 }
 

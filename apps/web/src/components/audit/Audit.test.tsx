@@ -47,3 +47,13 @@ it('announces exactly one loading status', () => {
   expect(screen.getAllByRole('status')).toHaveLength(1);
   expect(screen.getByRole('status')).toHaveTextContent('Loading audit events...');
 });
+
+it('shows actor email with short id fallback', async () => {
+  stub({ 'GET /api/v1/audit': json(200, { items: [
+    { id: 'a', actor_id: 'alice', actor_email: 'alice@example.com', action: 'approved', occurred_at: '2026-11-01' },
+    { id: 'b', actor_id: '12345678-1234-1234', action: 'revoked', occurred_at: '2026-11-02' },
+  ] }) });
+  render(<Audit />);
+  expect(await screen.findByText('alice@example.com')).toBeInTheDocument();
+  expect(screen.getByText('12345678...')).toBeInTheDocument();
+});

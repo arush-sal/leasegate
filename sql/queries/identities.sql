@@ -13,3 +13,6 @@ RETURNING *;
 
 -- name: GetIdentity :one
 SELECT * FROM identities WHERE id = $1;
+
+-- name: IdentityEmailsByIDs :many
+SELECT id, email FROM identities WHERE id = ANY($1::uuid[]);

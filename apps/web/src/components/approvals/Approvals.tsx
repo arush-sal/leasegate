@@ -120,7 +120,7 @@ export function Approvals() {
                       <p className="truncate font-mono text-xs text-muted-foreground">{providerName(r.provider)} · {r.edge_key}</p>
                     </div>
                   </div>
-                  <Cell label="Requester"><code className="text-muted-foreground" title={r.requester_id}>{r.requester_id ? `${r.requester_id.slice(0, 8)}...` : "-"}</code></Cell>
+                  <Cell label="Requester"><code className="text-muted-foreground" title={r.requester_id}>{r.requester_email || (r.requester_id ? `${r.requester_id.slice(0, 8)}...` : "-")}</code></Cell>
                   <Cell label="Duration">{r.duration_seconds ? formatDuration(r.duration_seconds) : "-"}</Cell>
                   <Cell label="Submitted" className="text-muted-foreground"><RelativeTime value={r.created_at} /></Cell>
                   <Cell label="Deadline"><Deadline iso={r.approval_expires_at} now={now} /></Cell>

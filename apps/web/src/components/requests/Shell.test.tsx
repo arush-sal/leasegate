@@ -15,7 +15,7 @@ it('catalog requires reason, defaults to six hours and sends the selected edge',
   const f = stub({ 'GET /api/v1/catalog': json(200, { items: [item] }), 'POST /api/v1/requests': json(202, {}) });
   const { container } = render(<Catalog csrf="c" admin={false} readOnly={false} />);
   fireEvent.click(await screen.findByRole('button', { name: 'Read logs' }));
-  expect(screen.getByLabelText('Duration (seconds)')).toHaveValue(21600);
+  expect(screen.getByLabelText('Duration')).toHaveValue(6);
   expect(screen.getByRole('button', { name: 'Submit request' })).toBeDisabled();
   await accessible(container);
   fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'debug' } });
@@ -23,17 +23,12 @@ it('catalog requires reason, defaults to six hours and sends the selected edge',
   expect(await screen.findByRole('status')).toHaveTextContent('needs approval');
   expect(posted(f, 'POST /api/v1/requests')!.body).toEqual({ provider: 'mock', edge_key: 'mock/logs', entitlement: item.entitlement, duration_seconds: 21600, reason: 'debug' });
 });
-it('admin emergency tab only lists emergency templates and caps duration', async () => {
-  const f = stub({ 'GET /api/v1/catalog': json(200, { items: [item, { ...item, id: 'e1', title: 'Emergency logs', emergency: true }] }), 'POST /api/v1/requests': json(202, {}) });
+it('admins reach the dedicated emergency grant form from the catalog', async () => {
+  stub({ 'GET /api/v1/catalog': json(200, { items: [item, { ...item, id: 'e1', title: 'Emergency logs', emergency: true }] }) });
   render(<Catalog csrf="c" admin readOnly={false} />);
-  fireEvent.click(screen.getByRole('button', { name: 'Emergency' }));
-  fireEvent.click(await screen.findByRole('button', { name: 'Emergency logs' }));
-  expect(screen.queryByRole('button', { name: 'Read logs' })).not.toBeInTheDocument();
-  expect(screen.getByLabelText('Duration (seconds)')).toHaveAttribute('max', '3600');
-  fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'incident' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Submit request' }));
-  await screen.findByRole('status');
-  expect(posted(f, 'POST /api/v1/requests')!.body).toMatchObject({ template_id: 'e1', duration_seconds: 3600 });
+  expect(screen.getByRole('link', { name: 'Emergency grants' })).toHaveAttribute('href', '/admin/emergency');
+  await screen.findByRole('button', { name: 'Read logs' });
+  expect(screen.queryByRole('button', { name: 'Emergency logs' })).not.toBeInTheDocument();
 });
 it('auditor shell exposes read views without provisioning controls', async () => {
   stub({ 'GET /api/v1/me': json(200, { sub: 'u', email: 'audit@example.com', roles: ['auditor', 'approver'], csrf_token: 'c' }), 'GET /api/v1/requests': json(200, { items: [request] }), 'GET /api/v1/requests/r1': json(200, request), 'GET /api/v1/grants': json(200, { items: [{ id: 'g', state: 'ACTIVE' }] }), 'GET /api/v1/admin/protected-resources': json(200, { items: [] }) });

@@ -1197,6 +1197,7 @@ export interface components {
             decision: "APPROVE" | "REJECT";
             /** Format: uuid */
             approver_id: string;
+            approver_email?: string;
             approved_duration_seconds?: number;
             rejection_reason?: string;
             policy_revision: string;
@@ -1211,8 +1212,10 @@ export interface components {
             version: number;
             /** Format: uuid */
             requester_id: string;
+            requester_email?: string;
             /** Format: uuid */
             beneficiary_id: string;
+            beneficiary_email?: string;
             /** @enum {string} */
             source_channel: "web" | "api" | "slack" | "jira";
             provider: string;
@@ -1278,6 +1281,7 @@ export interface components {
             early_revoked_at?: string;
             /** Format: uuid */
             early_revoked_by?: string;
+            early_revoked_by_email?: string;
             early_revoke_reason?: string;
             /** Format: date-time */
             revoke_verified_at?: string;
@@ -1304,6 +1308,7 @@ export interface components {
             seq: number;
             /** Format: uuid */
             actor_id?: string;
+            actor_email?: string;
             /** @enum {string} */
             actor_kind: "user" | "admin" | "worker" | "system";
             /** @enum {string} */

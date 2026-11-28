@@ -34,6 +34,35 @@ func (q *Queries) GetIdentity(ctx context.Context, id uuid.UUID) (Identity, erro
 	return i, err
 }
 
+const identityEmailsByIDs = `-- name: IdentityEmailsByIDs :many
+SELECT id, email FROM identities WHERE id = ANY($1::uuid[])
+`
+
+type IdentityEmailsByIDsRow struct {
+	ID    uuid.UUID
+	Email string
+}
+
+func (q *Queries) IdentityEmailsByIDs(ctx context.Context, dollar_1 []uuid.UUID) ([]IdentityEmailsByIDsRow, error) {
+	rows, err := q.db.Query(ctx, identityEmailsByIDs, dollar_1)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []IdentityEmailsByIDsRow
+	for rows.Next() {
+		var i IdentityEmailsByIDsRow
+		if err := rows.Scan(&i.ID, &i.Email); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const upsertIdentity = `-- name: UpsertIdentity :one
 INSERT INTO identities (issuer, subject, upstream_subject, connector_id, email, verified_domain)
 VALUES ($1, $2, $3, $4, $5, $6)

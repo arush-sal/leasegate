@@ -693,6 +693,7 @@ components:
       properties:
         decision: {type: string, enum: [APPROVE, REJECT]}
         approver_id: {type: string, format: uuid}
+        approver_email: {type: string}
         approved_duration_seconds: {type: integer}
         rejection_reason: {type: string}
         policy_revision: {type: string}
@@ -707,7 +708,9 @@ components:
         id: {type: string, format: uuid}
         version: {type: integer}
         requester_id: {type: string, format: uuid}
+        requester_email: {type: string}
         beneficiary_id: {type: string, format: uuid}
+        beneficiary_email: {type: string}
         source_channel: {type: string, enum: [web, api, slack, jira]}
         provider: {type: string}
         edge_key: {type: string}
@@ -768,6 +771,7 @@ components:
         expires_at: {type: string, format: date-time}
         early_revoked_at: {type: string, format: date-time}
         early_revoked_by: {type: string, format: uuid}
+        early_revoked_by_email: {type: string}
         early_revoke_reason: {type: string}
         revoke_verified_at: {type: string, format: date-time}
         overdue_at: {type: string, format: date-time}
@@ -790,6 +794,7 @@ components:
         entity_id: {type: string, format: uuid}
         seq: {type: integer}
         actor_id: {type: string, format: uuid}
+        actor_email: {type: string}
         actor_kind: {type: string, enum: [user, admin, worker, system]}
         origin: {type: string, enum: [web, api, worker, reconciler, detector]}
         action: {type: string}

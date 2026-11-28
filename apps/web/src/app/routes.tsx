@@ -57,8 +57,7 @@ export function AppRoutes() {
     return (
       <Routes>
         <Route path="/login" element={<Login meta={meta} />} />
-        {/* ponytail: deep links are not resumed after SSO (the backend callback always lands on /). */}
-        <Route path="*" element={<Navigate to="/login" replace />} />
+        <Route path="*" element={<Login meta={meta} />} />
       </Routes>
     );
   return (

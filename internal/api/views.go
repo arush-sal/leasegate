@@ -14,6 +14,8 @@ import (
 )
 
 type requestView struct {
+	RequesterEmail    string            `json:"requester_email,omitempty"`
+	BeneficiaryEmail  string            `json:"beneficiary_email,omitempty"`
 	GitHubReview      *githubReview     `json:"github_review,omitempty"`
 	ID                uuid.UUID         `json:"id"`
 	Version           int32             `json:"version"`
@@ -41,6 +43,7 @@ type requestView struct {
 }
 
 type approvalView struct {
+	ApproverEmail           string    `json:"approver_email,omitempty"`
 	Decision                string    `json:"decision"`
 	ApproverID              uuid.UUID `json:"approver_id"`
 	ApprovedDurationSeconds *int64    `json:"approved_duration_seconds,omitempty"`
@@ -52,17 +55,18 @@ type approvalView struct {
 }
 
 func viewRequest(r db.Request) requestView {
-	return requestView{nil, r.ID, r.Version, r.RequesterID, r.BeneficiaryID, r.SourceChannel, r.Provider, r.EdgeKey,
+	return requestView{"", "", nil, r.ID, r.Version, r.RequesterID, r.BeneficiaryID, r.SourceChannel, r.Provider, r.EdgeKey,
 		jsontext.Value(r.Entitlement), r.DurationSeconds, r.Reason, r.Emergency, r.Status, r.StatusReason,
 		nonNil(r.RequiredApprovers), r.CreatedAt, r.UpdatedAt, nil, nil, nil, nil, r.ApprovalExpiresAt, r.ExtendsGrantID, r.TemplateID}
 }
 
 func viewApproval(a db.Approval) *approvalView {
-	return &approvalView{a.Decision, a.ApproverID, a.ApprovedDurationSeconds, a.RejectionReason, a.PolicyRevision, a.DecidedAt,
+	return &approvalView{"", a.Decision, a.ApproverID, a.ApprovedDurationSeconds, a.RejectionReason, a.PolicyRevision, a.DecidedAt,
 		a.IamReviewDigest, a.BroaderScopeAcknowledged}
 }
 
 type grantView struct {
+	EarlyRevokedByEmail     string         `json:"early_revoked_by_email,omitempty"`
 	InvitationDeadline      *time.Time     `json:"invitation_deadline,omitempty"`
 	ID                      uuid.UUID      `json:"id"`
 	RequestID               uuid.UUID      `json:"request_id"`
@@ -87,12 +91,13 @@ type grantView struct {
 }
 
 func viewGrant(g db.Grant) grantView {
-	return grantView{nil, g.ID, g.RequestID, g.Version, g.State, g.ReasonCode, g.Provider, g.EdgeKey, jsontext.Value(g.Entitlement),
+	return grantView{"", nil, g.ID, g.RequestID, g.Version, g.State, g.ReasonCode, g.Provider, g.EdgeKey, jsontext.Value(g.Entitlement),
 		g.ApprovedDurationSeconds, g.Emergency, g.ActivatedAt, g.ExpiresAt, g.EarlyRevokedAt, g.EarlyRevokedBy,
 		g.EarlyRevokeReason, g.RevokeVerifiedAt, g.OverdueAt, g.CreatedAt, g.UpdatedAt, nil}
 }
 
 type auditView struct {
+	ActorEmail    string         `json:"actor_email,omitempty"`
 	ID            uuid.UUID      `json:"id"`
 	EntityType    string         `json:"entity_type"`
 	EntityID      uuid.UUID      `json:"entity_id"`
@@ -111,7 +116,7 @@ type auditView struct {
 }
 
 func viewAudit(e db.AuditEvent) auditView {
-	return auditView{e.ID, e.EntityType, e.EntityID, e.Seq, e.ActorID, e.ActorKind, e.Origin, e.Action, e.Reason,
+	return auditView{"", e.ID, e.EntityType, e.EntityID, e.Seq, e.ActorID, e.ActorKind, e.Origin, e.Action, e.Reason,
 		jsontext.Value(e.Payload), e.DecisionID, e.CorrelationID, e.PrevHash, e.Hash, e.OccurredAt}
 }
 

@@ -17,7 +17,7 @@ it('starts with provider cards, sets the deep link and returns to the picker', a
   expect(await screen.findByRole('navigation', { name: 'Request type' })).toBeInTheDocument();
   expect(screen.queryByLabelText('Reason')).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('link', { name: 'Mock' }));
-  expect(await screen.findByLabelText('Duration (seconds)')).toHaveValue(300);
+  expect(await screen.findByLabelText('Duration')).toHaveValue(5);
   expect(window.location.search).toBe('?provider=mock');
   fireEvent.click(screen.getByRole('link', { name: 'Change provider' }));
   expect(await screen.findByRole('navigation', { name: 'Request type' })).toBeInTheDocument();
@@ -82,4 +82,16 @@ it.each(['light', 'dark'].flatMap(theme => paths.map(path => ({ theme, path })))
   expect(container.querySelector('[style]')).toBeNull();
   expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1);
   expect(screen.queryAllByRole('status').length).toBeLessThanOrEqual(1);
+});
+
+it('lists requester email, own requests as You, and a short id fallback', async () => {
+  setup('/requests', { 'GET /api/v1/requests': json(200, { items: [
+    { ...request, requester_id: 'other', requester_email: 'other@example.com' },
+    { ...request, id: 'own', requester_id: 'viewer', requester_email: 'viewer@example.com' },
+    { ...request, id: 'fallback', requester_id: '12345678-1234-1234' },
+  ] }) });
+  render(<App />);
+  expect(await screen.findByText('other@example.com')).toBeInTheDocument();
+  expect(screen.getByText('You')).toBeInTheDocument();
+  expect(screen.getByText('12345678...')).toBeInTheDocument();
 });
