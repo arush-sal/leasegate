@@ -40,9 +40,12 @@ type Config struct {
 	DatabaseURL           string
 	PublicURL             *url.URL
 	HTTPAddr, MetricsAddr string
-	LogLevel              slog.Level
-	OIDC                  struct{ Issuer, ClientID, ClientSecret, RedirectURL string }
-	Auth                  struct {
+	// ShutdownTimeout bounds the graceful HTTP drain after SIGTERM. The chart's terminationGracePeriodSeconds
+	// covers preStop sleep + this + headroom, so in-flight requests finish before SIGKILL.
+	ShutdownTimeout time.Duration
+	LogLevel        slog.Level
+	OIDC            struct{ Issuer, ClientID, ClientSecret, RedirectURL string }
+	Auth            struct {
 		AllowedDomains, AllowedConnectors, AllowedUsers, AllowedGroups, AdminUsers, AdminGroups, ApproverUsers,
 		ApproverGroups, AuditorUsers, AuditorGroups, SelfApproveUsers []string
 		AllowAnyDomainUser             bool
@@ -153,6 +156,7 @@ func defaults() Config {
 	var c Config
 	c.Env = EnvProduction
 	c.HTTPAddr, c.MetricsAddr, c.LogLevel = ":8080", ":9090", slog.LevelInfo
+	c.ShutdownTimeout = 10 * time.Second
 	c.Auth.AllowedConnectors = []string{"google"}
 	c.Auth.GroupCacheTTL, c.Auth.GroupStaleGrace = 5*time.Minute, time.Hour
 	c.Directory.Mode = "google"
@@ -320,6 +324,9 @@ func (c Config) validate() []error {
 	}
 	if c.Jobs.JobTimeout >= c.Jobs.RescueAfter {
 		bad("JOBS_JOB_TIMEOUT", "must be below LEASEGATE_JOBS_RESCUE_AFTER")
+	}
+	if c.ShutdownTimeout <= 0 {
+		bad("SHUTDOWN_TIMEOUT", "must be positive")
 	}
 	if c.Session.AbsoluteTTL < c.Session.IdleTTL {
 		bad("SESSION_ABSOLUTE_TTL", "must not be below LEASEGATE_SESSION_IDLE_TTL")
