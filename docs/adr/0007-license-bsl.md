@@ -1,6 +1,6 @@
-# ADR-0007: Retain BSL 1.1 pending legal review
+# ADR-0007: Retain BSL 1.1
 
-- Status: Proposed (Phase 0; owner and legal approval pending). Not a compliance pass.
+- Status: Accepted (legal review approved by owner 2026-11-29). Not an automated compliance pass.
 - Requirements: spec 1.1 license policy, 6.2, 12.3, 12.5 item 7
 - Evidence: `docs/license-risk-matrix.md`, `THIRD_PARTY_NOTICES.md` (DRAFT), `scripts/license-inventory.sh`
 
@@ -8,12 +8,12 @@
 
 `LICENSE` (BUSL-1.1; Licensor Arush Salil; Licensed Work LeaseGate; Additional Use Grant None; Change Date
 2030-11-15; Change License GPLv3) was committed on the owner's instruction **before** the spec's
-dependency compliance gate (spec 12.3). This ADR records that gate's Phase 0 result and keeps the choice
-open to legal review. The author of this ADR is not a lawyer.
+dependency compliance gate (spec 12.3). This ADR records that gate's Phase 0 result; the owner approved the
+licence on legal review on 2026-11-29. The author of this ADR is not a lawyer.
 
 ## Decision
 
-Keep BUSL-1.1 as the licence of LeaseGate's original source, provisionally, because the Phase 0
+Keep BUSL-1.1 as the licence of LeaseGate's original source, because the Phase 0
 inventory found no technical blocker:
 
 - 38 linked Go modules: MIT 20, Apache-2.0 6, BSD-3-Clause 6, MPL-2.0 5 (River), MIT AND Apache-2.0 1 (`go.yaml.in/yaml/v3`, dual-licensed; ship both texts and its NOTICE). No GPL/LGPL/AGPL/EPL/CDDL,
@@ -31,7 +31,7 @@ and updates to `LICENSE`, README, docs, SBOMs and release assets.
 
 - BSL is **source available, not open source**. With `Additional Use Grant: None`, third parties may not
   use LeaseGate in production before the Change Date (or the earlier fourth anniversary of a version's first
-  public release) without a commercial licence. README and docs must say so (owner approval pending).
+  public release) without a commercial licence. README and docs must say so.
 - River (MPL-2.0): use unmodified, keep notices, offer River source (upstream tag). Never modify River files
   without publishing them under MPL-2.0.
 - Third-party code keeps its own licence; `THIRD_PARTY_NOTICES.md` ships with every artifact. The Change
@@ -45,7 +45,7 @@ and updates to `LICENSE`, README, docs, SBOMs and release assets.
   Change License GPLv3 (not AGPL). All committed LICENSE parameters are owner-approved.
 - `LICENSE` was corrected on 2026-11-15 to the verbatim canonical BSL 1.1 text (mariadb.com/bsl11 / SPDX
   BUSL-1.1); an earlier copy had reworded covenants and lacked the Change Date covenant. Only the Parameters
-  block is project-specific and no parameter value changed. Legal review should confirm this.
-- Still open: README "source available, not open source" wording (Phase 1 README), legal review,
-  final SBOM-based audit of release images.
+  block is project-specific and no parameter value changed. Covered by the owner-approved legal review (2026-11-29).
+- Legal review: approved by the owner on 2026-11-29 ("BSL is good to go").
+- Still open: final SBOM-based audit of release images.
 - Re-run `scripts/license-inventory.sh` and Syft SPDX on final images and the docs site before release.

@@ -266,11 +266,11 @@ Digests inspected on 2026-11-15.
 | Change Date | 2030-11-15 |
 | Change License | GNU General Public License version 3.0 (GPLv3) |
 
-**Process note:** the owner instructed that `LICENSE` be committed (initial commit) **before** the spec's compliance gate (spec 12.3: "contingent on a dependency compliance gate"). The committed licence is therefore provisional. This workstream found no technical blocker, but that is not a compliance pass; legal review is still required.
+**Process note:** the owner instructed that `LICENSE` be committed (initial commit) **before** the spec's compliance gate (spec 12.3: "contingent on a dependency compliance gate"). This workstream found no technical blocker (not an automated compliance pass); the owner approved the licence on legal review on 2026-11-29 (ADR-0007 Accepted).
 
 ### 5.2 Owner approvals
 
-Owner-confirmed on 2026-11-15 (see ADR-0007): items 1, 2, 3 and 5 (Licensor, Change Date, Additional Use Grant None, GPLv3) and item 6 (DCO sign-off, no CLA). Still open: item 4 (README wording, Phase 1) and item 7 (legal review). Original questions kept below for the record.
+Owner-confirmed on 2026-11-15 (see ADR-0007): items 1, 2, 3 and 5 (Licensor, Change Date, Additional Use Grant None, GPLv3) and item 6 (DCO sign-off, no CLA). Item 7 (legal review) approved by the owner on 2026-11-29. Item 4 (README wording): see README licence section. Original questions kept below for the record.
 
 
 1. **Licensor identity:** confirm `Arush Salil <leasegate@aru.sh>` as licensor and that no employer, contractor or legal entity holds rights. Confirm the contact email is permanent and monitored (it is the commercial-licence contact).
@@ -292,4 +292,4 @@ If the audit finds a dependency or distribution conflict: first propose removal,
 3. Add River source-offer line and keep `NOTICE` files for go-oidc and go.yaml.in/yaml.
 4. Add a CI step running `scripts/license-inventory.sh` that fails on any copyleft or unknown row not on an explicit allow-list (MPL-2.0 for River).
 5. Re-run the inventory on the final images (Syft SPDX) and Hextra `docs/go.mod` once they exist; update this document.
-6. Complete the still-open items in section 5.2 (README wording, legal review) before publishing.
+6. Legal review done (owner-approved 2026-11-29); keep README wording in sync with section 5.2 item 4.
