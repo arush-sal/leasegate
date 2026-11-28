@@ -509,3 +509,28 @@ func TestCheckShare(t *testing.T) {
 		})
 	}
 }
+
+// CheckResources: every reached resource must be fresh CONFIRMED_NON_TF; protected wins, missing and stale deny.
+func TestCheckResources(t *testing.T) {
+	s := store()
+	s.evidence[team] = fresh(guard.ProtectedTerraform)
+	s.evidence["github/1234/repo/1"] = guard.Evidence{Status: guard.ConfirmedNonTerraform, VerifiedAt: now.Add(-48 * time.Hour)}
+	g, err := guard.New(s, 24*time.Hour, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		keys []string
+		want error
+	}{
+		{[]string{repo, other}, nil},
+		{[]string{repo, team}, guard.ErrProtectedTerraform},
+		{[]string{repo, "github/1234/repo/404"}, guard.ErrOwnershipUnknown},
+		{[]string{"github/1234/repo/1"}, guard.ErrEvidenceStale},
+		{[]string{"github/1234/repo/404", team}, guard.ErrProtectedTerraform},
+	} {
+		if err := g.CheckResources(context.Background(), tc.keys); !errors.Is(err, tc.want) || (tc.want == nil) != (err == nil) {
+			t.Errorf("%v: %v, want %v", tc.keys, err, tc.want)
+		}
+	}
+}
