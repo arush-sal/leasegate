@@ -37,7 +37,7 @@ func (q *Queries) GetApprovalByRequest(ctx context.Context, requestID uuid.UUID)
 }
 
 const getGrantByRequest = `-- name: GetGrantByRequest :one
-SELECT id, request_id, version, state, reason_code, provider, edge_key, entitlement, approved_duration_seconds, emergency, approved_diff_hash, activated_at, expires_at, early_revoked_at, early_revoked_by, early_revoke_reason, revoke_verified_at, overdue_at, created_at, updated_at FROM grants WHERE request_id = $1
+SELECT id, request_id, version, state, reason_code, provider, edge_key, entitlement, approved_duration_seconds, emergency, approved_diff_hash, activated_at, expires_at, early_revoked_at, early_revoked_by, early_revoke_reason, revoke_verified_at, overdue_at, created_at, updated_at, residual_kind, residual_max_seconds FROM grants WHERE request_id = $1
 `
 
 func (q *Queries) GetGrantByRequest(ctx context.Context, requestID uuid.UUID) (Grant, error) {
@@ -64,6 +64,8 @@ func (q *Queries) GetGrantByRequest(ctx context.Context, requestID uuid.UUID) (G
 		&i.OverdueAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ResidualKind,
+		&i.ResidualMaxSeconds,
 	)
 	return i, err
 }
@@ -250,7 +252,7 @@ func (q *Queries) ListAuditPage(ctx context.Context, arg ListAuditPageParams) ([
 }
 
 const listGrants = `-- name: ListGrants :many
-SELECT g.id, g.request_id, g.version, g.state, g.reason_code, g.provider, g.edge_key, g.entitlement, g.approved_duration_seconds, g.emergency, g.approved_diff_hash, g.activated_at, g.expires_at, g.early_revoked_at, g.early_revoked_by, g.early_revoke_reason, g.revoke_verified_at, g.overdue_at, g.created_at, g.updated_at FROM grants g JOIN requests r ON r.id = g.request_id
+SELECT g.id, g.request_id, g.version, g.state, g.reason_code, g.provider, g.edge_key, g.entitlement, g.approved_duration_seconds, g.emergency, g.approved_diff_hash, g.activated_at, g.expires_at, g.early_revoked_at, g.early_revoked_by, g.early_revoke_reason, g.revoke_verified_at, g.overdue_at, g.created_at, g.updated_at, g.residual_kind, g.residual_max_seconds FROM grants g JOIN requests r ON r.id = g.request_id
 WHERE ($1::uuid IS NULL OR r.requester_id = $1 OR r.beneficiary_id = $1)
   AND ($2::uuid IS NULL OR g.id < $2)
 ORDER BY g.id DESC
@@ -293,6 +295,8 @@ func (q *Queries) ListGrants(ctx context.Context, arg ListGrantsParams) ([]Grant
 			&i.OverdueAt,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.ResidualKind,
+			&i.ResidualMaxSeconds,
 		); err != nil {
 			return nil, err
 		}

@@ -13,7 +13,7 @@ import (
 )
 
 const getGrant = `-- name: GetGrant :one
-SELECT id, request_id, version, state, reason_code, provider, edge_key, entitlement, approved_duration_seconds, emergency, approved_diff_hash, activated_at, expires_at, early_revoked_at, early_revoked_by, early_revoke_reason, revoke_verified_at, overdue_at, created_at, updated_at FROM grants WHERE id = $1
+SELECT id, request_id, version, state, reason_code, provider, edge_key, entitlement, approved_duration_seconds, emergency, approved_diff_hash, activated_at, expires_at, early_revoked_at, early_revoked_by, early_revoke_reason, revoke_verified_at, overdue_at, created_at, updated_at, residual_kind, residual_max_seconds FROM grants WHERE id = $1
 `
 
 func (q *Queries) GetGrant(ctx context.Context, id uuid.UUID) (Grant, error) {
@@ -40,12 +40,14 @@ func (q *Queries) GetGrant(ctx context.Context, id uuid.UUID) (Grant, error) {
 		&i.OverdueAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ResidualKind,
+		&i.ResidualMaxSeconds,
 	)
 	return i, err
 }
 
 const getGrantForUpdate = `-- name: GetGrantForUpdate :one
-SELECT id, request_id, version, state, reason_code, provider, edge_key, entitlement, approved_duration_seconds, emergency, approved_diff_hash, activated_at, expires_at, early_revoked_at, early_revoked_by, early_revoke_reason, revoke_verified_at, overdue_at, created_at, updated_at FROM grants WHERE id = $1 FOR UPDATE
+SELECT id, request_id, version, state, reason_code, provider, edge_key, entitlement, approved_duration_seconds, emergency, approved_diff_hash, activated_at, expires_at, early_revoked_at, early_revoked_by, early_revoke_reason, revoke_verified_at, overdue_at, created_at, updated_at, residual_kind, residual_max_seconds FROM grants WHERE id = $1 FOR UPDATE
 `
 
 func (q *Queries) GetGrantForUpdate(ctx context.Context, id uuid.UUID) (Grant, error) {
@@ -72,6 +74,8 @@ func (q *Queries) GetGrantForUpdate(ctx context.Context, id uuid.UUID) (Grant, e
 		&i.OverdueAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ResidualKind,
+		&i.ResidualMaxSeconds,
 	)
 	return i, err
 }
@@ -79,7 +83,7 @@ func (q *Queries) GetGrantForUpdate(ctx context.Context, id uuid.UUID) (Grant, e
 const insertGrant = `-- name: InsertGrant :one
 INSERT INTO grants (request_id, provider, edge_key, entitlement, approved_duration_seconds, emergency, approved_diff_hash)
 VALUES ($1, $2, $3, $4, $5, $6, $7)
-RETURNING id, request_id, version, state, reason_code, provider, edge_key, entitlement, approved_duration_seconds, emergency, approved_diff_hash, activated_at, expires_at, early_revoked_at, early_revoked_by, early_revoke_reason, revoke_verified_at, overdue_at, created_at, updated_at
+RETURNING id, request_id, version, state, reason_code, provider, edge_key, entitlement, approved_duration_seconds, emergency, approved_diff_hash, activated_at, expires_at, early_revoked_at, early_revoked_by, early_revoke_reason, revoke_verified_at, overdue_at, created_at, updated_at, residual_kind, residual_max_seconds
 `
 
 type InsertGrantParams struct {
@@ -124,8 +128,27 @@ func (q *Queries) InsertGrant(ctx context.Context, arg InsertGrantParams) (Grant
 		&i.OverdueAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ResidualKind,
+		&i.ResidualMaxSeconds,
 	)
 	return i, err
+}
+
+const setGrantResidual = `-- name: SetGrantResidual :exec
+UPDATE grants SET residual_kind = $1, residual_max_seconds = $2
+WHERE id = $3 AND activated_at IS NULL
+`
+
+type SetGrantResidualParams struct {
+	ResidualKind       *string
+	ResidualMaxSeconds *int64
+	ID                 uuid.UUID
+}
+
+// The IAM review's residual bound, recorded before activation (frozen afterwards by grants_residual_frozen).
+func (q *Queries) SetGrantResidual(ctx context.Context, arg SetGrantResidualParams) error {
+	_, err := q.db.Exec(ctx, setGrantResidual, arg.ResidualKind, arg.ResidualMaxSeconds, arg.ID)
+	return err
 }
 
 const updateGrantState = `-- name: UpdateGrantState :one
@@ -142,7 +165,7 @@ UPDATE grants SET
   early_revoked_by = coalesce($7, early_revoked_by),
   early_revoke_reason = coalesce($8, early_revoke_reason)
 WHERE id = $9 AND state = $10 AND version = $11
-RETURNING id, request_id, version, state, reason_code, provider, edge_key, entitlement, approved_duration_seconds, emergency, approved_diff_hash, activated_at, expires_at, early_revoked_at, early_revoked_by, early_revoke_reason, revoke_verified_at, overdue_at, created_at, updated_at
+RETURNING id, request_id, version, state, reason_code, provider, edge_key, entitlement, approved_duration_seconds, emergency, approved_diff_hash, activated_at, expires_at, early_revoked_at, early_revoked_by, early_revoke_reason, revoke_verified_at, overdue_at, created_at, updated_at, residual_kind, residual_max_seconds
 `
 
 type UpdateGrantStateParams struct {
@@ -197,6 +220,8 @@ func (q *Queries) UpdateGrantState(ctx context.Context, arg UpdateGrantStatePara
 		&i.OverdueAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ResidualKind,
+		&i.ResidualMaxSeconds,
 	)
 	return i, err
 }

@@ -207,6 +207,13 @@ func (w *Worker) preflight(ctx context.Context, g db.Grant) error {
 		if reason != "" {
 			return w.block(ctx, g, reason, ptr(denyRecord("DENY", "PASS", snap, nil, string(reason), "IAM_REVIEW_MISMATCH")), nil)
 		}
+		// IAM-005: the bound disclosed after revoke is this review's, recorded before any write and frozen once
+		// the grant is active (grants_residual_frozen); a later live review no longer bounds issued sessions.
+		res := iamCtx.Review.Residual
+		if err := w.q().SetGrantResidual(ctx, db.SetGrantResidualParams{ID: g.ID, ResidualKind: &res.Kind,
+			ResidualMaxSeconds: &res.MaxSeconds}); err != nil {
+			return err
+		}
 	}
 
 	rec, aerr := w.authorize(ctx, Provision{GrantID: g.ID, RequestID: req.ID, RequesterID: req.RequesterID,

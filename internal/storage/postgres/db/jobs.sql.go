@@ -741,7 +741,7 @@ func (q *Queries) SetAssignmentState(ctx context.Context, arg SetAssignmentState
 const setGrantReason = `-- name: SetGrantReason :one
 UPDATE grants SET reason_code = $1, version = version + 1, updated_at = now()
 WHERE id = $2 AND version = $3
-RETURNING id, request_id, version, state, reason_code, provider, edge_key, entitlement, approved_duration_seconds, emergency, approved_diff_hash, activated_at, expires_at, early_revoked_at, early_revoked_by, early_revoke_reason, revoke_verified_at, overdue_at, created_at, updated_at
+RETURNING id, request_id, version, state, reason_code, provider, edge_key, entitlement, approved_duration_seconds, emergency, approved_diff_hash, activated_at, expires_at, early_revoked_at, early_revoked_by, early_revoke_reason, revoke_verified_at, overdue_at, created_at, updated_at, residual_kind, residual_max_seconds
 `
 
 type SetGrantReasonParams struct {
@@ -775,6 +775,8 @@ func (q *Queries) SetGrantReason(ctx context.Context, arg SetGrantReasonParams) 
 		&i.OverdueAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ResidualKind,
+		&i.ResidualMaxSeconds,
 	)
 	return i, err
 }

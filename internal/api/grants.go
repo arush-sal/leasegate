@@ -13,6 +13,7 @@ import (
 	"github.com/arush-sal/leasegate/internal/audit"
 	"github.com/arush-sal/leasegate/internal/auth/session"
 	"github.com/arush-sal/leasegate/internal/domain"
+	"github.com/arush-sal/leasegate/internal/iampolicy"
 	"github.com/arush-sal/leasegate/internal/jobs"
 	"github.com/arush-sal/leasegate/internal/policy"
 	"github.com/arush-sal/leasegate/internal/storage/postgres"
@@ -102,12 +103,17 @@ func (s *server) getGrant(w http.ResponseWriter, r *http.Request, p session.Prin
 // revoke (IAM-005, T-08): from the rebuilt review, else the 12 h worst case.
 // Once the grant was active the live review no longer bounds what was
 // issued (a role's MaxSessionDuration or a policy's sts:AssumeRole may have
-// been reduced since), so the 12 h STS maximum is disclosed (Codex P2 M1).
-// until is revoke_verified_at + max_seconds once the revoke is verified.
+// been reduced since, Codex P2 M1), so it is the bound the worker persisted
+// from the approved review before activation (frozen since), or the 12 h STS
+// maximum for a grant without one. until is revoke_verified_at + max_seconds
+// once the revoke is verified.
 func (s *server) residual(ctx context.Context, req db.Request, g db.Grant) *residualView {
 	res := worstResidual
 	if g.ActivatedAt != nil {
 		res = activeResidual
+		if g.ResidualKind != nil && g.ResidualMaxSeconds != nil {
+			res = iampolicy.Residual{Kind: *g.ResidualKind, MaxSeconds: *g.ResidualMaxSeconds, Note: persistedResidualNote}
+		}
 	} else if rv, err := s.requestReview(ctx, db.New(s.d.Store.Pool), req); err == nil {
 		res = rv.Residual
 	}
