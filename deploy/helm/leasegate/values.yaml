@@ -126,7 +126,7 @@ trustedCA:
   existingSecret: ""
   key: ca.crt
 
-# Remaining tunables as LEASEGATE_* name: value (LEASEGATE_APPROVAL_TIMEOUT, LEASEGATE_JOBS_GRACE, LEASEGATE_SESSION_IDLE_TTL, LEASEGATE_GUARD_EVIDENCE_TTL,
+# Remaining tunables as LEASEGATE_* name: value (LEASEGATE_APPROVAL_TIMEOUT, LEASEGATE_JOBS_GRACE, LEASEGATE_JOBS_INVITE_TTL (GitHub invitation deadline, default 24h, max 720h), LEASEGATE_SESSION_IDLE_TTL, LEASEGATE_GUARD_EVIDENCE_TTL,
 # LEASEGATE_POLICY_EVAL_TIMEOUT, LEASEGATE_OUTBOX_POLL_EVERY, LEASEGATE_RATE_LIMIT_WRITES_PER_ACTOR_PER_MINUTE, ...).
 # Names the chart sets itself (secrets, URLs, ENV, PROVIDERS_MODE, dev-only knobs) are rejected at render time.
 tuning: {}

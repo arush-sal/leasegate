@@ -135,7 +135,7 @@ Key semantics:
 - 50 invitations per repo per 24h; role must be >= org base permission (422 otherwise) [G1].
 - `GET .../collaborators/{u}/permission` is **effective** (repo, teams, org, enterprise) and returns `role_name` incl. custom roles [G1]. Direct edges must be read via `collaborators?affiliation=direct`.
 - Collaborator `DELETE` also cancels outstanding invitations; base permissions can still grant access [G1].
-- Repo invitation expiry period NOT FOUND for repo invites (7 days documented for org invitations and, in GHEC billing docs, for outside-collaborator invites) [G2]. Broker applies its own timeout and deletes the invitation.
+- Repo invitation expiry period NOT FOUND for repo invites (7 days documented for org invitations and, in GHEC billing docs, for outside-collaborator invites) [G2]. Broker applies its own timeout (default 24h, `LEASEGATE_JOBS_INVITE_TTL`, owner decision 2026-11-29) and deletes the invitation.
 - Team membership `PUT` for a non-org-member by an org owner **sends an organization invitation** (state `pending`); for an existing member it **updates the role**; with team sync it errors [G3].
 - Deleting a parent team deletes all child teams [G4]. Child teams inherit parent access; child members are not direct parent members [G8].
 - Team sync (GHEC) and EMU external groups make membership IdP-managed [G3][G5].

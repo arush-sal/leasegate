@@ -124,4 +124,4 @@ preserved, temp team created/removed with dependencies clear, org membership pre
 external duplicates protected) is **PENDING-SANDBOX (GATE-004)**. It needs an owner-provided GitHub sandbox
 organization, a GitHub App installed on it (App id + private key in worker configuration only), and written
 mutation authorization. Still open from earlier phases: GATE-002 (IAM sandbox), GATE-003 (EKS sandbox), repo
-creation, Round 38 confirmation, legal review of BSL.
+creation, legal review of BSL.

@@ -23,7 +23,7 @@ partitions, emergency aws review path, EKS/GitHub providers. Per-ID status: `doc
 
 - `master` branch; no GitHub remote (nothing created or pushed).
 - Terraform-managed targets identified only by the admin discovery tag or admin UI selection (ADR-0012).
-- Round 38 hold default is PROPOSED (not owner-confirmed). River OSS only.
+- Round 38 hold default owner-confirmed 2026-11-29. River OSS only.
 - Hard safety: no AWS call of any kind, no credentials, `~/.aws` never read. Trust policies are never edited;
   preexisting attachments/memberships are observed (`ALREADY_HAS_ACCESS`), never owned or removed.
 
@@ -102,4 +102,4 @@ ADR-0015 was updated to match (decisions 4, 6, 8).
 The spec 15 Phase 2 "done when" (authorized sandbox: full apply/verify/expire/verify revoke, two-grant
 overlap safety, no deletion of preexisting memberships, no Terraform writes, accurate STS residual warning)
 is **PENDING-SANDBOX (GATE-002)**. It needs an owner-provided AWS sandbox account and written mutation
-authorization. Still open: repo creation, Round 38 confirmation, legal review of BSL.
+authorization. Still open: repo creation, legal review of BSL.

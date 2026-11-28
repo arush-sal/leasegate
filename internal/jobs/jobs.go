@@ -89,7 +89,7 @@ type Options struct {
 	DiscardedRetention time.Duration                   // River DiscardedJobRetentionPeriod
 	VerifyTimeout      time.Duration                   // VERIFYING longer than this => VERIFY_TIMEOUT hold
 	VerifyPoll         time.Duration                   // snooze between readbacks; default 1s
-	InviteTTL          time.Duration                   // invite deadline; default 7 days
+	InviteTTL          time.Duration                   // invite deadline; default 24h (owner decision 2026-11-29)
 	MaxWorkers         int                             // default 10
 	OnDeadLetter       func(*rivertype.JobRow, error)  // optional, after the archive row is written
 	// ApprovalReminderEvery is the FLOW-002 reminder interval; default 4h.

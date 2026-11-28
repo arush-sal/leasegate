@@ -126,3 +126,12 @@ func TestAuthorizeNormalizesDecision(t *testing.T) {
 		}
 	}
 }
+
+func TestInviteTTLDefaultsTo24h(t *testing.T) {
+	if got := (&Worker{}).inviteTTL(); got != 24*time.Hour {
+		t.Fatalf("default inviteTTL = %v, want 24h (owner decision 2026-11-29)", got)
+	}
+	if got := (&Worker{Options: Options{InviteTTL: time.Hour}}).inviteTTL(); got != time.Hour {
+		t.Fatalf("configured inviteTTL = %v, want 1h", got)
+	}
+}

@@ -77,8 +77,8 @@ type Config struct {
 		DefaultRequestDuration  time.Duration // FLOW-001
 	}
 	Jobs struct {
-		Grace, ReconcileEvery, OverdueEvery, JobTimeout, RescueAfter, DiscardedRetention, VerifyTimeout time.Duration
-		MaxWorkers                                                                                      int
+		Grace, ReconcileEvery, OverdueEvery, JobTimeout, RescueAfter, DiscardedRetention, VerifyTimeout, InviteTTL time.Duration
+		MaxWorkers                                                                                                 int
 	}
 	Outbox struct {
 		PollEvery, Lease time.Duration
@@ -175,6 +175,7 @@ func defaults() Config {
 	c.Jobs.Grace, c.Jobs.ReconcileEvery, c.Jobs.OverdueEvery = 5*time.Minute, time.Minute, 30*time.Second
 	c.Jobs.JobTimeout, c.Jobs.RescueAfter, c.Jobs.VerifyTimeout = time.Minute, 2*time.Minute, 5*time.Minute
 	c.Jobs.DiscardedRetention, c.Jobs.MaxWorkers = 30*24*time.Hour, 10
+	c.Jobs.InviteTTL = 24 * time.Hour
 	c.Outbox.PollEvery, c.Outbox.Lease, c.Outbox.MaxAttempts = time.Second, 30*time.Second, 10
 	c.Providers.Mode = ProvidersMock
 	c.RateLimit.WritesPerActorPerMinute = 30
@@ -336,6 +337,9 @@ func (c Config) validate() []error {
 	}
 	if c.ShutdownTimeout <= 0 {
 		bad("SHUTDOWN_TIMEOUT", "must be positive")
+	}
+	if c.Jobs.InviteTTL > 30*24*time.Hour {
+		bad("JOBS_INVITE_TTL", "must not exceed 720h (30 days)")
 	}
 	if c.Session.AbsoluteTTL < c.Session.IdleTTL {
 		bad("SESSION_ABSOLUTE_TTL", "must not be below LEASEGATE_SESSION_IDLE_TTL")

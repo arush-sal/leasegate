@@ -24,7 +24,7 @@ Per-ID status: `docs/requirements.md`.
 
 - Terraform-managed targets identified only by an admin discovery tag or admin UI selection; no TF state
   ingestion (owner, 2026-11-15; ADR-0012). Tag wins; edges inherit the worst parent class; stale evidence holds.
-- Proposed defaults (not owner-confirmed): Round 38 hold + `REVOKE_OVERDUE`/`AMBIGUOUS_OWNERSHIP` + alert;
+- Round 38 hold (owner-confirmed 2026-11-29) + `REVOKE_OVERDUE`/`AMBIGUOUS_OWNERSHIP` + alert;
   stale evidence at expiry holds revoke; River OSS only (ADR-0004).
 - `AGENTS.md`/`CLAUDE.md` stay owner-local; conventions in `CONTRIBUTING.md`.
 
@@ -100,4 +100,4 @@ review per phase).
 
 Phase 2 (AWS IAM) can be implemented against fakes/local AWS SDK stubs. Its exit gate ("authorized sandbox shows
 full apply/verify/expire/verify revoke") needs owner-provided AWS sandbox account + written mutation authorization.
-Still open: repo creation, Round 38 confirmation, legal review of BSL.
+Still open: repo creation, legal review of BSL.

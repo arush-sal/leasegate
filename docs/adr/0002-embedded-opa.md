@@ -1,6 +1,6 @@
 # ADR-0002: Embedded OPA via `v1/rego` prepared queries, with independent Go guards
 
-- Status: Proposed (Phase 0 spike, GATE-006)
+- Status: Accepted (owner, 2026-11-29) (was Proposed: Phase 0 spike, GATE-006)
 - Requirements: OPA-001, OPA-002, OPA-003, TF-001, GATE-006; tests T-01, T-02, T-24, T-29, T-31
 
 ## Decision

@@ -111,11 +111,11 @@ longer exists. The first of two grants sharing an edge (T-05) cannot satisfy tha
 Proposal: terminal grant reason `RELEASED_SHARED`, displayed as "your grant ended;
 identical access remains under grant G until T". Owner to confirm naming/state.
 
-## 5. Ambiguous shared revocation (Round 38) - PROPOSED default
+## 5. Ambiguous shared revocation (Round 38) - owner-confirmed rule
 
-**Not owner-confirmed.** Round 38 was skipped (spec 4.2, 17). The following is the
-conservative proposed safety default and must stay labelled as such until the owner
-decides.
+**Owner-confirmed on 2026-11-29 ("keep").** Round 38 was skipped in the original
+interview (spec 4.2, 17); the owner later confirmed the conservative default below as
+the rule.
 
 Ambiguity triggers (any one):
 
@@ -127,7 +127,7 @@ Ambiguity triggers (any one):
 | A4 | External dependency observed: GitHub temporary team gained external member or repo (T-22); EKS entry gained non-broker associations; IAM temporary role/policy gained external attachments |
 | A5 | Provider cannot express a separately removable broker edge (e.g. GitHub direct collaborator edge also granted independently, indistinguishable at API level) (T-23) |
 
-Proposed behavior on any trigger:
+Behavior on any trigger:
 
 | Aspect | Default |
 |---|---|
@@ -159,7 +159,9 @@ Never execute a compensating delete against an edge whose ownership is not prove
 
 ## 7. Open questions for the owner
 
+Q1, Q3 and Q4 are still open; Q2 was resolved on 2026-11-29.
+
 1. Accept `RELEASED_SHARED` and `RELEASED_TO_EXTERNAL` as terminal grant outcomes distinct from `REVOKED`?
-2. Confirm or replace the Round 38 proposed default (section 5).
+2. RESOLVED 2026-11-29: owner kept the Round 38 default (section 5).
 3. Stale Terraform evidence at *revoke* time: hold (current proposal, consistent with "stale => block") or allow deletion of a broker-created edge? Holding trades expiry latency for TF-001 safety.
 4. Is read access to CloudTrail / GitHub audit log acceptable to corroborate create-vs-no-op (section 2 residual race)?

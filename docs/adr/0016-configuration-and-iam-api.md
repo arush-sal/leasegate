@@ -1,6 +1,6 @@
 # ADR-0016: Configuration policy entrypoint and the IAM request API
 
-- Status: Proposed (Phase 2 workstream B; owner to accept)
+- Status: Accepted (owner, 2026-11-29) (was Proposed: Phase 2 workstream B; owner to accept)
 - Requirements: IAM-002, IAM-003, IAM-005, IAM-006, ID-003, OPA-001..003, TF-001 (admin selection), T-07, T-08
 - Evidence: `internal/api/{iam,admin,catalog}.go`, `internal/api/iam_integration_test.go`,
   `internal/policy/{authorize,iam_test}.go`, `policies/leasegate/configuration`, `internal/guard/derived.go`
