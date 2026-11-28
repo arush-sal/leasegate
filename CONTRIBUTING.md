@@ -39,6 +39,22 @@ Workflows call `make` targets and are validated locally with `make lint-workflow
 allow-list assertions). Actions are pinned by full SHA; a new third-party action must be added to
 `docs/github-actions-allowlist.md` in the same change.
 
+Run workflows locally with [act](https://github.com/nektos/act) before pushing (GitHub Actions minutes are metered):
+
+```sh
+make act                          # every workflow triggered by push
+make act-test                     # one workflow (.github/workflows/test.yml)
+make act-test ACT_ARGS='-j lint'  # one job
+ACT_EVENT=pull_request make act-security
+```
+
+`scripts/act.sh` runs act (pinned in `tools/act/go.mod`) on a throwaway clone of `HEAD`, so commit first. The runner image
+`catthehacker/ubuntu:act-latest` is pinned by digest and kept after runs; job containers and volumes are removed.
+`GITHUB_TOKEN` comes from `gh auth token` through the environment and is never written to disk; other secrets go in an
+untracked `.secrets` file (git-ignored). Steps that depend on repository variables (`CODEQL_ENABLED`, `PAGES_ENABLED`,
+`ATTESTATIONS_ENABLED`) skip under act. GitHub-only: CodeQL upload, Pages deploy, artifact attestations and everything in
+`release.yml` (GHCR push, keyless cosign signing with the Actions OIDC token, GitHub release).
+
 ## Local-only files
 
 `AGENTS.md` and `CLAUDE.md` are owner-local, git-excluded and never committed. Conventions belong in this file.

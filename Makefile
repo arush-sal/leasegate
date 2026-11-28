@@ -35,7 +35,7 @@ NVM := { [ ! -s "$${NVM_DIR:-$$HOME/.nvm}/nvm.sh" ] || { . "$${NVM_DIR:-$$HOME/.
 
 .PHONY: setup generate check-generated test test-embedded test-policy test-migrations test-integration test-dex test-e2e test-kind test-aws-local test-backup test-alerts \
         lint lint-openapi lint-workflows security license-inventory build-web build-embedded build-standalone build build-chart snapshot \
-        docker-local sbom release-manifest release-proof release dev docs verify-release sandbox-check
+        docker-local sbom release-manifest release-proof release dev docs verify-release sandbox-check act
 
 define not-implemented
 	@echo "make $@: not implemented" >&2; exit 1
@@ -135,7 +135,7 @@ security:
 	# Tool modules have no packages of their own, so govulncheck call analysis cannot run there.
 	# Exceptions for them live in tools/**/osv-scanner.toml (owner-approved, time-limited).
 	$(OSV) scan source --no-call-analysis=go -L tools/go.mod \
-		-L tools/goreleaser/go.mod -L tools/golangci-lint/go.mod -L tools/osv-scanner/go.mod -L tools/go-licenses/go.mod -L docs/go.mod
+		-L tools/goreleaser/go.mod -L tools/act/go.mod -L tools/golangci-lint/go.mod -L tools/osv-scanner/go.mod -L tools/go-licenses/go.mod -L docs/go.mod
 
 # Fails on disallowed/unknown licenses (allow-list in script); evidence only, not a compliance pass; output lands in .license-out/ (git-ignored).
 license-inventory:
@@ -186,3 +186,11 @@ release:
 
 release-manifest:
 	$(NVM) scripts/release-manifest.sh
+
+# Local GitHub Actions runs with nektos/act (pinned in tools/act/go.mod); see scripts/act.sh and CONTRIBUTING.md.
+# `make act` runs every push workflow; `make act-<workflow>` one (e.g. make act-test ACT_ARGS='-j lint').
+act:
+	scripts/act.sh $(ACT_ARGS)
+
+act-%:
+	scripts/act.sh -W .github/workflows/$*.yml $(ACT_ARGS)

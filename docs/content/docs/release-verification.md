@@ -13,6 +13,10 @@ cosign verify-blob --bundle checksums.txt.sigstore.json \
 gh attestation verify <artifact> --repo arush-sal/leasegate
 ```
 
+Build provenance (`gh attestation verify`) is published only while the repository variable `ATTESTATIONS_ENABLED` is
+`true` (attestations on a private repository need GitHub Enterprise Cloud); the cosign bundles are always published.
+The Helm chart is pushed to `oci://ghcr.io/arush-sal/charts/leasegate` and signed by digest.
+
 Images and the Helm chart are signed by digest (`cosign verify ghcr.io/arush-sal/leasegate@sha256:...`). SPDX SBOMs ship next
 to each archive. Tags are `vX.Y.Z` or `vX.Y.Z-rc.N`, must be annotated, and the tagged commit must be on `master`.
 

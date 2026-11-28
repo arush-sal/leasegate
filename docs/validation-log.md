@@ -226,3 +226,24 @@ Source: `cp3` at `4163a45` (Codex fixes), in the `cp3` worktree. One run. No AWS
 
 `dist/leasegate version`: commit `4163a45`, policy
 `sha256:639333baabf80be2ca2480a60b27ff61fbfe0f55e2ec046bb55e10a091f6f7e7`, `ui=embedded`.
+
+## 2026-11-29 Repo bring-up (GitHub CI + local act)
+
+Repository `arush-sal/leasegate` (private) created and `master` pushed. GitHub Actions on master (`docs/phase-reports/repo-bringup.md`):
+
+| Commit | Tests | Build | Security | CodeQL | Docs |
+|---|---|---|---|---|---|
+| `af61855` | 46183971659 pass | 46183971629 pass | 46183971607 pass | 46183971618 skipped (gated) | 46183971566 pass |
+
+The Actions budget was then exhausted; later changes were validated locally only with `make act` (act v0.2.99, runner
+`catthehacker/ubuntu:act-latest@sha256:fc96e68f...`), not on GitHub. Release (`v0.1.0-rc.1`) not run: blocked by billing.
+
+| act run | Result |
+|---|---|
+| `security.yml` (security, trivy application, trivy github-actions, zizmor) | pass |
+| `test.yml` lint, dex, test, policy, integration, helm | pass |
+| `test.yml` e2e | pass (first run: 1/28 Playwright timeout on `[vite]` under host load avg ~30; rerun 27 passed, 1 skipped) |
+| `test.yml` test (first run, 3 concurrent jobs) | vitest 7/251 timeouts under load; pass when run alone |
+| `build.yml` snapshot (`make release-proof`: snapshot, chart, SBOMs, manifest, ephemeral-key cosign proof) | pass (dist upload skipped under act) |
+| `docs.yml` build | pass (deploy skipped: `PAGES_ENABLED` unset; artifact upload skipped under act) |
+| `codeql.yml` | job skipped (`CODEQL_ENABLED` unset) |
