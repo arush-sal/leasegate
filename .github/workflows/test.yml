@@ -66,6 +66,8 @@ jobs:
       - run: make lint
       - run: make lint-openapi
       - run: make check-generated
+      # Same zizmor version security.yml pins for zizmor-action; lint-workflows runs it offline.
+      - run: pipx install zizmor==1.32.0
       - run: make lint-workflows
 
   policy:
