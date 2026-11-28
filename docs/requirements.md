@@ -57,3 +57,5 @@ PENDING-TENANT: needs a Slack workspace/app, a Jira site, an SMTP relay and writ
 
 Spec tests covered by Phase 0 spikes: T-01, T-02, T-24, T-25 (job-level), T-29, T-31.
 All others NOT STARTED.
+
+Owner decisions 2026-11-29: (1) ADRs 0002, 0004, 0005, 0014-0021 accepted (0007 tracked separately). (2) Round 38 ambiguous shared revocation default (hold, `REVOKE_OVERDUE`/`AMBIGUOUS_OWNERSHIP`, critical alert) confirmed; see `docs/grant-ownership.md` section 5. (3) GitHub invitation deadline is 24h by default (`LEASEGATE_JOBS_INVITE_TTL`, > 0 and <= 720h). (4) GH org-invite invariant (GH-017/018): LeaseGate never writes org membership or invitations; the read-then-team-PUT window (pre-check active membership, require returned state `active`, else remove membership + alert) is an owner-accepted residual risk as of 2026-11-29, to be revisited at the sandbox gate (GATE-004). See ADR-0019.

@@ -1,6 +1,6 @@
 # ADR-0020: GitHub org approval, identity proof and access review
 
-- Status: Proposed (Phase 4 Workstream B; owner to accept)
+- Status: Accepted (owner, 2026-11-29) (was Proposed: Phase 4 Workstream B; owner to accept)
 - Requirements: GH-002, GH-005, GH-006, GH-012, GH-013, GH-014, GH-023
 
 ## Decision

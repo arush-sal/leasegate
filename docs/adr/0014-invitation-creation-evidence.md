@@ -1,6 +1,6 @@
 # ADR-0014: Operation-bound creation evidence is mandatory for invitation providers
 
-- Status: Proposed (Codex Phase 1 review; owner to accept)
+- Status: Accepted (owner, 2026-11-29) (was Proposed: Codex Phase 1 review; owner to accept)
 - Requirements: SEC-003, CORE-005, T-13, T-14
 - Evidence: `internal/providers/providers.go` (`ObservedState.CreatedByOperation`),
   `internal/providers/contract_test.go`, `internal/jobs/provision.go` (`applied`)

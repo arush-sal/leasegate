@@ -625,7 +625,7 @@ func (w *Worker) inviteTTL() time.Duration {
 	if w.InviteTTL > 0 {
 		return w.InviteTTL
 	}
-	return 7 * 24 * time.Hour
+	return 24 * time.Hour
 }
 
 // invited waits for acceptance: an invitation is never access (T-13).

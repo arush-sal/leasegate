@@ -1,6 +1,6 @@
 # ADR-0004: Background jobs on River OSS + PostgreSQL
 
-- Status: Proposed (Phase 0 spike passed; owner approval pending)
+- Status: Accepted (owner, 2026-11-29) (was Proposed: Phase 0 spike passed; owner approval pending)
 - Requirements: CORE-005, CORE-006, CORE-007, OPS-001, spec S8, T-24, T-25, T-26
 - Evidence: `docs/river-oss-vs-pro.md`, `tests/integration/river/`, `tests/integration/lifecycle/`, `internal/jobs/`
 - Phase 1 update (W3): the spike is replaced by the orchestration on the real schema; see "Phase 1" below.
@@ -66,7 +66,7 @@ ACTIVE (`VERIFY_TIMEOUT`, provision-side `AMBIGUOUS_OWNERSHIP`) alert once per h
 `guard.AuthorizeOwnedRevocation` (no OPA, T-24), readback, `Revoke`, VERIFY_REVOKE, `VerifyRevoke`: absent =>
 REVOKED, still present => back to REVOKING and a retryable `ErrStillPresent` (T-26). Readback attributes
 that differ from the recorded post-state => REVOKE_OVERDUE `AMBIGUOUS_OWNERSHIP`, assignment AMBIGUOUS, open
-drift event, alert, no delete (Round 38, **PROPOSED default**, T-32). Holds (reason only, state stays
+drift event, alert, no delete (Round 38, owner-confirmed 2026-11-29, T-32). Holds (reason only, state stays
 detector-visible, job cancelled, alert on `revoke.overdue`): `REVOKE_GUARD_DENIED`, `EVIDENCE_STALE` (owner
 decision: stale evidence holds revokes too), `REVOKE_PERMANENT_FAILURE`, `AMBIGUOUS_OWNERSHIP`. Reconcile
 never re-enqueues held grants or grants with a discarded revoke job; an operator retry does.

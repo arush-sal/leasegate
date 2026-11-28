@@ -347,7 +347,7 @@ func (w *Worker) revokeUnowned(ctx context.Context, g db.Grant, p providers.Prov
 // ambiguous holds the grant REVOKE_OVERDUE with AMBIGUOUS_OWNERSHIP, marks the
 // assignment AMBIGUOUS (never removable) or, with none recorded, records the
 // present edge OBSERVED (never owned, never removable), and opens a drift
-// event for manual review (Round 38 PROPOSED default).
+// event for manual review (Round 38, owner-confirmed 2026-11-29).
 func (w *Worker) ambiguous(ctx context.Context, g db.Grant, a *db.ProviderAssignment, obs providers.ObservedState) error {
 	cause := fmt.Errorf("jobs: edge %s readback %s differs from recorded post-state", g.EdgeKey, obs.Hash)
 	err := w.Store.InTx(ctx, func(ctx context.Context, _ pgx.Tx, q *db.Queries) error {

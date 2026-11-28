@@ -59,7 +59,7 @@ const (
 	GrantRevoked       GrantState = "REVOKED"
 	GrantRevokeOverdue GrantState = "REVOKE_OVERDUE"
 	// GrantReleased: this grant's reference was released while other grants
-	// still hold the shared broker-owned edge (naming PROPOSED, Round 38).
+	// still hold the shared broker-owned edge (Round 38, owner-confirmed 2026-11-29; naming of RELEASED_SHARED still open).
 	GrantReleased GrantState = "RELEASED"
 )
 

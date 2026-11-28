@@ -478,7 +478,7 @@ func TestReadbackNeverClearsDeadLetter(t *testing.T) {
 
 // T-32: readback attributes differ from the recorded post-state: hold
 // REVOKE_OVERDUE AMBIGUOUS_OWNERSHIP, open drift, assignment AMBIGUOUS, no
-// delete (Round 38 PROPOSED default).
+// delete (Round 38, owner-confirmed 2026-11-29).
 func TestAmbiguousOwnership(t *testing.T) {
 	e := jobstest.New(t, "")
 	w := e.Worker(jobstest.Fast)

@@ -1,6 +1,6 @@
 # ADR-0018: EKS cluster registration, allowlist and request API
 
-- Status: Proposed (Phase 3 workstream B; owner to accept)
+- Status: Accepted (owner, 2026-11-29) (was Proposed: Phase 3 workstream B; owner to accept)
 - Requirements: EKS-001, EKS-002 (API side), EKS-003 (overlap), ID-003, TF-001, OPA-001..003
 - Evidence: `internal/api/eks.go`, `internal/api/eks_integration_test.go`, `internal/policy/{authorize,eks_test}.go`,
   `policies/leasegate/{lib,configuration}`, `policies/data/limits.json`, `schemas/policy-input.json`, `sql/queries/eks.sql`

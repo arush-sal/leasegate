@@ -1,6 +1,6 @@
 # ADR-0015: AWS IAM adapter, broker-owned policies and review binding
 
-- Status: Proposed (Phase 2 workstream A; owner to accept)
+- Status: Accepted (owner, 2026-11-29) (was Proposed: Phase 2 workstream A; owner to accept)
 - Requirements: IAM-001..006, ID-003, SEC-003, CORE-005, T-04..T-08, T-26, T-30
 - Evidence: `internal/providers/awsiam`, `internal/iampolicy`, `internal/jobs/awsiam.go`,
   `internal/jobs/awsiam_integration_test.go`, `scripts/test-aws-local.sh`

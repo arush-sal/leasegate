@@ -1,6 +1,6 @@
 # ADR-0005: Dex as OIDC broker; LeaseGate verifies groups itself
 
-- Status: Proposed (Phase 0 spike, workstream D)
+- Status: Accepted (owner, 2026-11-29) (was Proposed: Phase 0 spike, workstream D)
 - Requirements: ID-001, ID-002, ID-003, GATE-005 (mock part only; real-tenant part stays PENDING)
 
 ## Decision

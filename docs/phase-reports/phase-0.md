@@ -118,7 +118,7 @@ exceptions for 3 build-tool advisories.
 Owner must decide before Phase 1:
 1. Authorize Phase 1.
 2. Terraform scope: does a TF-managed cluster/org/account protect every edge inside it; does attaching a TF-managed IAM policy to a non-TF user count as touching a protected resource (current strict default: yes to both).
-3. Round 38 ambiguous shared revocation: confirm or replace the PROPOSED default (hold, critical overdue, alert); accept `RELEASED_SHARED` / `RELEASED_TO_EXTERNAL` outcomes?
+3. Round 38 ambiguous shared revocation: default (hold, critical overdue, alert) CONFIRMED by the owner 2026-11-29; still open: accept `RELEASED_SHARED` / `RELEASED_TO_EXTERNAL` outcomes?
 4. Stale TF evidence at expiry: hold revoke (proposed) or proceed?
 5. Approve ADR-0004 (River OSS, no Pro).
 6. Repository creation + visibility, GitHub Actions allow-list setup (8 third-party actions from reference), Pages.

@@ -1,6 +1,6 @@
 # ADR-0019: GitHub organization, repository and team adapter
 
-- Status: Proposed (Phase 4 workstream A; owner to accept)
+- Status: Accepted (owner, 2026-11-29) (was Proposed: Phase 4 workstream A; owner to accept)
 - Requirements: GH-001, GH-002, GH-004..GH-011, GH-013, GH-015, GH-017..GH-025, CORE-005, ID-003, SEC-003,
   TF-001, T-13..T-23, T-25; GATE-004/GATE-005 PENDING-SANDBOX
 - Evidence: `internal/providers/github` (`api.go`, `client.go`, `provider.go`, `ghfake`), `internal/jobs/github.go`,
@@ -39,7 +39,7 @@ invitations carry no idempotency or creation token.
    attributable acceptance evidence (an administrator may have cancelled it and added the user directly), so a
    collaborator then present is never attributed (Codex P4 H5): the grant is held AMBIGUOUS_OWNERSHIP for admin
    review, never ACTIVE and never removed automatically. Without the recorded id nothing is attributed
-   (SEC-003). Past its stored deadline an invitation is never recorded accepted; the reconciler rolls it back
+   (SEC-003). The invitation deadline defaults to 24h (owner decision 2026-11-29; `LEASEGATE_JOBS_INVITE_TTL`, > 0 and <= 720h). Past its stored deadline an invitation is never recorded accepted; the reconciler rolls it back
    (Codex P4 M1). Expiry cancels the invitation (DELETE, only an open invitation of the key's user on the key's
    repo); an acceptance racing the cancellation is held for review, not removed (T-14). Backlog: attributable
    acceptance evidence (e.g. org audit log `repository_invitation.accept`) to make outside-collaborator grants
@@ -49,7 +49,7 @@ invitations carry no idempotency or creation token.
    returned membership state must be `active`; otherwise (membership lost after the read: GitHub has invited
    the user to the org) the team membership is removed at once and the write refused `ErrOrgMembership`, which
    alerts an administrator to cancel the org invitation (Codex P4 H6). Residual risk: the read-then-PUT window
-   cannot be closed through the REST API; EMU orgs (no invitations) or disabling team writes close it. A direct
+   cannot be closed through the REST API. Owner-accepted residual risk (2026-11-29, option (a): pre-check active membership, require the PUT to return `active`, else remove membership and alert); revisit at the sandbox gate (GATE-004). EMU orgs (no invitations) or disabling team writes close it. A direct
    collaborator who is not a member needs the org's `allow_outside_collaborators`. A GitHub 403/422 (org
    policy) is permanent. Each of these blocks the grant EXTERNAL_PREREQUISITE and emits a
    `github.admin_action_required` outbox alert (GH-020/021, T-20/T-21).

@@ -1,6 +1,6 @@
 # ADR-0017: Amazon EKS access entry adapter
 
-- Status: Proposed (Phase 3 workstream A; owner to accept)
+- Status: Accepted (owner, 2026-11-29) (was Proposed: Phase 3 workstream A; owner to accept)
 - Requirements: EKS-001..003, CORE-005, ID-003, SEC-003, TF-001/GATE-001, T-09..T-12, T-25, T-26;
   GATE-003 PENDING-SANDBOX
 - Evidence: `internal/providers/eks` (`keys.go`, `provider.go`, `ekfake`), `internal/jobs/eks.go`,

@@ -1,6 +1,6 @@
 # ADR-0021: staging environment for production-shaped tests
 
-- Status: Proposed (Checkpoint 3a; owner to accept)
+- Status: Accepted (owner, 2026-11-29) (was Proposed: Checkpoint 3a; owner to accept)
 - Related: ADR-0010 (sessions and CSRF), ADR-0013 (denial pseudonyms)
 
 ## Context

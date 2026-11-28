@@ -111,4 +111,4 @@ The spec 15 Phase 3 "done when" (sandbox: entry/policy association and safe expi
 preserved, incompatible overlapping scope rejected, node/system/TF targets blocked) is **PENDING-SANDBOX
 (GATE-003)**. It needs an owner-provided AWS account with an EKS cluster in API or API_AND_CONFIG_MAP mode and
 written mutation authorization. Still open from earlier phases: GATE-002 (IAM sandbox), repo creation,
-Round 38 confirmation, legal review of BSL.
+legal review of BSL.
