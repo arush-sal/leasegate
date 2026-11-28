@@ -120,10 +120,31 @@ jobs:
           GH_ACTOR: ${{ github.actor }}
           GH_TOKEN: ${{ github.token }}
         run: printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GH_ACTOR" --password-stdin
+      # Multi-platform --push needs a container builder; the default docker driver cannot push a manifest list.
+      - name: Buildx builder
+        run: docker buildx create --use --name leasegate-release --driver docker-container
       - name: GoReleaser release
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: make release
+      # Chart: lint/render/package already ran in the test job (build-chart target). Here: package at the tag version, push to
+      # GHCR as OCI, sign by digest, attach the package, its SPDX SBOM and cosign bundles to the release.
+      - name: Helm chart publish
+        env:
+          GH_ACTOR: ${{ github.actor }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          v="${VERSION#v}"
+          helm package deploy/helm/leasegate --destination dist/chart --version "$v" --app-version "$v"
+          tgz="dist/chart/leasegate-$v.tgz"
+          printf '%s' "$GH_TOKEN" | helm registry login ghcr.io -u "$GH_ACTOR" --password-stdin
+          digest="$(helm push "$tgz" oci://ghcr.io/arush-sal/charts 2>&1 | tee /dev/stderr | sed -n 's/^Digest: //p')"
+          [[ "$digest" == sha256:* ]] || { echo "no chart digest from helm push" >&2; exit 1; }
+          cosign sign --yes "ghcr.io/arush-sal/charts/leasegate@$digest"
+          tools/goreleaser/bin/syft scan "$tgz" --output "spdx-json=$tgz.spdx.json"
+          for f in "$tgz" "$tgz.spdx.json"; do cosign sign-blob --yes --bundle "$f.sigstore.json" "$f"; done
+          gh release upload "$VERSION" "$tgz" "$tgz.spdx.json" "$tgz.sigstore.json" "$tgz.spdx.json.sigstore.json"
       # Artifact attestations on a private repository need GitHub Enterprise Cloud: set the repository variable
       # ATTESTATIONS_ENABLED to 'true' once the repository is public. Cosign bundles are produced either way.
       - if: vars.ATTESTATIONS_ENABLED == 'true'
@@ -134,3 +155,4 @@ jobs:
             dist/*.zip
             dist/checksums.txt
             dist/*.spdx.json
+            dist/chart/*.tgz

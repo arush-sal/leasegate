@@ -104,7 +104,12 @@ signs:
     args: ["sign-blob", "--yes", "--bundle=${signature}", "${artifact}"]
     output: true
 
-# Images: multi-arch via buildx. Signed by digest in CI (cosign sign <image>@sha256:...), not here.
+# Keyless image signatures by digest (multi-arch manifest). Skipped in snapshot (--skip=sign).
+docker_signs:
+  - cmd: cosign
+    args: ["sign", "--yes", "${artifact}@${digest}"]
+
+# Images: multi-arch via buildx (release.yml creates a docker-container builder).
 dockers_v2:
   - id: leasegate-embedded
     ids: [leasegate-embedded]
