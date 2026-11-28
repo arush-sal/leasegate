@@ -4,11 +4,13 @@ package jobs_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 
+	"github.com/arush-sal/leasegate/internal/domain"
 	"github.com/arush-sal/leasegate/internal/jobs"
 	"github.com/arush-sal/leasegate/internal/jobs/jobstest"
 	"github.com/arush-sal/leasegate/internal/observability"
@@ -51,6 +53,33 @@ func TestProviderDriftReportsUncoveredScopes(t *testing.T) {
 	}
 	if g := gauge(t, w.Metrics.ReconcileScopesSkipped); g != 0 {
 		t.Fatalf("covered: scopes_skipped gauge %v", g)
+	}
+}
+
+// Codex polish M: a failing adapter must not leak its error into the next, adapter-less scope: the AWS failure
+// is reported against AWS and the uncovered EKS scope still gets its SCOPE_NOT_INSPECTED event.
+func TestProviderDriftFailureDoesNotHideUncoveredScope(t *testing.T) {
+	ctx := context.Background()
+	e := jobstest.New(t, "")
+	w := e.Worker(jobstest.Fast)
+	w.Providers[domain.ProviderAWS] = e.Mock
+	e.Mock.FailNext("Reconcile", errors.New("aws down"))
+	if _, err := e.Pool.Exec(ctx, `INSERT INTO approved_provider_scopes (provider, scope_key, external_id, status, approved_by,
+		approved_at, protect_tag_key, protect_tag_value, eks_config) VALUES
+		('aws', '111122223333', '111122223333', 'approved', $1, now(), 'leasegate-protect', 'true', NULL),
+		('eks', 'cluster-a', NULL, 'approved', $1, now(), 'leasegate-protect', 'true', '{}')`, e.Admin); err != nil {
+		t.Fatal(err)
+	}
+	n, err := w.ProviderDrift(ctx)
+	if err == nil || n != 1 {
+		t.Fatalf("n = %d, err = %v; want 1 event and the aws error", n, err)
+	}
+	if got := err.Error(); got != "reconcile aws/111122223333: aws down" {
+		t.Fatalf("err = %q", got)
+	}
+	if c := e.Count(`SELECT count(*) FROM drift_events WHERE provider = 'eks' AND edge_key = 'cluster-a' AND kind = $1`,
+		jobs.DriftScopeNotInspected); c != 1 {
+		t.Fatalf("%d eks SCOPE_NOT_INSPECTED events", c)
 	}
 }
 

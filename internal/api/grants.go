@@ -108,17 +108,17 @@ func (s *server) getGrant(w http.ResponseWriter, r *http.Request, p session.Prin
 
 // residual discloses the STS/propagation exposure left after a verified
 // revoke (IAM-005, T-08): from the rebuilt review, else the 12 h worst case.
-// Once the grant was active the live review no longer bounds what was
-// issued (a role's MaxSessionDuration or a policy's sts:AssumeRole may have
-// been reduced since, Codex P2 M1), so it is the bound the worker persisted
-// from the approved review before activation (frozen since), or the 12 h STS
-// maximum for a grant without one. until is revoke_verified_at + max_seconds
-// once the revoke is verified.
+// Once the grant was active neither the live review nor the snapshot bounds
+// issued STS sessions: a role's MaxSessionDuration may have been raised or
+// lowered while it was active (Codex P2 M1, polish H), so it is the 12 h STS
+// maximum. Only a persisted PROPAGATION bound (the approved, frozen policy
+// allows no sts:AssumeRole) is kept. until is revoke_verified_at +
+// max_seconds once the revoke is verified.
 func (s *server) residual(ctx context.Context, req db.Request, g db.Grant) *residualView {
 	res := worstResidual
 	if g.ActivatedAt != nil {
 		res = activeResidual
-		if g.ResidualKind != nil && g.ResidualMaxSeconds != nil {
+		if g.ResidualKind != nil && *g.ResidualKind == iampolicy.ResidualPropagation && g.ResidualMaxSeconds != nil {
 			res = iampolicy.Residual{Kind: *g.ResidualKind, MaxSeconds: *g.ResidualMaxSeconds, Note: persistedResidualNote}
 		}
 	} else if rv, err := s.requestReview(ctx, db.New(s.d.Store.Pool), req); err == nil {

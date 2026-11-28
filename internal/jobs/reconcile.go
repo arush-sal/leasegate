@@ -292,6 +292,7 @@ func (w *Worker) ProviderDrift(ctx context.Context) (int, error) {
 	for _, s := range scopes {
 		p := w.Providers[domain.ProviderKind(s.Provider)]
 		var diffs []providers.Difference
+		var err error // scope-local: a previous scope's failure must not leak into this one
 		if p == nil {
 			skipped++
 			w.log().Error("approved scope not inspected: provider adapter not enabled", "provider", s.Provider, "scope", s.ScopeKey)
