@@ -13,7 +13,9 @@ const scripts = resolve(process.cwd(), '../../scripts');
 const run = (script: string, ...args: string[]) => execFileSync(resolve(scripts, script), args, { encoding: 'utf8' });
 
 async function submit(page: Page) {
-  await page.getByLabel('Duration (seconds)', { exact: true }).fill('10');
+  // DurationInput takes minutes or hours; 10 seconds keeps the grant short enough to watch it expire.
+  await page.getByLabel('Duration unit', { exact: true }).selectOption('minutes');
+  await page.getByLabel('Duration', { exact: true }).fill(String(10 / 60));
   await page.getByLabel('Reason', { exact: true }).fill(uniqueReason());
   await page.getByRole('button', { name: 'Submit request', exact: true }).click();
   await page.waitForURL(/\/requests\/(?!new)[^/?#]+$/);
