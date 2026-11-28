@@ -318,7 +318,7 @@ type mockRequestable struct {
 // mock:resource/<email local part>-dev and its edges mock:edge/<principal name>:<target>, as tests/fixtures/dev/seed.sql
 // names them. ponytail: a naming convention, not an identity mapping; the mock provider never runs in production.
 func (s *server) mockRequestables(w http.ResponseWriter, r *http.Request, p session.Principal) error {
-	if s.d.ProvidersMode != "mock" {
+	if s.d.ProvidersMode != "mock" && s.d.ProvidersMode != "fake" { // fake mode keeps the mock provider
 		return errf(http.StatusNotFound, domain.ErrCodeNotFound, "mock provider not enabled")
 	}
 	ben, err := readBeneficiary(r, p)

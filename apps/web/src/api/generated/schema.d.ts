@@ -805,7 +805,7 @@ export interface components {
             /** @enum {string} */
             env: "dev" | "staging" | "production";
             /** @enum {string} */
-            providers_mode: "mock" | "none";
+            providers_mode: "mock" | "fake" | "none";
         };
         MockRequestable: {
             /** @description Send as POST /requests edge_key. */

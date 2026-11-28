@@ -23,6 +23,7 @@ import (
 	"github.com/arush-sal/leasegate/internal/auth/session"
 	"github.com/arush-sal/leasegate/internal/channels"
 	"github.com/arush-sal/leasegate/internal/config"
+	"github.com/arush-sal/leasegate/internal/devfakes"
 	"github.com/arush-sal/leasegate/internal/guard"
 	"github.com/arush-sal/leasegate/internal/httpserver"
 	"github.com/arush-sal/leasegate/internal/jobs"
@@ -85,6 +86,13 @@ func serve(args []string, stdout, stderr io.Writer) int {
 	catalog, err := api.LoadCatalog(policies.Bundle)
 	if err != nil {
 		return fail(err)
+	}
+	if cfg.Providers.Mode == config.ProvidersFake {
+		dev, err := api.LoadCatalog(devfakes.CatalogFS)
+		if err != nil {
+			return fail(err)
+		}
+		catalog = append(catalog, dev...)
 	}
 	ins, err := jobs.NewInsertClient(store.Pool)
 	if err != nil {

@@ -124,7 +124,7 @@ export function NewRequestPage() {
   const githubReady = useCallback(() => setGithubCallback(false), []);
   // GitHubLink removes callback parameters after completion; retain the selected provider.
   const [callbackProvider, setCallbackProvider] = useState(params.get('github_link') === 'callback');
-  const available = providers.filter(p => p.key !== 'mock' || meta?.providers_mode === 'mock');
+  const available = providers.filter(p => p.key !== 'mock' || meta?.providers_mode === 'mock' || meta?.providers_mode === 'fake');
   const provider = callbackProvider ? 'github' : params.get('provider');
   const selected = available.find(p => p.key === provider);
   const done = (id?: string) => { toast({ title: 'Request submitted', description: 'It needs approval before access is granted.' }); navigate(id ? `/requests/${id}` : '/requests'); };

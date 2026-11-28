@@ -1,0 +1,22 @@
+{
+  "catalog": {
+    "items": [
+      {
+        "id": "dev-oncall",
+        "provider": "aws",
+        "title": "Oncall group (dev fakes)",
+        "description": "Membership of the fake dev account's Oncall group (no policies: approvable from Slack). DEV ONLY.",
+        "target_key": "aws/111122223333/iam/group/Oncall",
+        "entitlement": {"kind": "iam_group_member", "permission": "member"}
+      },
+      {
+        "id": "dev-readonly",
+        "provider": "aws",
+        "title": "DevReadOnly policy (dev fakes)",
+        "description": "The fake dev account's DevReadOnly managed policy on your IAM user. DEV ONLY.",
+        "target_key": "aws/111122223333/iam/policy/arn:aws:iam::111122223333:policy/DevReadOnly",
+        "entitlement": {"kind": "iam_user_policy", "permission": "attach"}
+      }
+    ]
+  }
+}

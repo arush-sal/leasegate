@@ -54,7 +54,7 @@ Local mock environment, no cloud credentials (needs Docker, Go and Node):
 
 ```sh
 make setup
-make dev     # PostgreSQL 18.7 and Dex in Docker, migrate, seed, API + worker (mock), Vite dev server
+make dev     # PostgreSQL 18.7, Dex, Mailpit in Docker, migrate, seed, API + worker (fake AWS/EKS/GitHub), Vite dev server
 ```
 
 Open `http://localhost:5173`, choose **Sign in with SSO** and log in as `alice@example.com` (requester, approver, admin),
