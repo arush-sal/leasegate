@@ -19,7 +19,9 @@ export async function loginAs(page: Page, user: User, path = '/') {
   const account = page.getByRole('region', { name: 'Account' }).filter({ hasText: email(user) });
   const grant = page.getByRole('button', { name: /^(grant access|approve|accept)$/i });
   await expect(account.or(grant).first()).toBeVisible();
-  if (await grant.isVisible()) await grant.click();
+  // Only Dex's consent screen: a deep link to /approvals/:id lands on a page with its own "Approve" button.
+  const onDex = process.env.E2E_DEX_ISSUER && new URL(page.url()).origin === new URL(process.env.E2E_DEX_ISSUER).origin;
+  if (onDex && await grant.isVisible()) await grant.click();
   await expect(account).toContainText(email(user));
 }
 // GET from inside the page (browser cookies, DNS mapping and CA trust), not Playwright's Node-side request client.
