@@ -20,7 +20,7 @@ Exactly the third-party actions the workflows use, including nested ones (no unu
 | `aquasecurity/trivy-action@*` | `security.yml` | filesystem scan |
 | `aquasecurity/setup-trivy@*` | nested in `trivy-action` | composite action; its `actions/cache` and `actions/checkout` are GitHub-owned |
 | `zizmorcore/zizmor-action@*` | `security.yml` | `advanced-security: false`, so its nested `upload-sarif` (GitHub-owned) does not run |
-| `sigstore/cosign-installer@*` | `release.yml` | installs pinned cosign; no nested actions |
+| `sigstore/cosign-installer@*` | `release.yml`, `build.yml` | installs pinned cosign; no nested actions |
 
 GitHub-owned actions in use (no entry needed): `actions/checkout`, `actions/setup-go`, `actions/setup-node`,
 `actions/upload-artifact`, `actions/upload-pages-artifact`, `actions/deploy-pages`, `actions/attest-build-provenance`
