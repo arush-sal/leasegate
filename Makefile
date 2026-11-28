@@ -28,8 +28,8 @@ export POLICY_DIGEST
 export PATH := $(CURDIR)/tools/goreleaser/bin:$(PATH)
 
 # Node comes from .nvmrc via nvm when available; CI uses actions/setup-node instead. Either way the active node must
-# equal .nvmrc or the recipe fails (no silent fallback to whatever node is on PATH).
-NVM := { [ ! -s "$${NVM_DIR:-$$HOME/.nvm}/nvm.sh" ] || { . "$${NVM_DIR:-$$HOME/.nvm}/nvm.sh" >/dev/null 2>&1 && nvm use >/dev/null 2>&1; }; } \
+# equal .nvmrc or the recipe fails (no silent fallback to whatever node is on PATH). A failed `nvm use` (e.g. version not installed in the runner image nvm) is not fatal: the version check below is the gate.
+NVM := { [ ! -s "$${NVM_DIR:-$$HOME/.nvm}/nvm.sh" ] || { . "$${NVM_DIR:-$$HOME/.nvm}/nvm.sh" >/dev/null 2>&1 && nvm use >/dev/null 2>&1 || true; }; } \
 	&& [ "$$(node --version)" = "v$$(tr -d '[:space:]' < .nvmrc)" ] \
 	|| { echo "node $$(node --version 2>&1) != v$$(tr -d '[:space:]' < .nvmrc) (.nvmrc); run nvm install/use" >&2; exit 1; };
 
