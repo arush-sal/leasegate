@@ -62,7 +62,8 @@ jobs:
           - name: application
             path: .
             scanners: vuln,secret,misconfig
-            skip-dirs: .git,node_modules
+            # tests/kind: throwaway kind-cluster fixtures (Dex, Postgres, PKI), never shipped.
+            skip-dirs: .git,node_modules,tests/kind
             config: trivy.yaml
           - name: github-actions
             path: .github/workflows
