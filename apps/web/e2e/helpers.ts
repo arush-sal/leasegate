@@ -5,8 +5,8 @@ export function email(user: User) {
   const users = (process.env.E2E_USERS ?? '').split(/[\s,]+/);
   return users.find(value => value.startsWith(`${user}@`)) ?? `${user}@example.com`;
 }
-export async function loginAs(page: Page, user: User) {
-  await page.goto('/');
+export async function loginAs(page: Page, user: User, path = '/') {
+  await page.goto(path);
   await page.getByRole('link', { name: 'Sign in with SSO' }).click();
   // Dex can render a connector chooser or skip directly to its local form.
   const login = page.locator('input[name="login"]');
@@ -35,7 +35,8 @@ export const uniqueReason = () => `e2e-${crypto.randomUUID().slice(0, 8)}`;
 export async function newRequest(page: Page, duration = 120) {
   await page.goto('/requests/new?provider=mock');
   await page.getByRole('radio', { name: /dev-readers/ }).click();
-  await page.getByLabel('Duration (seconds)', { exact: true }).fill(String(duration));
+  await page.getByLabel('Duration unit', { exact: true }).selectOption('minutes');
+  await page.getByLabel('Duration', { exact: true }).fill(String(duration / 60));
   await page.getByLabel('Reason', { exact: true }).fill(uniqueReason());
   await page.getByRole('button', { name: 'Submit request', exact: true }).click();
   // A successful submission opens the new request's detail page.

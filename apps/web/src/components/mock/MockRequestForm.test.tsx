@@ -34,7 +34,7 @@ it('duration presets update the labelled input and the live summary without subm
   render(<MockRequestForm csrf="tok" onDone={() => {}} />);
   fireEvent.click(await screen.findByRole('radio', { name: /dev-readers/ }));
   fireEvent.click(screen.getByRole('button', { name: '15m' }));
-  expect(screen.getByLabelText('Duration (seconds)')).toHaveValue(900);
+  expect(screen.getByLabelText('Duration')).toHaveValue(15);
   expect(screen.getByText('Requested access: 15m. Choose the shortest time you need.')).toBeInTheDocument();
   expect(screen.getByText(item.edge_key)).toBeInTheDocument();
   expect(posted(f, 'POST /api/v1/requests')).toBeUndefined();

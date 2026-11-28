@@ -1,4 +1,5 @@
 import { useMe, useRoles } from "@/app/session";
+import { EmergencyGrant } from "@/components/admin/EmergencyGrant";
 import { DriftEvents } from "@/components/admin/DriftEvents";
 import { EksClusters } from "@/components/admin/EksClusters";
 import { GitHubOrgs } from "@/components/admin/GitHubOrgs";
@@ -18,6 +19,7 @@ export function AdminPage() {
   const sections = [
     { path: '', title: 'Protected resources', description: 'Protection evidence and resource selection decisions.', content: <ProtectedResources /> },
     ...(admin ? [
+      { path: 'emergency', title: 'Emergency grants', description: 'Issue time-limited emergency access for a beneficiary.', content: <EmergencyGrant csrf={csrf} /> },
       { path: 'config', title: 'Config', description: 'Read-only runtime configuration and delivery channels.', content: <Config /> },
       { path: 'scopes', title: 'Scopes', description: 'Register AWS accounts and their protection tags.', content: <Scopes csrf={csrf} /> },
       { path: 'eks', title: 'EKS clusters', description: 'Manage cluster registration and access allowlists.', content: <EksClusters csrf={csrf} /> },

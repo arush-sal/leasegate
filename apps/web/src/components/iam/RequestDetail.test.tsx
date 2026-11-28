@@ -96,11 +96,11 @@ it("approval deadline counts down and, once passed, disables decisions", async (
 it("approval duration rejects an increase and sends a shorter integer", async () => {
   const f = stub({ "GET /api/v1/requests/r1": json(200, mock), "POST /api/v1/requests/r1/approve": json(202, {}) });
   render(<RequestDetail id="r1" csrf="c" canApprove onBack={() => {}} />);
-  const input = await screen.findByLabelText("Approved duration (seconds)");
-  fireEvent.change(input, { target: { value: "21601" } });
+  const input = await screen.findByLabelText("Approved duration");
+  fireEvent.change(input, { target: { value: "7" } });
   expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled();
   expect(input).toHaveAttribute("aria-invalid", "true");
-  fireEvent.change(input, { target: { value: "3600" } });
+  fireEvent.change(input, { target: { value: "1" } });
   expect(screen.getByText(/Grants 1h/)).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Approve" }));
   await waitFor(() => expect(posted(f, "POST /api/v1/requests/r1/approve")!.body).toEqual({ version: 2, approved_duration_seconds: 3600 }));
@@ -133,4 +133,17 @@ it("admins see the audit trail as the activity timeline", async () => {
   render(<RequestDetail id="r1" csrf="c" canApprove onBack={() => {}} showAudit />);
   expect(await screen.findByText("Request created")).toBeInTheDocument();
   expect(f.mock.calls.some(([u]) => u.includes("entity_type=request") && u.includes("entity_id=r1"))).toBe(true);
+});
+
+it.each([true, false])('displays identity emails when available: %s', async emails => {
+  stub({ 'GET /api/v1/requests/r1': json(200, { ...mock,
+    requester_id: '12345678-1234-1234', beneficiary_id: '87654321-1234-1234',
+    requester_email: emails ? 'requester@example.com' : undefined,
+    beneficiary_email: emails ? 'beneficiary@example.com' : undefined,
+    approval: { approver_id: '11223344-1234-1234', approver_email: emails ? 'approver@example.com' : undefined },
+  }) });
+  render(<RequestDetail id="r1" csrf="c" canApprove={false} onBack={() => {}} />);
+  expect(await screen.findByText(emails ? 'requester@example.com' : '12345678...')).toBeInTheDocument();
+  expect(screen.getByText(emails ? 'beneficiary@example.com' : '87654321...')).toBeInTheDocument();
+  expect(screen.getByText(emails ? 'approver@example.com' : '11223344...')).toBeInTheDocument();
 });

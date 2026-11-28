@@ -6,7 +6,7 @@ import { Card } from '../ui/card';
 import { Button } from '../ui/button';
 import { Field } from '../ui/label';
 import { Input } from '../ui/input';
-import { CopyId } from '../ui/copy-id';
+import { IdentityLabel } from '../ui/identity-label';
 import { Badge } from '../ui/badge';
 import { RelativeTime } from '../ui/relative-time';
 import { EmptyState } from '../ui/empty-state';
@@ -33,7 +33,7 @@ export function Audit() {
     </Card>
     <div className="flex flex-wrap justify-end gap-2">{(['csv', 'json'] as const).map(format => <Button key={format} variant="outline" disabled={p.loading || !p.page} onClick={() => download(format)}><Download aria-hidden />Export {format.toUpperCase()}</Button>)}</div>
     <Card className="overflow-hidden"><PageState {...p} label="Loading audit events...">{rows.length ? <Table><TableHeader><TableRow>{['When', 'Actor', 'Action', 'Reason'].map(h => <TableHead key={h}>{h}</TableHead>)}</TableRow></TableHeader><TableBody>{rows.map(e => <TableRow key={e.id}>
-      <TableCell><RelativeTime value={e.occurred_at} /></TableCell><TableCell><CopyId value={e.actor_id ?? ''} short label="actor ID" /></TableCell><TableCell><Badge>{e.action}</Badge></TableCell><TableCell className="max-w-64 truncate text-muted-foreground" title={e.reason ?? ''}>{e.reason}</TableCell>
+      <TableCell><RelativeTime value={e.occurred_at} /></TableCell><TableCell><IdentityLabel id={e.actor_id} email={e.actor_email} label="actor" /></TableCell><TableCell><Badge>{e.action}</Badge></TableCell><TableCell className="max-w-64 truncate text-muted-foreground" title={e.reason ?? ''}>{e.reason}</TableCell>
     </TableRow>)}</TableBody></Table> : <div className="p-5"><EmptyState icon={ScrollText} title="No matching events on this page." /></div>}</PageState></Card>
     <Pager {...p} />
   </section>;

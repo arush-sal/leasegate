@@ -250,15 +250,15 @@ func TestCallbackExpiredAuthRequest(t *testing.T) {
 
 func TestReturnToOnlyRelative(t *testing.T) {
 	for in, want := range map[string]string{"": "/", "/requests": "/requests", "//evil.com": "/", "https://evil.com": "/",
-		"/\\evil.com": "/", "evil": "/", "/a?b=c": "/a?b=c", "/\r\nX: y": "/"} {
+		"/\\evil.com": "/", "evil": "/", "/a?b=c": "/a?b=c", "/approvals/abc?tab=review": "/approvals/abc?tab=review", "/\r\nX: y": "/"} {
 		if got := safeReturnTo(in); got != want {
 			t.Errorf("safeReturnTo(%q) = %q, want %q", in, got, want)
 		}
 	}
 	e := newEnv(t, nil)
-	pre, state := e.loginStart("/auth/login?return_to=/requests")
+	pre, state := e.loginStart("/auth/login?return_to=%2Fapprovals%2Fabc%3Ftab%3Dreview")
 	w := e.do("GET", "/auth/callback?code=x&state="+state, []*http.Cookie{pre}, nil)
-	if w.Header().Get("Location") != "/requests" {
+	if w.Header().Get("Location") != "/approvals/abc?tab=review" {
 		t.Errorf("Location = %q", w.Header().Get("Location"))
 	}
 }

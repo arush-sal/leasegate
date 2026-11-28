@@ -20,7 +20,7 @@ export function GrantsPage() {
   return (
     <>
       <PageHeader title="Grants" description="Access that was approved, with its verified state and expiry." />
-      <Grants csrf={me.csrf_token} canManage={!roles.auditor} />
+      <Grants csrf={me.csrf_token} canManage={!roles.auditor} admin={roles.admin} />
     </>
   );
 }
@@ -47,7 +47,7 @@ export function GrantDetailPage() {
       <PageHeader title="Grant" actions={<Button variant="outline" size="sm" onClick={() => { setErr(""); void load(); }}><RefreshCw aria-hidden />Refresh grant</Button>} eyebrow={<span className="inline-flex items-center gap-1"><Link to="/grants">All grants</Link><ChevronRight aria-hidden className="size-3" />Detail</span>} />
       {err ? <Alert tone="danger" role="alert" title="Could not load this grant.">{err}</Alert> : !grant ? <Card className="p-5"><SkeletonRows rows={4} label="Loading grant..." /></Card> : (
         <div className="space-y-5">
-          <ul><GrantItem g={grant} csrf={me.csrf_token} canManage={!roles.auditor} refresh={async () => { await load(); }} detail /></ul>
+          <ul><GrantItem g={grant} csrf={me.csrf_token} canManage={!roles.auditor} admin={roles.admin} refresh={async () => { await load(); }} detail /></ul>
           {!!audit?.length && (
             <Card>
               <CardHeader><CardTitle>Audit trail</CardTitle><CardDescription>Every recorded change to this grant, oldest first.</CardDescription></CardHeader>

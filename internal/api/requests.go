@@ -390,7 +390,11 @@ func (s *server) listRequests(w http.ResponseWriter, r *http.Request, p session.
 	if err != nil {
 		return err
 	}
-	writeJSON(w, http.StatusOK, newPage(rows, limit, viewRequest, func(r db.Request) uuid.UUID { return r.ID }))
+	page := newPage(rows, limit, viewRequest, func(r db.Request) uuid.UUID { return r.ID })
+	if err := enrichIdentityEmails(r.Context(), db.New(s.d.Store.Pool), page.Items, nil, nil); err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, page)
 	return nil
 }
 
@@ -438,7 +442,11 @@ func (s *server) getRequest(w http.ResponseWriter, r *http.Request, p session.Pr
 		}
 		v.GitHubReview = &rv
 	}
-	writeJSON(w, http.StatusOK, v)
+	views := []requestView{v}
+	if err := enrichIdentityEmails(ctx, q, views, nil, nil); err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, views[0])
 	return nil
 }
 
