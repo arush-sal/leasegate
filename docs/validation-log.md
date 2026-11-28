@@ -226,3 +226,18 @@ Source: `cp3` at `4163a45` (Codex fixes), in the `cp3` worktree. One run. No AWS
 
 `dist/leasegate version`: commit `4163a45`, policy
 `sha256:639333baabf80be2ca2480a60b27ff61fbfe0f55e2ec046bb55e10a091f6f7e7`, `ui=embedded`.
+
+## 2026-11-29 Polish run
+
+Source: `polish` at `7dafc57` (Codex fixes), then `22f0cfb` (e2e helper fix), in the `polish` worktree. No AWS,
+GitHub, Slack, Jira or SMTP call. The `make dev` stack was not touched.
+
+| Command | Exit |
+|---|---|
+| `make check-generated` | 0 (first attempt 2: fresh worktree without `node_modules`, then `make setup`) |
+| `make lint` | 0 (0 again at `22f0cfb`) |
+| `make test` | 0 |
+| `make test-integration` | 0 |
+| `make test-e2e` | 2 at `7dafc57` (vite SSO deep link: helper clicked **Approve**); 0 at `22f0cfb`, 39 passed, 1 skipped |
+| `make security` | 0 |
+| `make build` | 0 |
