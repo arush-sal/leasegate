@@ -7,6 +7,11 @@ weight: 7
 
 A provider changes out of band, or `LeaseGateDriftOpen` fires (`leasegate_drift_events > 0` for 1h).
 
+`LeaseGateReconcileScopesSkipped` (`leasegate_reconcile_scopes_skipped > 0` for 10m) means the worker's periodic scan
+could not read an approved scope because its provider adapter is not enabled on the worker. Each such scope is also an
+OPEN drift event of kind `SCOPE_NOT_INSPECTED` (`edge_key` = the scope key). Enable the adapter (or revoke the scope),
+confirm the gauge returns to 0, then review the event like any other finding.
+
 ## Preconditions
 
 Have audit-read access and an admin reviewer for disposition. Preserve provider read access and incident/change evidence.

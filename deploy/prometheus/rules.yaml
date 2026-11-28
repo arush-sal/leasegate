@@ -52,3 +52,11 @@ groups:
         annotations:
           summary: "{{ $value }} external change(s) await review."
           runbook: docs/content/docs/runbooks/drift-review.md
+      # Worker-set gauge (the api exports 0): approved scopes the last drift scan could not read (adapter not enabled).
+      - alert: LeaseGateReconcileScopesSkipped
+        expr: max(leasegate_reconcile_scopes_skipped) > 0
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $value }} approved scope(s) not inspected by the drift scan: enable their provider adapters."
+          runbook: docs/content/docs/runbooks/drift-review.md
