@@ -32,6 +32,15 @@ const (
 	EnvProduction = "production"
 )
 
+// Provider modes (LEASEGATE_PROVIDERS_MODE).
+const (
+	ProvidersNone = "none"
+	ProvidersMock = "mock" // the mock provider (dev and staging)
+	// ProvidersFake adds in-process AWS IAM, EKS and GitHub fakes seeded with
+	// dev fixtures (internal/devfakes) to the mock provider; dev only.
+	ProvidersFake = "fake"
+)
+
 const minPseudonymKey = 32
 
 // Config is the whole process configuration.
@@ -73,7 +82,7 @@ type Config struct {
 		MaxAttempts      int
 	}
 	Providers struct {
-		Mode          string // "mock" (dev only) or "none"
+		Mode          string // ProvidersMock (not production), ProvidersFake (dev only) or ProvidersNone
 		MockStatePath string
 		// AWS is the IAM provider for one account. Credentials come from the
 		// SDK default chain at runtime, never from LeaseGate configuration.
@@ -163,7 +172,7 @@ func defaults() Config {
 	c.Jobs.JobTimeout, c.Jobs.RescueAfter, c.Jobs.VerifyTimeout = time.Minute, 2*time.Minute, 5*time.Minute
 	c.Jobs.DiscardedRetention, c.Jobs.MaxWorkers = 30*24*time.Hour, 10
 	c.Outbox.PollEvery, c.Outbox.Lease, c.Outbox.MaxAttempts = time.Second, 30*time.Second, 10
-	c.Providers.Mode = "mock"
+	c.Providers.Mode = ProvidersMock
 	c.RateLimit.WritesPerActorPerMinute = 30
 	c.Approval.Timeout, c.Approval.ReminderEvery = 24*time.Hour, 4*time.Hour
 	c.Emergency.MaxPerDay = 3
@@ -325,10 +334,12 @@ func (c Config) validate() []error {
 		bad("SESSION_ABSOLUTE_TTL", "must not be below LEASEGATE_SESSION_IDLE_TTL")
 	}
 	switch {
-	case c.Providers.Mode != "mock" && c.Providers.Mode != "none":
-		bad("PROVIDERS_MODE", `must be "mock" or "none"`)
-	case prod && c.Providers.Mode == "mock":
+	case c.Providers.Mode != ProvidersMock && c.Providers.Mode != ProvidersFake && c.Providers.Mode != ProvidersNone:
+		bad("PROVIDERS_MODE", `must be "mock", "fake" or "none"`)
+	case prod && c.Providers.Mode == ProvidersMock:
 		bad("PROVIDERS_MODE", "mock provider is not allowed in production")
+	case c.Env != EnvDev && c.Providers.Mode == ProvidersFake:
+		bad("PROVIDERS_MODE", "fake providers are dev only")
 	}
 	errs = append(errs, c.validateAWS()...)
 	errs = append(errs, c.validateEKS()...)

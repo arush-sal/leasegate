@@ -206,7 +206,7 @@ components:
       required: [env, providers_mode]
       properties:
         env: {type: string, enum: [dev, staging, production]}
-        providers_mode: {type: string, enum: [mock, none]}
+        providers_mode: {type: string, enum: [mock, fake, none]}
     MockRequestable:
       type: object
       additionalProperties: false

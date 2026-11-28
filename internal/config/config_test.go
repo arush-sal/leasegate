@@ -331,3 +331,25 @@ func TestStagingEnv(t *testing.T) {
 		}
 	}
 }
+
+// TestFakeProvidersMode: the in-process provider fakes (make dev) run only with LEASEGATE_ENV=dev.
+func TestFakeProvidersMode(t *testing.T) {
+	e := dev()
+	e["LEASEGATE_PROVIDERS_MODE"] = "fake"
+	c, err := config.Load(env(e))
+	if err != nil || c.Providers.Mode != config.ProvidersFake {
+		t.Fatalf("dev fake: mode %q err %v", c.Providers.Mode, err)
+	}
+	for _, envName := range []string{"staging", "production"} {
+		e := map[string]string{"LEASEGATE_ENV": envName, "LEASEGATE_DATABASE_URL": "postgres://lg@db/lg",
+			"LEASEGATE_PUBLIC_URL": "https://leasegate.test", "LEASEGATE_PROVIDERS_MODE": "fake",
+			"LEASEGATE_SESSION_AUDIT_PSEUDONYM_KEY": "0123456789abcdef0123456789abcdef"}
+		if _, err := config.Load(env(e)); err == nil || !strings.Contains(err.Error(), "LEASEGATE_PROVIDERS_MODE") {
+			t.Errorf("%s accepted fake providers: %v", envName, err)
+		}
+	}
+	e["LEASEGATE_PROVIDERS_MODE"] = "real"
+	if _, err := config.Load(env(e)); err == nil || !strings.Contains(err.Error(), "LEASEGATE_PROVIDERS_MODE") {
+		t.Errorf("unknown mode accepted: %v", err)
+	}
+}

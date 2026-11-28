@@ -36,8 +36,8 @@ func doctor(_ []string, stdout, _ io.Writer) int {
 	if err != nil {
 		return 1
 	}
-	if cfg.Env == config.EnvProduction && cfg.Providers.Mode == "mock" { // config already refuses; belt and braces
-		report("providers", errors.New("mock provider in production"))
+	if cfg.Env == config.EnvProduction && cfg.Providers.Mode != config.ProvidersNone { // config already refuses; belt and braces
+		report("providers", errors.New("mock or fake providers in production"))
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()

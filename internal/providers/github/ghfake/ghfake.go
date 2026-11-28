@@ -97,17 +97,27 @@ type Fake struct {
 // New starts a fake with a fresh App key; the server stops on t cleanup.
 func New(t testing.TB) *Fake {
 	t.Helper()
-	k, err := rsa.GenerateKey(rand.Reader, 2048)
+	f, stop, err := Start()
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &Fake{Key: k, s: State{Installs: map[int64]int64{}, Orgs: map[int64]*Org{}, Users: map[int64]string{},
+	t.Cleanup(stop)
+	return f
+}
+
+// Start serves a fake with a fresh App key on a loopback port (dev fakes);
+// stop closes the server. Ids are deterministic for the same Add* sequence.
+func Start() (f *Fake, stop func(), err error) {
+	k, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		return nil, nil, err
+	}
+	f = &Fake{Key: k, s: State{Installs: map[int64]int64{}, Orgs: map[int64]*Org{}, Users: map[int64]string{},
 		Repos: map[int64]*Repo{}, Teams: map[int64]*Team{}, Deny: map[string]int{}, Fail: map[string]int{},
 		tokens: map[string]int64{}, next: 1000}}
 	srv := httptest.NewServer(f.routes())
-	t.Cleanup(srv.Close)
 	f.URL = srv.URL
-	return f
+	return f, srv.Close, nil
 }
 
 // Mutate runs fn on the state under the lock (out-of-band changes).
