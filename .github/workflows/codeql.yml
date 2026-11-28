@@ -20,11 +20,15 @@ concurrency:
 jobs:
   analyze:
     name: analyze (${{ matrix.language }})
-    # Fork PRs cannot get security-events: write.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    # Fork PRs cannot get security-events: write. Code scanning on a private repository needs GitHub Code Security,
+    # so the job runs only when the repository variable CODEQL_ENABLED is 'true' (set it once the repo is public).
+    if: >-
+      vars.CODEQL_ENABLED == 'true' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
+      actions: read # private repositories: the analyze step reads the workflow run
       contents: read
       security-events: write
     strategy:

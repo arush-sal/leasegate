@@ -1,6 +1,6 @@
 # GitHub Actions allow-list
 
-Repository Actions policy (applied by the owner when the repository exists; nothing here has been applied, there is no remote):
+Repository Actions policy, applied to `arush-sal/leasegate` on 2026-11-29 (`docs/phase-reports/repo-bringup.md`):
 
 | Setting | Value |
 |---|---|
@@ -12,19 +12,15 @@ Repository Actions policy (applied by the owner when the repository exists; noth
 
 ## Third-party allow-list (patterns)
 
-Exactly the eight reference patterns (`docs/reference-comparison.md` section 3), including the one nested action.
+Exactly the third-party actions the workflows use, including nested ones (no unused parity entries).
 `scripts/lint-workflows.sh` fails if a workflow uses a third-party action whose pattern is not listed here.
 
 | Pattern | Used by | Notes |
 |---|---|---|
 | `aquasecurity/trivy-action@*` | `security.yml` | filesystem scan |
-| `aquasecurity/setup-trivy@*` | nested in `trivy-action` | composite action; `actions/cache` inside it is GitHub-owned |
+| `aquasecurity/setup-trivy@*` | nested in `trivy-action` | composite action; its `actions/cache` and `actions/checkout` are GitHub-owned |
 | `zizmorcore/zizmor-action@*` | `security.yml` | `advanced-security: false`, so its nested `upload-sarif` (GitHub-owned) does not run |
-| `sigstore/cosign-installer@*` | `release.yml` | installs pinned cosign |
-| `golangci/golangci-lint-action@*` | unused | golangci-lint runs through `make lint` (go tool); kept for parity |
-| `goreleaser/goreleaser-action@*` | unused | GoReleaser runs as a pinned Go tool; kept for parity |
-| `anchore/sbom-action/download-syft@*` | unused | syft is the `tools/go.mod` pin via `tools/goreleaser/bin/syft`; kept for parity |
-| `google/osv-scanner-action/osv-scanner-action@*` | unused | `make security` runs the pinned osv-scanner module; kept for parity |
+| `sigstore/cosign-installer@*` | `release.yml` | installs pinned cosign; no nested actions |
 
 GitHub-owned actions in use (no entry needed): `actions/checkout`, `actions/setup-go`, `actions/setup-node`,
 `actions/upload-artifact`, `actions/upload-pages-artifact`, `actions/deploy-pages`, `actions/attest-build-provenance`
@@ -38,15 +34,13 @@ Adding a third-party action means adding its pattern here (and any nested third-
 
 `release.yml` `verify-tag` fails closed unless `.github/release-signing-keys.asc` (ASCII-armored GPG public keys of the
 release signers) exists and `git verify-tag` passes against a keyring containing only those keys. The tag must also be
-annotated and its commit an ancestor of `origin/master`. The owner must commit the key file before the first release;
-it is intentionally absent until then, so the workflow refuses to publish.
+annotated and its commit an ancestor of `origin/master`. The key file holds the owner's release-signing public key (`71C05F21AB93A5C529F38C54219BFC0B338968AB`).
 The key file is the release trust root, so `.github/CODEOWNERS` requires owner review for it. The workflow also rejects a
 signed tag object replayed under another name (embedded tag name must equal the ref) or one not peeling to the pushed SHA.
 
-**Release blocker:** the `actions/download-artifact` pin (v8.0.2, `9000827c...`) has not been verified online.
-Before the first tag, verify that the SHA belongs to the stated tag in the upstream repository (not a fork).
-More generally, before the first release, confirm every pinned SHA belongs to its stated tag (notably `actions/download-artifact` v8.0.2,
-copied from another local repo) by running `zizmor` online (impostor-commit and ref-confusion audits) and record the result here.
+Pins verified online on 2026-11-29: every `uses:` SHA in `.github/workflows` (including `actions/download-artifact`
+v8.0.2 `9000827c...`) resolves to its commented tag in the upstream repository (`gh api repos/<owner>/<repo>/git/refs/tags/<tag>`,
+annotated tags peeled), and the nested pins inside `trivy-action` v0.36.0 were read from its `action.yaml` at the pinned SHA.
 
 The `build` job (read-only, runs `npm ci`) uploads the web bundles; `publish` (the only job with write tokens) downloads
 them and never runs npm. `actions/download-artifact` is GitHub-owned, so it needs no allow-list entry.
