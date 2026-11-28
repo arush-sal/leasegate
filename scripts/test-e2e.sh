@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # `make test-e2e`: a throwaway LeaseGate stack for browser tests. DEV ONLY data (tests/fixtures/dev), never real providers.
-# Compose PostgreSQL 18.7 + Dex under a unique project on random 127.0.0.1 ports (never make dev's ports or project),
-# migrate, seed, then run:
+# Compose PostgreSQL 18.7 + Dex + Mailpit under a unique project on random 127.0.0.1 ports (never make dev's ports or
+# project), migrate, seed, then run (providers LG_DEV_PROVIDERS, default fake as in make dev):
 #   - the embedded binary (UI + API + /auth on one origin)          E2E_BASE_URL
 #   - a second API process behind the Vite dev proxy (make dev path)  E2E_VITE_BASE_URL   (skip with E2E_SKIP_VITE=1)
-#   - one worker with short reconcile/overdue intervals so grants expire within seconds
+#   - one worker with short reconcile/overdue intervals so grants expire within seconds (it seeds the fakes)
 # then the command given as arguments (default: npm --prefix apps/web run e2e) with the E2E_* variables exported.
 # Everything is stopped and removed on exit; the exit status is the command's. Logs: $E2E_STATE_DIR/*.log (kept on
 # failure when E2E_KEEP_LOGS=1 is set). Requires docker, go, node (.nvmrc), python3, curl.
@@ -15,8 +15,9 @@ LG_DEV_STATE="$(mktemp -d "${TMPDIR:-/tmp}/leasegate-e2e.XXXXXX")"
 # shellcheck source=scripts/dev.sh
 source scripts/dev.sh
 state="$LG_DEV_STATE"
-export LG_DEV_DEX_PORT LG_DEV_APP_PORT LG_DEV_WEB_PORT
+export LG_DEV_DEX_PORT LG_DEV_APP_PORT LG_DEV_WEB_PORT LG_DEV_WORKER_METRICS_PORT LG_DEV_SMTP_PORT LG_DEV_MAIL_UI_PORT
 LG_DEV_DEX_PORT="$(free_port)" LG_DEV_APP_PORT="$(free_port)" LG_DEV_WEB_PORT="$(free_port)"
+LG_DEV_WORKER_METRICS_PORT="$(free_port)" LG_DEV_SMTP_PORT="$(free_port)" LG_DEV_MAIL_UI_PORT="$(free_port)"
 vite_app_port="$(free_port)"
 
 pids=()
@@ -49,8 +50,9 @@ serve_on() {
   pids+=($!)
 }
 serve_on "$LG_DEV_APP_PORT" "http://localhost:$LG_DEV_APP_PORT" serve
-LEASEGATE_METRICS_ADDR="127.0.0.1:$(free_port)" "$state/leasegate" worker >"$state/worker.log" 2>&1 & pids+=($!)
+(worker_env; LEASEGATE_METRICS_ADDR="127.0.0.1:$LG_DEV_WORKER_METRICS_PORT" exec "$state/leasegate" worker) >"$state/worker.log" 2>&1 & pids+=($!)
 wait_http "http://127.0.0.1:$LG_DEV_APP_PORT/health/ready"
+wait_http "http://127.0.0.1:$LG_DEV_WORKER_METRICS_PORT/health/ready" # fake mode: seeded before ready
 export E2E_BASE_URL="http://localhost:$LG_DEV_APP_PORT"
 
 if [ "${E2E_SKIP_VITE:-}" != 1 ]; then
@@ -63,8 +65,8 @@ fi
 
 export E2E_DEX_ISSUER="$LEASEGATE_OIDC_ISSUER" E2E_DATABASE_URL="$LEASEGATE_DATABASE_URL" E2E_STATE_DIR="$state"
 export E2E_USERS="alice@example.com,bob@example.com,carol@example.com" E2E_PASSWORD=password
-export E2E_RECONCILE_SECONDS=2
-echo "test-e2e: embedded $E2E_BASE_URL  vite ${E2E_VITE_BASE_URL:-skipped}  dex $E2E_DEX_ISSUER  project $LG_DEV_PROJECT"
+export E2E_RECONCILE_SECONDS=2 E2E_PROVIDERS="$LG_DEV_PROVIDERS" E2E_MAILPIT_URL="http://127.0.0.1:$LG_DEV_MAIL_UI_PORT"
+echo "test-e2e: embedded $E2E_BASE_URL  vite ${E2E_VITE_BASE_URL:-skipped}  dex $E2E_DEX_ISSUER  providers $LG_DEV_PROVIDERS  project $LG_DEV_PROJECT"
 if [ $# -eq 0 ]; then
   # Fetch the pinned Playwright's Chromium on first run (no-op when cached).
   npm --prefix apps/web exec -- playwright install chromium

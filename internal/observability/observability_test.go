@@ -36,8 +36,8 @@ func TestMetricsRegistered(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(fams) != 10 {
-		t.Errorf("%d metric families, want 10", len(fams))
+	if len(fams) != 11 {
+		t.Errorf("%d metric families, want 11", len(fams))
 	}
 	for _, f := range fams {
 		if !strings.HasPrefix(f.GetName(), "leasegate_") {

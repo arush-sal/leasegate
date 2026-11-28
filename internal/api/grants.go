@@ -13,6 +13,7 @@ import (
 	"github.com/arush-sal/leasegate/internal/audit"
 	"github.com/arush-sal/leasegate/internal/auth/session"
 	"github.com/arush-sal/leasegate/internal/domain"
+	"github.com/arush-sal/leasegate/internal/iampolicy"
 	"github.com/arush-sal/leasegate/internal/jobs"
 	"github.com/arush-sal/leasegate/internal/policy"
 	"github.com/arush-sal/leasegate/internal/storage/postgres"
@@ -68,6 +69,9 @@ func (s *server) listGrants(w http.ResponseWriter, r *http.Request, p session.Pr
 			}
 		}
 	}
+	if err := enrichIdentityEmails(r.Context(), q, nil, page.Items, nil); err != nil {
+		return err
+	}
 	writeJSON(w, http.StatusOK, page)
 	return nil
 }
@@ -94,20 +98,29 @@ func (s *server) getGrant(w http.ResponseWriter, r *http.Request, p session.Prin
 			return err
 		}
 	}
-	writeJSON(w, http.StatusOK, v)
+	views := []grantView{v}
+	if err := enrichIdentityEmails(ctx, db.New(s.d.Store.Pool), nil, views, nil); err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, views[0])
 	return nil
 }
 
 // residual discloses the STS/propagation exposure left after a verified
 // revoke (IAM-005, T-08): from the rebuilt review, else the 12 h worst case.
-// Once the grant was active the live review no longer bounds what was
-// issued (a role's MaxSessionDuration or a policy's sts:AssumeRole may have
-// been reduced since), so the 12 h STS maximum is disclosed (Codex P2 M1).
-// until is revoke_verified_at + max_seconds once the revoke is verified.
+// Once the grant was active neither the live review nor the snapshot bounds
+// issued STS sessions: a role's MaxSessionDuration may have been raised or
+// lowered while it was active (Codex P2 M1, polish H), so it is the 12 h STS
+// maximum. Only a persisted PROPAGATION bound (the approved, frozen policy
+// allows no sts:AssumeRole) is kept. until is revoke_verified_at +
+// max_seconds once the revoke is verified.
 func (s *server) residual(ctx context.Context, req db.Request, g db.Grant) *residualView {
 	res := worstResidual
 	if g.ActivatedAt != nil {
 		res = activeResidual
+		if g.ResidualKind != nil && *g.ResidualKind == iampolicy.ResidualPropagation && g.ResidualMaxSeconds != nil {
+			res = iampolicy.Residual{Kind: *g.ResidualKind, MaxSeconds: *g.ResidualMaxSeconds, Note: persistedResidualNote}
+		}
 	} else if rv, err := s.requestReview(ctx, db.New(s.d.Store.Pool), req); err == nil {
 		res = rv.Residual
 	}

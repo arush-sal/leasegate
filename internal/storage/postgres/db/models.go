@@ -132,6 +132,8 @@ type Grant struct {
 	OverdueAt               *time.Time
 	CreatedAt               time.Time
 	UpdatedAt               time.Time
+	ResidualKind            *string
+	ResidualMaxSeconds      *int64
 }
 
 type GrantAssignmentRef struct {

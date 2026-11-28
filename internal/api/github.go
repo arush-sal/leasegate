@@ -15,7 +15,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/arush-sal/leasegate/internal/domain"
+	"github.com/arush-sal/leasegate/internal/guard"
 	"github.com/arush-sal/leasegate/internal/providers/github"
+	"github.com/arush-sal/leasegate/internal/storage/postgres"
 	"github.com/arush-sal/leasegate/internal/storage/postgres/db"
 )
 
@@ -113,7 +115,24 @@ func (s *server) githubCheck(ctx context.Context, q *db.Queries, key string, ent
 		return githubReview{}, outOfScope("GitHub org is not discovered")
 	}
 	f.orgIDs, f.orgMeta = org.ids, org.meta
-	return buildGitHubReview(f, ent)
+	rv, err := buildGitHubReview(f, ent)
+	if err != nil || e.Kind != github.EdgeTeamMember {
+		return rv, err
+	}
+	// TF-001: joining an existing team reaches every repository in its computed scope, not only the requested
+	// ones, so each needs fresh CONFIRMED_NON_TF evidence (the guard only sees the team edge's parents).
+	g, err := guard.New(postgres.NewGuardStore(q), s.d.EvidenceTTL, nil)
+	if err != nil {
+		return githubReview{}, err
+	}
+	keys := make([]string, 0, len(rv.ComputedScope))
+	for _, r := range rv.ComputedScope {
+		keys = append(keys, r.RepoKey)
+	}
+	if err := g.CheckResources(ctx, keys); err != nil {
+		return githubReview{}, err
+	}
+	return rv, nil
 }
 
 // memberIDs returns verified membership evidence. Missing or malformed metadata

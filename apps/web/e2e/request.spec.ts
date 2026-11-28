@@ -84,7 +84,8 @@ for (const action of ['surrender', 'extend'] as const) {
       const row = await grantRow(page, id);
       if (action === 'extend') {
         const reason = uniqueReason();
-        await row.getByLabel('Extension duration (seconds)').fill('120');
+        await row.getByLabel('Extension duration unit').selectOption('minutes');
+        await row.getByLabel('Extension duration', { exact: true }).fill('2');
         await row.getByLabel('Extension reason').fill(reason);
         const posted = page.waitForResponse(r => /\/grants\/[^/]+\/extend$/.test(r.url()) && r.request().method() === 'POST');
         await row.getByRole('button', { name: 'Extend', exact: true }).click();
@@ -107,3 +108,30 @@ for (const action of ['surrender', 'extend'] as const) {
     } finally { await context.close(); }
   });
 }
+
+test('admin confirms revoke with a required reason and refreshes the grant', async ({ page, browser, baseURL }) => {
+  await loginAs(page, 'bob');
+  const id = await newRequest(page, 300);
+  const context = await browser.newContext({ baseURL });
+  try {
+    const alice = await context.newPage();
+    await loginAs(alice, 'alice');
+    await approve(alice, id);
+    const row = await grantRow(page, id);
+    await expect(row.getByRole('button', { name: 'Admin revoke', exact: true })).toHaveCount(0);
+    const request = (await apiGet<{ grant_id: string }>(alice, `/api/v1/requests/${id}`)).body;
+    await alice.goto(`/grants/${request.grant_id}`);
+    await alice.getByRole('button', { name: 'Admin revoke', exact: true }).click();
+    const confirm = alice.getByRole('button', { name: 'Confirm revoke', exact: true });
+    await expect(confirm).toBeDisabled();
+    const reason = uniqueReason();
+    await alice.getByLabel('Revocation reason', { exact: true }).fill(reason);
+    const posted = alice.waitForResponse(r => r.url().endsWith(`/api/v1/admin/grants/${request.grant_id}/revoke`) && r.request().method() === 'POST');
+    await confirm.click();
+    expect((await posted).status()).toBe(202);
+    await expect(alice.getByRole('status')).toContainText('Admin revocation submitted');
+    await expect.poll(async () => (await apiGet<{ state: string }>(alice, `/api/v1/grants/${request.grant_id}`)).body.state, { timeout: 60_000 }).toBe('REVOKED');
+    await alice.getByRole('button', { name: 'Refresh grant', exact: true }).click();
+    await expect(alice.getByRole('listitem', { name: `Grant ${request.grant_id}`, exact: true })).toContainText(reason);
+  } finally { await context.close(); }
+});

@@ -152,6 +152,30 @@ func TestGitHubApprovalRechecksAndInvitationDeadline(t *testing.T) {
 	}
 }
 
+// TF-001: an existing team's join is reviewed against every repository it reaches, not only the requested one:
+// each must be allowlisted at the team's permission and have fresh CONFIRMED_NON_TF evidence (fail closed).
+func TestGitHubTeamReachChecked(t *testing.T) {
+	for _, tc := range []struct {
+		name, sql, code string
+	}{
+		{"extra repo protected", `UPDATE protected_resources SET tag_protected = true WHERE key = $1`, "PROTECTED_TERRAFORM"},
+		{"extra repo without evidence", `DELETE FROM protected_resources WHERE key = $1`, "OWNERSHIP_UNKNOWN"},
+		{"extra repo stale", `UPDATE protected_resources SET observed_at = now() - interval '2 days' WHERE key = $1`, "OWNERSHIP_UNKNOWN"},
+		{"extra repo permission not allowlisted", `UPDATE resources SET metadata = jsonb_set(metadata, '{computed_repos}',
+			'"[{\"repo_id\":5678,\"permission\":\"read\"},{\"repo_id\":9999,\"permission\":\"admin\"}]"') WHERE key = '` + ghTeam + `' AND $1 <> ''`, "OUT_OF_SCOPE"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := githubEnv(t)
+			e.approveGithub()
+			e.exec(tc.sql, ghOther)
+			r := e.as("requester").post("/api/v1/requests", ghBody(ghTeam+"/member/42", github.KindTeamMember, "member", []string{ghRepo}))
+			if r.Code != 403 || r.errCode(t) != tc.code {
+				t.Fatalf("team request %d %s, want 403 %s", r.Code, r.Body, tc.code)
+			}
+		})
+	}
+}
+
 type fakeGitHubLink struct{ err error }
 
 func (fakeGitHubLink) AuthorizeURL(state, challenge string) string {

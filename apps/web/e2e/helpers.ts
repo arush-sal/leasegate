@@ -5,8 +5,8 @@ export function email(user: User) {
   const users = (process.env.E2E_USERS ?? '').split(/[\s,]+/);
   return users.find(value => value.startsWith(`${user}@`)) ?? `${user}@example.com`;
 }
-export async function loginAs(page: Page, user: User) {
-  await page.goto('/');
+export async function loginAs(page: Page, user: User, path = '/') {
+  await page.goto(path);
   await page.getByRole('link', { name: 'Sign in with SSO' }).click();
   // Dex can render a connector chooser or skip directly to its local form.
   const login = page.locator('input[name="login"]');
@@ -19,7 +19,9 @@ export async function loginAs(page: Page, user: User) {
   const account = page.getByRole('region', { name: 'Account' }).filter({ hasText: email(user) });
   const grant = page.getByRole('button', { name: /^(grant access|approve|accept)$/i });
   await expect(account.or(grant).first()).toBeVisible();
-  if (await grant.isVisible()) await grant.click();
+  // Only Dex's consent screen: a deep link to /approvals/:id lands on a page with its own "Approve" button.
+  const onDex = process.env.E2E_DEX_ISSUER && new URL(page.url()).origin === new URL(process.env.E2E_DEX_ISSUER).origin;
+  if (onDex && await grant.isVisible()) await grant.click();
   await expect(account).toContainText(email(user));
 }
 // GET from inside the page (browser cookies, DNS mapping and CA trust), not Playwright's Node-side request client.
@@ -35,7 +37,8 @@ export const uniqueReason = () => `e2e-${crypto.randomUUID().slice(0, 8)}`;
 export async function newRequest(page: Page, duration = 120) {
   await page.goto('/requests/new?provider=mock');
   await page.getByRole('radio', { name: /dev-readers/ }).click();
-  await page.getByLabel('Duration (seconds)', { exact: true }).fill(String(duration));
+  await page.getByLabel('Duration unit', { exact: true }).selectOption('minutes');
+  await page.getByLabel('Duration', { exact: true }).fill(String(duration / 60));
   await page.getByLabel('Reason', { exact: true }).fill(uniqueReason());
   await page.getByRole('button', { name: 'Submit request', exact: true }).click();
   // A successful submission opens the new request's detail page.

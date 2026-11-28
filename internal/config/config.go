@@ -32,6 +32,15 @@ const (
 	EnvProduction = "production"
 )
 
+// Provider modes (LEASEGATE_PROVIDERS_MODE).
+const (
+	ProvidersNone = "none"
+	ProvidersMock = "mock" // the mock provider (dev and staging)
+	// ProvidersFake adds in-process AWS IAM, EKS and GitHub fakes seeded with
+	// dev fixtures (internal/devfakes) to the mock provider; dev only.
+	ProvidersFake = "fake"
+)
+
 const minPseudonymKey = 32
 
 // Config is the whole process configuration.
@@ -40,9 +49,12 @@ type Config struct {
 	DatabaseURL           string
 	PublicURL             *url.URL
 	HTTPAddr, MetricsAddr string
-	LogLevel              slog.Level
-	OIDC                  struct{ Issuer, ClientID, ClientSecret, RedirectURL string }
-	Auth                  struct {
+	// ShutdownTimeout bounds the graceful HTTP drain after SIGTERM. The chart's terminationGracePeriodSeconds
+	// covers preStop sleep + this + headroom, so in-flight requests finish before SIGKILL.
+	ShutdownTimeout time.Duration
+	LogLevel        slog.Level
+	OIDC            struct{ Issuer, ClientID, ClientSecret, RedirectURL string }
+	Auth            struct {
 		AllowedDomains, AllowedConnectors, AllowedUsers, AllowedGroups, AdminUsers, AdminGroups, ApproverUsers,
 		ApproverGroups, AuditorUsers, AuditorGroups, SelfApproveUsers []string
 		AllowAnyDomainUser             bool
@@ -73,7 +85,7 @@ type Config struct {
 		MaxAttempts      int
 	}
 	Providers struct {
-		Mode          string // "mock" (dev only) or "none"
+		Mode          string // ProvidersMock (not production), ProvidersFake (dev only) or ProvidersNone
 		MockStatePath string
 		// AWS is the IAM provider for one account. Credentials come from the
 		// SDK default chain at runtime, never from LeaseGate configuration.
@@ -153,6 +165,7 @@ func defaults() Config {
 	var c Config
 	c.Env = EnvProduction
 	c.HTTPAddr, c.MetricsAddr, c.LogLevel = ":8080", ":9090", slog.LevelInfo
+	c.ShutdownTimeout = 10 * time.Second
 	c.Auth.AllowedConnectors = []string{"google"}
 	c.Auth.GroupCacheTTL, c.Auth.GroupStaleGrace = 5*time.Minute, time.Hour
 	c.Directory.Mode = "google"
@@ -163,7 +176,7 @@ func defaults() Config {
 	c.Jobs.JobTimeout, c.Jobs.RescueAfter, c.Jobs.VerifyTimeout = time.Minute, 2*time.Minute, 5*time.Minute
 	c.Jobs.DiscardedRetention, c.Jobs.MaxWorkers = 30*24*time.Hour, 10
 	c.Outbox.PollEvery, c.Outbox.Lease, c.Outbox.MaxAttempts = time.Second, 30*time.Second, 10
-	c.Providers.Mode = "mock"
+	c.Providers.Mode = ProvidersMock
 	c.RateLimit.WritesPerActorPerMinute = 30
 	c.Approval.Timeout, c.Approval.ReminderEvery = 24*time.Hour, 4*time.Hour
 	c.Emergency.MaxPerDay = 3
@@ -321,14 +334,19 @@ func (c Config) validate() []error {
 	if c.Jobs.JobTimeout >= c.Jobs.RescueAfter {
 		bad("JOBS_JOB_TIMEOUT", "must be below LEASEGATE_JOBS_RESCUE_AFTER")
 	}
+	if c.ShutdownTimeout <= 0 {
+		bad("SHUTDOWN_TIMEOUT", "must be positive")
+	}
 	if c.Session.AbsoluteTTL < c.Session.IdleTTL {
 		bad("SESSION_ABSOLUTE_TTL", "must not be below LEASEGATE_SESSION_IDLE_TTL")
 	}
 	switch {
-	case c.Providers.Mode != "mock" && c.Providers.Mode != "none":
-		bad("PROVIDERS_MODE", `must be "mock" or "none"`)
-	case prod && c.Providers.Mode == "mock":
+	case c.Providers.Mode != ProvidersMock && c.Providers.Mode != ProvidersFake && c.Providers.Mode != ProvidersNone:
+		bad("PROVIDERS_MODE", `must be "mock", "fake" or "none"`)
+	case prod && c.Providers.Mode == ProvidersMock:
 		bad("PROVIDERS_MODE", "mock provider is not allowed in production")
+	case c.Env != EnvDev && c.Providers.Mode == ProvidersFake:
+		bad("PROVIDERS_MODE", "fake providers are dev only")
 	}
 	errs = append(errs, c.validateAWS()...)
 	errs = append(errs, c.validateEKS()...)

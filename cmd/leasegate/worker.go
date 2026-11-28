@@ -23,6 +23,7 @@ import (
 	"github.com/arush-sal/leasegate/internal/channels/jira"
 	"github.com/arush-sal/leasegate/internal/channels/slack"
 	"github.com/arush-sal/leasegate/internal/config"
+	"github.com/arush-sal/leasegate/internal/devfakes"
 	"github.com/arush-sal/leasegate/internal/domain"
 	"github.com/arush-sal/leasegate/internal/guard"
 	"github.com/arush-sal/leasegate/internal/jobs"
@@ -86,10 +87,21 @@ func worker(args []string, _, stderr io.Writer) int {
 		return 1
 	}
 	authz := jobs.PolicyAuthorizer{Store: st, Authz: &policy.Authorizer{Engine: engine, Guard: g, MaxRoleAge: cfg.Policy.MaxRoleAge}}
+	var devFakes *devfakes.Fakes
 	prov, err := providerRegistry(ctx, cfg, db.New(st.Pool))
 	if err != nil {
 		log.Error("providers", "error", err)
 		return 1
+	}
+	if cfg.Providers.Mode == config.ProvidersFake {
+		fakes, err := devfakes.Start()
+		if err != nil {
+			log.Error("dev fakes", "error", err)
+			return 1
+		}
+		defer fakes.Close()
+		fakes.Register(prov, db.New(st.Pool))
+		devFakes = fakes
 	}
 	w := &jobs.Worker{Store: st, Providers: prov,
 		Guard: g, Authorizer: authz, Metrics: metrics, Log: log,
@@ -108,11 +120,20 @@ func worker(args []string, _, stderr io.Writer) int {
 		d.Sinks = append(d.Sinks, jira.NewSink(j.BaseURL, j.APIUser, j.APIToken, j.StatusTracking))
 	}
 
+	mux := http.NewServeMux()
+	if devFakes != nil {
+		// Before readiness: make dev waits for the worker's /health/ready, then everything is requestable.
+		if err := devFakes.Seed(ctx, st.Pool, w, cfg.OIDC.Issuer); err != nil {
+			log.Error("dev fakes seed", "error", err)
+			return 1
+		}
+		mux.Handle("POST /dev/capture/", devfakes.Capture(log)) // the dev Slack/Jira sinks' endpoint
+		log.Warn("DEV ONLY: fake AWS IAM, EKS and GitHub providers (in memory) are active")
+	}
 	health := observability.NewHealth(map[string]observability.Check{
 		"database":   st.Pool.Ping,
 		"migrations": migrationsAtHead(st),
 	})
-	mux := http.NewServeMux()
 	mux.Handle("GET /metrics", observability.MetricsHandler(reg))
 	mux.Handle("GET /health/live", health.Live())
 	mux.Handle("GET /health/ready", health.Ready())
@@ -138,7 +159,7 @@ func worker(args []string, _, stderr io.Writer) int {
 			code = 1
 		}
 	}
-	shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	shutCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
 	defer cancel()
 	if err := srv.Shutdown(shutCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Error("metrics shutdown", "error", err)
@@ -151,7 +172,7 @@ func worker(args []string, _, stderr io.Writer) int {
 // stores them. A custom endpoint is config-validated as dev + loopback only.
 func providerRegistry(ctx context.Context, cfg config.Config, q *db.Queries) (providers.Registry, error) {
 	reg := providers.Registry{}
-	if cfg.Providers.Mode == "mock" {
+	if cfg.Providers.Mode == config.ProvidersMock || cfg.Providers.Mode == config.ProvidersFake {
 		reg[domain.ProviderMock] = mock.New(cfg.Providers.MockStatePath)
 	}
 	if a := cfg.Providers.AWS; a.Enabled {

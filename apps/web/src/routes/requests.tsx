@@ -17,6 +17,7 @@ import { Alert } from '@/components/ui/alert';
 import { StatusBadge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
+import { IdentityLabel } from '@/components/ui/identity-label';
 import { CopyId } from '@/components/ui/copy-id';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Input } from '@/components/ui/input';
@@ -54,10 +55,12 @@ function useList<T>(path: string) {
 }
 
 function RequestsTable({ rows }: { rows: LeaseRequest[] }) {
-  return <Card className="min-w-0 overflow-hidden"><Table aria-label="Requests"><TableHeader><TableRow><TableHead>Request</TableHead><TableHead>Access</TableHead><TableHead>Duration</TableHead><TableHead>Created</TableHead><TableHead>Status</TableHead></TableRow></TableHeader><TableBody>
+  const me = useMe();
+  return <Card className="min-w-0 overflow-hidden"><Table aria-label="Requests"><TableHeader><TableRow><TableHead>Request</TableHead><TableHead>Access</TableHead><TableHead>Requester</TableHead><TableHead>Duration</TableHead><TableHead>Created</TableHead><TableHead>Status</TableHead></TableRow></TableHeader><TableBody>
     {rows.map(r => <TableRow key={r.id}>
       <TableCell><span className="relative inline-flex"><CopyId short value={r.id} label={`request ${r.id}`} className="[&_code]:text-primary" /><Link to={`/requests/${r.id}`} aria-label={r.id} title={`View request ${r.id}`} className="absolute inset-0 right-7 rounded-sm" /></span></TableCell>
       <TableCell><span className="block max-w-64 truncate font-mono text-xs text-muted-foreground" title={r.edge_key}>{r.edge_key}</span></TableCell>
+      <TableCell>{r.requester_id && r.requester_id === me.identity_id ? "You" : <IdentityLabel id={r.requester_id} email={r.requester_email} label="requester" />}</TableCell>
       <TableCell className="whitespace-nowrap">{r.duration_seconds ? formatDuration(r.duration_seconds) : 'Set at approval'}</TableCell>
       <TableCell className="whitespace-nowrap text-muted-foreground">{r.created_at ? <RelativeTime value={r.created_at} /> : 'Unavailable'}</TableCell>
       <TableCell><StatusBadge status={r.status} /></TableCell>
@@ -124,7 +127,7 @@ export function NewRequestPage() {
   const githubReady = useCallback(() => setGithubCallback(false), []);
   // GitHubLink removes callback parameters after completion; retain the selected provider.
   const [callbackProvider, setCallbackProvider] = useState(params.get('github_link') === 'callback');
-  const available = providers.filter(p => p.key !== 'mock' || meta?.providers_mode === 'mock');
+  const available = providers.filter(p => p.key !== 'mock' || meta?.providers_mode === 'mock' || meta?.providers_mode === 'fake');
   const provider = callbackProvider ? 'github' : params.get('provider');
   const selected = available.find(p => p.key === provider);
   const done = (id?: string) => { toast({ title: 'Request submitted', description: 'It needs approval before access is granted.' }); navigate(id ? `/requests/${id}` : '/requests'); };

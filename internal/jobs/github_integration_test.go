@@ -400,6 +400,42 @@ func TestGitHubTeamScopeChangedAfterApproval(t *testing.T) {
 	}
 }
 
+// TF-001 / GH-005: joining an existing team reaches every repo in its scope, so every one (not only the requested
+// repo) is checked on the fresh readback: allowlisted at the team's permission and free of the protect tag.
+func TestGitHubTeamReachChecked(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		perm  string
+		after func(x *ghEnv, infra int64)
+		want  domain.ReasonCode
+	}{
+		{"extra repo protected at GitHub since discovery", "read", func(x *ghEnv, infra int64) {
+			x.f.Mutate(func(s *ghfake.State) { s.Repos[infra].Props[jobstest.ProtectKey] = jobstest.ProtectValue })
+		}, domain.ReasonProtectedTerraform},
+		{"extra repo permission not allowlisted", "admin", nil, domain.ReasonScopeConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var team, infra int64
+			x := newGH(t, "alice", ghCfg, func(x *ghEnv) {
+				team = x.f.AddTeam(x.org, "devs", 0)
+				infra = x.f.AddRepo(x.org, "infra", nil, nil)
+				x.f.Mutate(func(s *ghfake.State) { s.Teams[team].Repos[x.repo] = "read"; s.Teams[team].Repos[infra] = tc.perm })
+			})
+			g := x.GitHubGrant(github.Edge{Kind: github.EdgeTeamMember, Org: x.org, Team: team, User: x.alice}.Key(),
+				domain.Entitlement{Kind: github.KindTeamMember, Permission: github.PermMember,
+					GitHub: &domain.GitHubEntitlement{Repos: []string{github.RepoKey(x.org, x.repo)}}}, time.Hour)
+			if tc.after != nil {
+				tc.after(x, infra)
+			}
+			x.provision(g)
+			x.want(g, domain.GrantBlocked, string(tc.want))
+			if w := x.f.Snapshot().Writes; len(w) != 0 {
+				t.Fatalf("writes %v", w)
+			}
+		})
+	}
+}
+
 // Codex P4 H7: a broker temp team requested as an ordinary team is refused.
 func TestGitHubBrokerTeamAsOrdinaryTeam(t *testing.T) {
 	var team int64

@@ -271,30 +271,42 @@ func (w *Worker) SweepIdempotencyKeys(ctx context.Context) (int64, error) {
 	return w.q().SweepExpiredIdempotencyKeys(ctx, w.now())
 }
 
+// DriftScopeNotInspected is the drift kind (edge_key = scope key) of an
+// approved scope the scan could not read because its adapter is not enabled.
+const DriftScopeNotInspected = "SCOPE_NOT_INSPECTED"
+
 // ProviderDrift records each provider's read-only Reconcile findings (spec
 // 9.5: broker-owned objects changed out of band) as OPEN drift events for
 // manual review, once per (edge, kind) while one is open. It never writes to
-// a provider and never restores or deletes anything. Scopes fail
+// a provider and never restores or deletes anything. An approved scope with
+// no enabled adapter is never silently skipped: it is a DriftScopeNotInspected
+// event and counts in leasegate_reconcile_scopes_skipped. Scopes fail
 // independently; it returns the number of new events.
 func (w *Worker) ProviderDrift(ctx context.Context) (int, error) {
 	scopes, err := w.q().ApprovedScopes(ctx)
 	if err != nil {
 		return 0, err
 	}
-	n := 0
+	n, skipped := 0, 0
 	var errs []error
 	for _, s := range scopes {
 		p := w.Providers[domain.ProviderKind(s.Provider)]
+		var diffs []providers.Difference
+		var err error // scope-local: a previous scope's failure must not leak into this one
 		if p == nil {
-			continue
+			skipped++
+			w.log().Error("approved scope not inspected: provider adapter not enabled", "provider", s.Provider, "scope", s.ScopeKey)
+			diffs = []providers.Difference{{EdgeKey: s.ScopeKey, Kind: DriftScopeNotInspected,
+				Observed: providers.ObservedState{Attributes: map[string]string{"reason": "provider adapter not enabled"}}}}
+		} else {
+			diffs, err = p.Reconcile(ctx, providers.Scope{Provider: domain.ProviderKind(s.Provider), ScopeKey: s.ScopeKey})
 		}
-		diffs, err := p.Reconcile(ctx, providers.Scope{Provider: domain.ProviderKind(s.Provider), ScopeKey: s.ScopeKey})
-		if err == nil && s.Provider == string(domain.ProviderEKS) {
+		if err == nil && p != nil && s.Provider == string(domain.ProviderEKS) {
 			var more []providers.Difference
 			more, err = w.eksDrift(ctx, p, s.ScopeKey)
 			diffs = append(diffs, more...)
 		}
-		if err == nil && s.Provider == string(domain.ProviderGitHub) {
+		if err == nil && p != nil && s.Provider == string(domain.ProviderGitHub) {
 			var more []providers.Difference
 			more, err = w.githubDrift(ctx, p, s.ScopeKey)
 			diffs = append(diffs, more...)
@@ -322,6 +334,9 @@ func (w *Worker) ProviderDrift(ctx context.Context) (int, error) {
 			return nil
 		})
 		errs = append(errs, err)
+	}
+	if w.Metrics != nil {
+		w.Metrics.ReconcileScopesSkipped.Set(float64(skipped))
 	}
 	return n, errors.Join(errs...)
 }

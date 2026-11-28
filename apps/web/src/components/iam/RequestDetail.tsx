@@ -10,8 +10,9 @@ import { Badge, StatusBadge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
+import { IdentityLabel } from "@/components/ui/identity-label";
 import { CopyId } from "@/components/ui/copy-id";
-import { Input } from "@/components/ui/input";
+import { DurationInput } from "@/components/ui/duration-input";
 import { Field } from "@/components/ui/label";
 import { RelativeTime } from "@/components/ui/relative-time";
 import { SkeletonRows } from "@/components/ui/skeleton";
@@ -127,7 +128,9 @@ export function RequestDetail({ id, csrf, canApprove, canCancel = false, viewerI
         <dl className="mt-5 grid grid-cols-2 gap-x-4 gap-y-4 border-t border-border pt-5 sm:grid-cols-4">
           <Fact label="Requested duration">{req.duration_seconds ? formatDuration(req.duration_seconds) : "-"}</Fact>
           <Fact label="Submitted">{req.created_at ? <RelativeTime value={req.created_at} /> : "-"}</Fact>
-          <Fact label="Requester">{own ? "You" : req.requester_id ? <CopyId value={req.requester_id} label="requester ID" short /> : "-"}</Fact>
+          <Fact label="Requester">{own ? "You" : <IdentityLabel id={req.requester_id} email={req.requester_email} label="requester" />}</Fact>
+          <Fact label="Beneficiary"><IdentityLabel id={req.beneficiary_id} email={req.beneficiary_email} label="beneficiary" /></Fact>
+          {req.approval && <Fact label="Approver"><IdentityLabel id={req.approval.approver_id} email={req.approval.approver_email} label="approver" /></Fact>}
           {pending && req.approval_expires_at ? (
             <Fact label="Approval deadline">
               <time dateTime={req.approval_expires_at} title={absoluteTime(req.approval_expires_at)} className={expired ? "text-danger" : left! < 900 ? "text-pending" : undefined}>
@@ -174,9 +177,7 @@ export function RequestDetail({ id, csrf, canApprove, canCancel = false, viewerI
                 <CardDescription>{expired ? "The approval deadline passed; this request can no longer be decided." : "Approve with the same or a shorter duration, or reject with a reason."}</CardDescription>
               </CardHeader>
               <CardContent className="space-y-4">
-                <Field label="Approved duration (seconds)" hint={`Requested ${formatDuration(req.duration_seconds)}; you may shorten it, not lengthen it.`} error={invalidDuration ? `Enter whole seconds from 1 to ${req.duration_seconds}.` : undefined}>
-                  {(ids) => <Input {...ids} type="number" min="1" max={req.duration_seconds} value={duration ?? req.duration_seconds ?? ""} onChange={(e) => setDuration(Number(e.target.value))} />}
-                </Field>
+                <DurationInput label="Approved duration" value={duration === null ? req.duration_seconds ?? null : Number.isFinite(duration) ? duration : null} onChange={n => setDuration(n ?? NaN)} max={req.duration_seconds} hint={`Requested ${formatDuration(req.duration_seconds)}; you may shorten it, not lengthen it.`} />
                 {needAck && (
                   <label className="flex items-start gap-2.5 rounded-lg border border-pending-border bg-pending-soft p-3 text-sm text-pending">
                     <Checkbox className="mt-0.5" checked={ack} onChange={(e) => setAck(e.target.checked)} />

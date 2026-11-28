@@ -25,6 +25,7 @@ const (
 	AttrRepoTags           = "repo_tags"            // live repo tags (JSON, TagTopicPrefix rule), fresh protect-tag check
 	AttrIDPSynced          = "idp_synced"           // existing team: "true" when IdP synced (never mutated)
 	AttrTeamRepos          = "team_repos"           // existing team: computed repos incl. ancestors (JSON, MetaComputedRepos shape)
+	AttrTeamRepoTags       = "team_repo_tags"       // existing team: live tags of every computed repo (JSON {"<repo id>": tags})
 	AttrTeamID             = "team_id"              // temp team id ("" when absent; in the hash)
 	AttrTeamOperation      = "team_operation"       // temp team creation evidence: the operation id in its description
 	AttrTeamRepoPermission = "team_repo_permission" // temp team's permission on the key repo ("" none)
@@ -85,7 +86,8 @@ type state struct {
 	invites    []Invitation // open invitations for the user on the repo
 	team       *Team        // existing team or temp team (nil: temp team absent)
 	synced     bool
-	teamRepos  []TeamRepo // existing team: computed; temp team: direct
+	teamRepos  []TeamRepo                   // existing team: computed; temp team: direct
+	reachTags  map[string]map[string]string // existing team: RepoTags per computed repo id
 	children   int
 	members    int
 	teamPerm   string
@@ -240,6 +242,14 @@ func (p *Provider) readTeam(ctx context.Context, st *state) error {
 	if st.teamRepos, err = p.computedRepos(ctx, e.Org, t); err != nil {
 		return err
 	}
+	st.reachTags = map[string]map[string]string{}
+	for _, r := range st.teamRepos {
+		repo, err := p.api.Repo(ctx, e.Org, r.RepoID)
+		if err != nil {
+			return err
+		}
+		st.reachTags[id(r.RepoID)] = RepoTags(repo)
+	}
 	return p.membership(ctx, st)
 }
 
@@ -332,6 +342,7 @@ func (st state) observed(t providers.Target) providers.ObservedState {
 	case EdgeTeamMember:
 		o.Attributes[AttrIDPSynced] = strconv.FormatBool(st.synced)
 		o.Attributes[AttrTeamRepos] = TeamReposJSON(st.teamRepos)
+		o.Attributes[AttrTeamRepoTags] = jsonString(st.reachTags)
 		o.Attributes[AttrBrokerTeam] = strconv.FormatBool(st.team != nil && strings.HasPrefix(st.team.Slug, TempTeamSlugPrefix))
 	case EdgeTempTeamMember:
 		if st.team != nil {

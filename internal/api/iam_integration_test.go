@@ -252,6 +252,30 @@ func TestIAMApprovalBindsReviewDigest(t *testing.T) {
 	if n := e.count(`SELECT count(*) FROM approvals WHERE request_id = $1 AND iam_review_digest LIKE 'sha256:%' AND NOT broader_scope_acknowledged`, narrow); n != 1 {
 		t.Fatal("clean approval row")
 	}
+	// The worker records the review's residual bound before activation. A persisted PROPAGATION bound is derived
+	// from the approved (frozen) policy and is disclosed as is; a persisted STS bound is not: a role's
+	// MaxSessionDuration can be raised while the grant is active (Codex polish H), so the 12 h STS maximum.
+	ng := e.as("requester").get("/api/v1/requests/" + narrow).json(t)["grant_id"].(string)
+	e.exec(`UPDATE grants SET residual_kind = 'STS_SESSION', residual_max_seconds = 3600 WHERE id = $1`, ng)
+	e.exec(`UPDATE grants SET activated_at = now(), expires_at = now() + make_interval(secs => approved_duration_seconds),
+		revoke_verified_at = '2026-01-01T00:00:00Z' WHERE id = $1`, ng)
+	g = e.as("requester").get("/api/v1/grants/" + ng).json(t)
+	if re, _ := g["residual_exposure"].(map[string]any); re["kind"] != "STS_SESSION" ||
+		re["max_seconds"] != float64(iampolicy.MaxSTSSessionSeconds) || re["until"] != "2026-01-01T12:00:00Z" {
+		t.Fatalf("persisted STS residual = %v", g["residual_exposure"])
+	}
+	pg := e.as("requester").get("/api/v1/requests/" + broad).json(t)["grant_id"].(string)
+	e.exec(`ALTER TABLE grants DISABLE TRIGGER grants_residual_frozen`) // pg is already active; seed its bound
+	e.exec(`UPDATE grants SET residual_kind = 'PROPAGATION', residual_max_seconds = 0,
+		revoke_verified_at = '2026-01-01T00:00:00Z' WHERE id = $1`, pg)
+	e.exec(`ALTER TABLE grants ENABLE TRIGGER grants_residual_frozen`)
+	g = e.as("requester").get("/api/v1/grants/" + pg).json(t)
+	if re, _ := g["residual_exposure"].(map[string]any); re["kind"] != "PROPAGATION" || re["until"] != "2026-01-01T00:00:00Z" {
+		t.Fatalf("persisted propagation residual = %v", g["residual_exposure"])
+	}
+	if _, err := e.pool.Exec(context.Background(), `UPDATE grants SET residual_max_seconds = 60 WHERE id = $1`, ng); err == nil {
+		t.Fatal("residual bound changed after activation")
+	}
 
 	// Group membership reviews every group policy (attached and inline); role
 	// assume carries the trust verdict and the STS residual.

@@ -22,7 +22,7 @@ it("401 from /me renders the signed-out view with a login link", async () => {
   stub({ "/api/v1/me": json(401, { code: "unauthenticated", message: "x" }) });
   render(<App />);
   const link = await screen.findByRole("link", { name: /sign in/i });
-  expect(link).toHaveAttribute("href", "/auth/login");
+  expect(link).toHaveAttribute("href", "/auth/login?return_to=%2F");
 });
 
 it("signed-in header shows email and roles; list uses honest labels", async () => {
@@ -213,7 +213,7 @@ it.each(['dev', 'production', null])('signed-out hints follow meta %s and fetch 
   const f = stub({ '/api/v1/me': json(401, {}), '/api/v1/meta': env ? json(200, { env, providers_mode: 'mock' }) : json(500, {}) });
   render(<App />);
   expect(await screen.findByRole('heading', { name: 'Sign in to LeaseGate' })).toBeInTheDocument();
-  expect(screen.getByRole('link', { name: 'Sign in with SSO' })).toHaveAttribute('href', '/auth/login');
+  expect(screen.getByRole('link', { name: 'Sign in with SSO' })).toHaveAttribute('href', '/auth/login?return_to=%2F');
   expect(screen.queryByLabelText('Development accounts')).toBe(env === 'dev' ? screen.getByLabelText('Development accounts') : null);
   expect(f.mock.calls.filter(([u]) => u === '/api/v1/meta')).toHaveLength(1);
 });
@@ -265,12 +265,12 @@ it('Approvals nav resets an open approval detail', async () => {
   await waitFor(() => expect(screen.queryByRole('region', { name: 'Request detail' })).not.toBeInTheDocument());
   expect(window.location.pathname).toBe('/approvals');
 });
-it('signed-out deep links go to /login', async () => {
+it('signed-out deep links retain their URL', async () => {
   stub({ '/api/v1/me': json(401, {}) });
   window.history.replaceState(null, '', '/requests/abc');
   render(<App />);
   expect(await screen.findByRole('link', { name: 'Sign in with SSO' })).toBeInTheDocument();
-  expect(window.location.pathname).toBe('/login');
+  expect(window.location.pathname).toBe('/requests/abc');
 });
 it('the theme toggle switches the html class', async () => {
   stub({ '/api/v1/me': json(401, {}) });
@@ -293,4 +293,13 @@ it('auditors browse the catalog read-only from the nav', async () => {
   expect(await screen.findByText('Read-only S3 access')).toBeInTheDocument();
   expect(window.location.pathname).toBe('/catalog');
   expect(screen.queryByRole('button', { name: 'Read S3 logs' })).toBeNull();
+});
+
+it('preserves a signed-out approval deep link for SSO', async () => {
+  window.history.replaceState(null, '', '/approvals/r1?review=exact');
+  stub({ '/api/v1/me': json(401, {}) });
+  render(<App />);
+  const link = await screen.findByRole('link', { name: 'Sign in with SSO' });
+  expect(new URL(link.getAttribute('href')!, window.location.origin).searchParams.get('return_to')).toBe('/approvals/r1?review=exact');
+  expect(window.location.pathname).toBe('/approvals/r1');
 });

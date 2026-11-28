@@ -247,3 +247,18 @@ The Actions budget was then exhausted; later changes were validated locally only
 | `build.yml` snapshot (`make release-proof`: snapshot, chart, SBOMs, manifest, ephemeral-key cosign proof) | pass (dist upload skipped under act) |
 | `docs.yml` build | pass (deploy skipped: `PAGES_ENABLED` unset; artifact upload skipped under act) |
 | `codeql.yml` | job skipped (`CODEQL_ENABLED` unset) |
+
+## 2026-11-29 Polish run
+
+Source: `polish` at `7dafc57` (Codex fixes), then `22f0cfb` (e2e helper fix), in the `polish` worktree. No AWS,
+GitHub, Slack, Jira or SMTP call. The `make dev` stack was not touched.
+
+| Command | Exit |
+|---|---|
+| `make check-generated` | 0 (first attempt 2: fresh worktree without `node_modules`, then `make setup`) |
+| `make lint` | 0 (0 again at `22f0cfb`) |
+| `make test` | 0 |
+| `make test-integration` | 0 |
+| `make test-e2e` | 2 at `7dafc57` (vite SSO deep link: helper clicked **Approve**); 0 at `22f0cfb`, 39 passed, 1 skipped |
+| `make security` | 0 |
+| `make build` | 0 |

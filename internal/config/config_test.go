@@ -35,6 +35,7 @@ func TestDefaults(t *testing.T) {
 	}{
 		{"Env", c.Env, "dev"},
 		{"HTTPAddr", c.HTTPAddr, ":8080"},
+		{"ShutdownTimeout", c.ShutdownTimeout, 10 * time.Second},
 		{"LogLevel", c.LogLevel, slog.LevelInfo},
 		{"DefaultRequestDuration", c.Policy.DefaultRequestDuration, 6 * time.Hour},
 		{"Grace", c.Jobs.Grace, 5 * time.Minute},
@@ -127,6 +128,7 @@ func TestRejects(t *testing.T) {
 		"relative public url":   {map[string]string{"LEASEGATE_PUBLIC_URL": "/x"}, "LEASEGATE_PUBLIC_URL"},
 		"evidence ttl > 24h":    {map[string]string{"LEASEGATE_GUARD_EVIDENCE_TTL": "25h"}, "LEASEGATE_GUARD_EVIDENCE_TTL"},
 		"job timeout >= rescue": {map[string]string{"LEASEGATE_JOBS_JOB_TIMEOUT": "2m"}, "LEASEGATE_JOBS_JOB_TIMEOUT"},
+		"shutdown timeout zero": {map[string]string{"LEASEGATE_SHUTDOWN_TIMEOUT": "0s"}, "LEASEGATE_SHUTDOWN_TIMEOUT"},
 		"absolute < idle":       {map[string]string{"LEASEGATE_SESSION_ABSOLUTE_TTL": "10m"}, "LEASEGATE_SESSION_ABSOLUTE_TTL"},
 		"unknown provider":      {map[string]string{"LEASEGATE_PROVIDERS_MODE": "aws"}, "LEASEGATE_PROVIDERS_MODE"},
 		"unknown directory":     {map[string]string{"LEASEGATE_DIRECTORY_MODE": "ldap"}, "LEASEGATE_DIRECTORY_MODE"},
@@ -329,5 +331,27 @@ func TestStagingEnv(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("production error lacks %s: %v", want, err)
 		}
+	}
+}
+
+// TestFakeProvidersMode: the in-process provider fakes (make dev) run only with LEASEGATE_ENV=dev.
+func TestFakeProvidersMode(t *testing.T) {
+	e := dev()
+	e["LEASEGATE_PROVIDERS_MODE"] = "fake"
+	c, err := config.Load(env(e))
+	if err != nil || c.Providers.Mode != config.ProvidersFake {
+		t.Fatalf("dev fake: mode %q err %v", c.Providers.Mode, err)
+	}
+	for _, envName := range []string{"staging", "production"} {
+		e := map[string]string{"LEASEGATE_ENV": envName, "LEASEGATE_DATABASE_URL": "postgres://lg@db/lg",
+			"LEASEGATE_PUBLIC_URL": "https://leasegate.test", "LEASEGATE_PROVIDERS_MODE": "fake",
+			"LEASEGATE_SESSION_AUDIT_PSEUDONYM_KEY": "0123456789abcdef0123456789abcdef"}
+		if _, err := config.Load(env(e)); err == nil || !strings.Contains(err.Error(), "LEASEGATE_PROVIDERS_MODE") {
+			t.Errorf("%s accepted fake providers: %v", envName, err)
+		}
+	}
+	e["LEASEGATE_PROVIDERS_MODE"] = "real"
+	if _, err := config.Load(env(e)); err == nil || !strings.Contains(err.Error(), "LEASEGATE_PROVIDERS_MODE") {
+		t.Errorf("unknown mode accepted: %v", err)
 	}
 }

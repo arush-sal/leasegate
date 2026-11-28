@@ -6,13 +6,3 @@
 id = "GO-2026-6905"
 effectiveUntil = 2027-02-15T00:00:00Z
 reason = "Build-time tool dependency only (not in any LeaseGate artifact); no upstream fix as of 2026-11-15; owner-approved exception"
-
-[[IgnoredVulns]]
-id = "GO-2026-6225"
-effectiveUntil = 2027-02-15T00:00:00Z
-reason = "Build-time tool dependency only (not in any LeaseGate artifact); no upstream fix as of 2026-11-15; owner-approved exception"
-
-[[IgnoredVulns]]
-id = "GO-2026-5932"
-effectiveUntil = 2027-02-15T00:00:00Z
-reason = "Build-time tool dependency only (not in any LeaseGate artifact); no upstream fix as of 2026-11-15; owner-approved exception"

@@ -7,6 +7,8 @@
 # (--host-resolver-rules) and trusts the CA through an NSS db; pods resolve both names to the Traefik Service (CoreDNS
 # rewrite) and trust the CA through the chart's trustedCA. The cluster (unique name) and state dir are deleted on exit.
 # Never touches make dev (no compose, no fixed ports). KEEP_CLUSTER=1 keeps the cluster for debugging.
+# TEST_KIND_CNI=calico replaces kindnet with pinned Calico and proves the chart's NetworkPolicy is enforced: a pod outside
+# networkPolicy.ingressFrom cannot reach the api port, while the ingress (Traefik namespace) can.
 # Requires docker, kind, helm, kubectl, certutil (libnss3-tools), openssl, node (.nvmrc), go.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -20,6 +22,16 @@ CM_DIGESTS=(--set image.digest=sha256:9f4f96a33c7774cef24466fcd85031997531a03a8d
   --set webhook.image.digest=sha256:055ac8e9de6a0ba6763794838fe38944acc650f68ebe1b01dd8be079e580f458
   --set cainjector.image.digest=sha256:083d0e906f8eb44e255fe4ff817ae54e49f9ed82e22f1011bb4e9e4f4b8a641f
   --set startupapicheck.image.digest=sha256:1c519d4afca1413d1e4ccd78bdc756184418ab55a34569a3b3de39d32f9974e1)
+
+# TEST_KIND_CNI=calico only: manifest pinned by sha256, its images rewritten to digests.
+CALICO_VERSION=v3.33.1
+CALICO_MANIFEST_SHA256=3368e62807b949438842e31f46c9b6df741731b4c755d0a622dd062b2cb20495
+CALICO_DIGESTS=(calico=sha256:fc7c26a079896ada2bea3b0bd7732430e0b095a9af726ed2150fe0894d748d4b
+  node=sha256:1820b229f4aa6192bd2fc73930fcebd724387e6b8ff944c45061e81529bbd337
+  third-party-cni-plugins=sha256:3e1f07559df83c36cc3ff6db7d288e8893893ea9517434d5d9cf1e326737b6f3)
+PROBE_IMAGE=docker.io/library/busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
+cni="${TEST_KIND_CNI:-kindnet}"
+case "$cni" in kindnet|calico) ;; *) echo "test-kind: TEST_KIND_CNI must be kindnet or calico, got '$cni'" >&2; exit 2;; esac
 
 for t in docker kind helm kubectl certutil openssl node go; do command -v "$t" >/dev/null || { echo "test-kind: $t not found" >&2; exit 1; }; done
 id="$$-$RANDOM"
@@ -54,7 +66,7 @@ mkdir -p "$state/ctx/linux/amd64" && cp dist/leasegate "$state/ctx/linux/amd64/l
 docker buildx build --quiet --load --platform linux/amd64 -f deploy/docker/Dockerfile.embedded \
   -t "$image_repo:$image_tag-embedded" "$state/ctx" >/dev/null
 
-log "creating kind cluster $cluster (https on 127.0.0.1:$port)"
+log "creating kind cluster $cluster (https on 127.0.0.1:$port, cni $cni)"
 cat >"$state/kind.yaml" <<EOF
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
@@ -63,7 +75,24 @@ nodes:
     image: $KIND_NODE
     extraPortMappings: [{containerPort: 30443, hostPort: $port, listenAddress: 127.0.0.1, protocol: TCP}]
 EOF
-kind create cluster --name "$cluster" --config "$state/kind.yaml" --wait 120s >"$state/kind.log" 2>&1 || { cat "$state/kind.log"; exit 1; }
+wait=(--wait 120s)
+if [ "$cni" = calico ]; then
+  # Nodes stay NotReady until a CNI runs, so do not --wait here; Calico's default IP pool is 192.168.0.0/16.
+  printf 'networking: {disableDefaultCNI: true, podSubnet: 192.168.0.0/16}\n' >>"$state/kind.yaml"; wait=()
+fi
+kind create cluster --name "$cluster" --config "$state/kind.yaml" "${wait[@]}" >"$state/kind.log" 2>&1 || { cat "$state/kind.log"; exit 1; }
+if [ "$cni" = calico ]; then
+  log "installing Calico $CALICO_VERSION"
+  curl -fsSL -o "$state/calico.yaml" "https://raw.githubusercontent.com/projectcalico/calico/$CALICO_VERSION/manifests/calico.yaml"
+  echo "$CALICO_MANIFEST_SHA256  $state/calico.yaml" | sha256sum -c --quiet - || { echo "test-kind: calico.yaml checksum mismatch" >&2; exit 1; }
+  for d in "${CALICO_DIGESTS[@]}"; do sed -i "s|quay.io/calico/${d%%=*}:$CALICO_VERSION\$|&@${d#*=}|" "$state/calico.yaml"; done
+  [ "$(grep -c "image: quay.io/calico/.*:$CALICO_VERSION@sha256:" "$state/calico.yaml")" = "$(grep -c 'image: quay.io/calico/' "$state/calico.yaml")" ] \
+    || { echo "test-kind: unpinned Calico image in manifest" >&2; exit 1; }
+  kubectl apply -f "$state/calico.yaml" >/dev/null
+  kubectl -n kube-system rollout status ds/calico-node --timeout=300s >/dev/null
+  kubectl -n kube-system rollout status deploy/calico-kube-controllers --timeout=300s >/dev/null
+  kubectl wait --for=condition=Ready nodes --all --timeout=120s >/dev/null
+fi
 kind load docker-image --name "$cluster" "$image_repo:$image_tag-embedded" >/dev/null
 
 log "installing Traefik $TRAEFIK_VERSION and cert-manager $CM_VERSION"
@@ -112,9 +141,26 @@ helm upgrade leasegate "${chart[@]}" --set podAnnotations.leasegate-upgrade-test
 [ "$(helm -n "$ns" history leasegate -o json | jq -r '[.[].status] | join(",")')" = "superseded,deployed" ] || { helm -n "$ns" history leasegate; exit 1; }
 
 # https-only response headers through the ingress.
-# Retry: right after the rolling restart Traefik can briefly still route to a terminated pod (504).
-headers="$(curl -fsS --retry 10 --retry-all-errors --retry-delay 2 -D - -o /dev/null --cacert "$state/ca.crt" --connect-to "leasegate.test:443:127.0.0.1:$port" https://leasegate.test/login)"
+# No retry: the chart's preStop sleep keeps old pods serving until Traefik has dropped them (no 504 after the rollout).
+headers="$(curl -fsS -D - -o /dev/null --cacert "$state/ca.crt" --connect-to "leasegate.test:443:127.0.0.1:$port" https://leasegate.test/login)"
 grep -qi '^strict-transport-security: max-age=31536000' <<<"$headers" || { echo "test-kind: HSTS missing: $headers" >&2; exit 1; }
+
+if [ "$cni" = calico ]; then
+  # NetworkPolicy enforcement: same probe image and target from an allowed and two disallowed namespaces.
+  np_probe() { # <namespace> -> Succeeded | Failed (wget of the api Service port from a fresh unlabeled pod there)
+    local n="np-probe-$RANDOM" p=""
+    kubectl -n "$1" run "$n" --image="$PROBE_IMAGE" --restart=Never --command -- \
+      wget -q -T 5 -O /dev/null "http://leasegate-api.$ns.svc:8080/health/live" >/dev/null
+    for _ in $(seq 90); do
+      p="$(kubectl -n "$1" get pod "$n" -o jsonpath='{.status.phase}')"; case "$p" in Succeeded|Failed) break;; esac; sleep 1
+    done
+    kubectl -n "$1" delete pod "$n" --wait=false >/dev/null
+    echo "$p"
+  }
+  got="traefik=$(np_probe traefik) default=$(np_probe default) $ns=$(np_probe "$ns")"
+  log "NetworkPolicy probe (api :8080): $got"
+  [ "$got" = "traefik=Succeeded default=Failed $ns=Failed" ] || { echo "test-kind: NetworkPolicy not enforced as expected: $got" >&2; exit 1; }
+fi
 
 # Chromium on Linux trusts the NSS db under $HOME/.pki/nssdb; give the browser its own HOME with only the test CA added.
 mkdir -p "$state/home/.pki/nssdb"

@@ -57,6 +57,12 @@ for mode in embedded standalone; do
   if helm template rel $c -f $v --set directory.mode=static --set directory.static.existingConfigMap=x >/dev/null 2>&1; then bad "$mode: production allows the static directory"; fi
   helm template rel $c -f $v --set env=staging --set directory.mode=static --set directory.static.existingConfigMap=x | grep -q 'value: "/var/run/leasegate/static/groups.json"' || bad "$mode: staging static directory not wired"
 done
+# Graceful termination: preStop sleep + drain timeout fit inside the grace period on api and worker; env matches.
+for dep in rel-api rel-worker; do
+  got="$(helm template rel $c -f $v --set shutdown.preStopSleepSeconds=7 --set shutdown.timeoutSeconds=12 | yq -r "select(.kind==\"Deployment\" and .metadata.name==\"$dep\").spec.template.spec | (.terminationGracePeriodSeconds|tostring) + \" \" + (.containers[0].lifecycle.preStop.sleep.seconds|tostring) + \" \" + (.containers[0].env[] | select(.name==\"LEASEGATE_SHUTDOWN_TIMEOUT\").value)")"
+  [ "$got" = "24 7 12s" ] || bad "$dep shutdown wiring: '$got' (want grace 24, preStop 7, timeout 12s)"
+done
+if helm template rel $c -f $v --set tuning.LEASEGATE_SHUTDOWN_TIMEOUT=1s >/dev/null 2>&1; then bad "tuning may override LEASEGATE_SHUTDOWN_TIMEOUT"; fi
 # Monitoring through the default-deny NetworkPolicy: the scraper needs an explicit allowance on the metrics port only.
 if helm template rel $c -f $v --set metrics.podMonitor.enabled=true >/dev/null 2>&1; then bad "podMonitor without networkPolicy.metricsFrom must fail"; fi
 mon="$(helm template rel $c -f $v --set metrics.podMonitor.enabled=true --set-json 'networkPolicy.metricsFrom=[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"monitoring"}}}]')"

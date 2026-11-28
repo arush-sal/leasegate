@@ -26,3 +26,8 @@ UPDATE grants SET
   early_revoke_reason = coalesce(sqlc.narg(early_revoke_reason), early_revoke_reason)
 WHERE id = @id AND state = @from_state AND version = @version
 RETURNING *;
+
+-- name: SetGrantResidual :exec
+-- The IAM review's residual bound, recorded before activation (frozen afterwards by grants_residual_frozen).
+UPDATE grants SET residual_kind = @residual_kind, residual_max_seconds = @residual_max_seconds
+WHERE id = @id AND activated_at IS NULL;

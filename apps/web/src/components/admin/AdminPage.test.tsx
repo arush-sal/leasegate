@@ -15,7 +15,7 @@ it.each([{ roles: ['admin'] }, { roles: ['auditor', 'admin'] }])('admin navigati
     expect(within(nav).getAllByRole('link')).toHaveLength(1);
     expect(screen.queryByRole('region', { name: 'Scopes' })).not.toBeInTheDocument();
   } else {
-    expect(within(nav).getAllByRole('link')).toHaveLength(8);
+    expect(within(nav).getAllByRole('link')).toHaveLength(9);
     fireEvent.click(within(nav).getByRole('link', { name: 'Config' }));
     await screen.findByText('digest');
     expect(window.location.pathname).toBe('/admin/config');
@@ -31,4 +31,13 @@ it.each(['/admin/unknown', '/admin/config'])('auditors redirect %s to protected 
   await screen.findByText('No protected resources.', undefined, { timeout: 5000 });
   await waitFor(() => expect(window.location.pathname).toBe('/admin'));
   expect(f.mock.calls.some(([url]) => url === '/api/v1/admin/config')).toBe(false);
+});
+
+it('emergency grant route is restricted to admins', async () => {
+  window.history.replaceState(null, '', '/admin/emergency');
+  stub({ 'GET /api/v1/me': json(200, { identity_id: 'u', email: 'audit@example.com', roles: ['auditor', 'admin'], csrf_token: 'c' }), 'GET /api/v1/admin/protected-resources': json(200, { items: [] }) });
+  render(<App />);
+  await screen.findByText('No protected resources.');
+  expect(screen.queryByRole('link', { name: 'Emergency grants' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('region', { name: 'Emergency grant' })).not.toBeInTheDocument();
 });

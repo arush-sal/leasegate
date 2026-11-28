@@ -45,3 +45,20 @@ test('login hides arbitrary error input and displays development hints', async (
   else await expect(page.getByRole('complementary', { name: 'Development accounts' })).toContainText('password');
   await checkA11y(page);
 });
+
+test('an approval deep link and query survive SSO', async ({ page, browser, baseURL }) => {
+  const { newRequest } = await import('./helpers');
+  await loginAs(page, 'bob');
+  const id = await newRequest(page);
+  const context = await browser.newContext({ baseURL });
+  try {
+    const alice = await context.newPage();
+    const path = `/approvals/${id}?review=exact`;
+    await loginAs(alice, 'alice', path);
+    await expect(alice).toHaveURL(new RegExp(`/approvals/${id}\\?review=exact$`));
+    await expect(alice.getByRole('region', { name: 'Request detail' })).toContainText(id);
+    await alice.getByLabel('Rejection reason', { exact: true }).fill('e2e deep link cleanup');
+    await alice.getByRole('button', { name: 'Reject', exact: true }).click();
+    await expect(alice.getByRole('status')).toContainText('Rejection submitted');
+  } finally { await context.close(); }
+});

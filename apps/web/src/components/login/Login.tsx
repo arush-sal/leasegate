@@ -76,7 +76,7 @@ export function Login({ meta }: { meta: Meta | null }) {
               <p className="text-sm text-muted-foreground">Use your organization's single sign-on to request and review access.</p>
             </div>
             {error && <Alert tone="danger" role="alert">{error}</Alert>}
-            <a className={cn(buttonVariants({ size: "lg" }), "w-full no-underline")} href="/auth/login">
+            <a className={cn(buttonVariants({ size: "lg" }), "w-full no-underline")} href={`/auth/login?${new URLSearchParams({ return_to: window.location.pathname + window.location.search })}`}>
               Sign in with SSO
               <ArrowRight aria-hidden />
             </a>

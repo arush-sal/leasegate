@@ -111,7 +111,11 @@ func (s *server) listAudit(w http.ResponseWriter, r *http.Request, _ session.Pri
 	if err != nil {
 		return err
 	}
-	writeJSON(w, http.StatusOK, newPage(rows, limit, viewAudit, func(e db.AuditEvent) uuid.UUID { return e.ID }))
+	page := newPage(rows, limit, viewAudit, func(e db.AuditEvent) uuid.UUID { return e.ID })
+	if err := enrichIdentityEmails(r.Context(), db.New(s.d.Store.Pool), nil, nil, page.Items); err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, page)
 	return nil
 }
 

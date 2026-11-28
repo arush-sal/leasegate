@@ -1,5 +1,5 @@
-# DEV ONLY: local PostgreSQL 18.7 and Dex for `make dev` (scripts/dev.sh). Nothing here is for production.
-# Both ports bind to 127.0.0.1 only. Variables are set by scripts/dev.sh; there are no defaults on purpose.
+# DEV ONLY: local PostgreSQL 18.7, Dex and Mailpit (SMTP capture) for `make dev` (scripts/dev.sh). Nothing here is for production.
+# Every port binds to 127.0.0.1 only. Variables are set by scripts/dev.sh; there are no defaults on purpose.
 name: ${LG_DEV_PROJECT:?run via scripts/dev.sh}
 services:
   postgres:
@@ -25,5 +25,11 @@ services:
       - "127.0.0.1:${LG_DEV_DEX_PORT:?}:5556"
     volumes:
       - ${LG_DEV_DEX_CONFIG:?}:/etc/dex/config.yaml:ro
+  mailpit:
+    # Captures every email the worker sends; nothing is relayed. UI on LG_DEV_MAIL_UI_PORT.
+    image: axllent/mailpit:v1.34.0@sha256:23a2ef85bc50853ab3093645d1d64679afd8887e89da5e48a88940c172591a4e
+    ports:
+      - "127.0.0.1:${LG_DEV_SMTP_PORT:?}:1025"
+      - "127.0.0.1:${LG_DEV_MAIL_UI_PORT:?}:8025"
 volumes:
   pgdata:

@@ -42,6 +42,12 @@ worker:
   resources:
     requests: {cpu: 50m, memory: 64Mi}
     limits: {memory: 256Mi}
+# Graceful termination (api and worker): the kubelet runs a native preStop sleep while endpoints/ingress drop the pod,
+# then SIGTERM starts an HTTP drain bounded by timeoutSeconds (LEASEGATE_SHUTDOWN_TIMEOUT).
+# terminationGracePeriodSeconds = preStopSleepSeconds + timeoutSeconds + 5.
+shutdown:
+  preStopSleepSeconds: 10
+  timeoutSeconds: 10
 migrate:
   enabled: true
   backoffLimit: 1

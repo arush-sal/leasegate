@@ -1,30 +1,16 @@
 import type { ReactNode } from 'react';
-import { Clock3, ShieldCheck } from 'lucide-react';
-import { Button } from '@/components/ui/button';
+import { ShieldCheck } from 'lucide-react';
 import { Card } from '@/components/ui/card';
 import { Field } from '@/components/ui/label';
-import { Input } from '@/components/ui/input';
+import { DurationInput } from '@/components/ui/duration-input';
 import { Textarea } from '@/components/ui/textarea';
 import { formatDuration } from '@/lib/time';
 
 export function DurationField({ value, onChange, max }: { value: number; onChange: (n: number) => void; max?: number }) {
   const hint = value > 0 && Number.isFinite(value)
     ? `Requested access: ${formatDuration(value)}. Choose the shortest time you need.`
-    : 'Enter a positive duration in seconds.';
-  return (
-    <div className="space-y-2">
-      <Field label="Duration (seconds)" hint={hint}>
-        {ids => <Input {...ids} type="number" min="1" max={max} required value={value} onChange={e => onChange(Number(e.target.value))} />}
-      </Field>
-      <div className="flex flex-wrap gap-2" aria-label="Duration presets">
-        {[300, 900, 3600, 21600].filter(n => !max || n <= max).map(n => (
-          <Button key={n} type="button" size="sm" variant={value === n ? 'secondary' : 'outline'} aria-pressed={value === n} onClick={() => onChange(n)}>
-            <Clock3 aria-hidden className="size-3.5" />{formatDuration(n)}
-          </Button>
-        ))}
-      </div>
-    </div>
-  );
+    : 'Choose the shortest time you need.';
+  return <DurationInput value={value || null} onChange={n => onChange(n ?? 0)} max={max} hint={hint} presets={[300, 900, 3600, 21600]} />;
 }
 
 export function ReasonField({ value, onChange }: { value: string; onChange: (s: string) => void }) {

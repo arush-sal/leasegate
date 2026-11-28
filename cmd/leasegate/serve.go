@@ -23,6 +23,7 @@ import (
 	"github.com/arush-sal/leasegate/internal/auth/session"
 	"github.com/arush-sal/leasegate/internal/channels"
 	"github.com/arush-sal/leasegate/internal/config"
+	"github.com/arush-sal/leasegate/internal/devfakes"
 	"github.com/arush-sal/leasegate/internal/guard"
 	"github.com/arush-sal/leasegate/internal/httpserver"
 	"github.com/arush-sal/leasegate/internal/jobs"
@@ -86,6 +87,13 @@ func serve(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(err)
 	}
+	if cfg.Providers.Mode == config.ProvidersFake {
+		dev, err := api.LoadCatalog(devfakes.CatalogFS)
+		if err != nil {
+			return fail(err)
+		}
+		catalog = append(catalog, dev...)
+	}
 	ins, err := jobs.NewInsertClient(store.Pool)
 	if err != nil {
 		return fail(err)
@@ -146,7 +154,7 @@ func serve(args []string, stdout, stderr io.Writer) int {
 		code = 1
 	case <-ctx.Done():
 	}
-	shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	shutCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
 	defer cancel()
 	for _, s := range []*http.Server{srv, msrv} {
 		if err := s.Shutdown(shutCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
