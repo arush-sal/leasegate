@@ -189,8 +189,10 @@ release-manifest:
 
 # Local GitHub Actions runs with nektos/act (pinned in tools/act/go.mod); see scripts/act.sh and CONTRIBUTING.md.
 # `make act` runs every push workflow; `make act-<workflow>` one (e.g. make act-test ACT_ARGS='-j lint').
+# Every workflow GitHub runs on a master push, one at a time (parallel workflows race on the shared act toolcache).
+# release.yml is tag-only and GitHub-only (GHCR push, OIDC signing).
 act:
-	scripts/act.sh $(ACT_ARGS)
+	for w in test security build docs codeql; do scripts/act.sh -W .github/workflows/$$w.yml $(ACT_ARGS) || exit 1; done
 
 act-%:
 	scripts/act.sh -W .github/workflows/$*.yml $(ACT_ARGS)

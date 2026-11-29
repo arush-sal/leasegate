@@ -204,7 +204,7 @@ Not part of any release artifact, so their licences impose no redistribution dut
 | govulncheck (`x/vuln`) | 1.9.0 | BSD-3-Clause | CI | notice | Low | none |
 | GoReleaser (OSS) | 2.20.2 | MIT | CI | none unless shipped; **Pro features are a separate commercial licence, do not use** | Low | none |
 | golangci-lint | 2.15.0 | **GPL-3.0** | CI only | GPLv3 obligations arise only if the tool is distributed. Running it in CI does not make LeaseGate a derivative | Low | Never vendor or ship the binary; keep it a `go tool` dependency |
-| Hugo extended | 0.170.0 (latest) | Apache-2.0 | CI docs build | Apache notice if shipped | Low | none |
+| Hugo extended | 0.170.1 (latest) | Apache-2.0 | CI docs build | Apache notice if shipped | Low | none |
 | Cosign, Trivy, zizmor | per workflow | various (not verified here) | CI | not reviewed here | Low | Review when workflows exist |
 
 Note `tools/go.mod` is a separate module, so these tools do not enter the binary's dependency graph (checked: they are absent from the section 3.1 set).
@@ -224,7 +224,7 @@ Not linked into LeaseGate; communication is by OIDC and SQL over the network. "C
 | Component | Version | License | Distributed as | Obligations | BSL now | GPLv3 at CD | Risk | Action |
 |---|---|---|---|---|---|---|---|---|
 | Hextra (Hugo theme, Go module) | v0.13.0 (latest, verified `gh api`) | MIT | built into the static docs site only | MIT notice in site/repo credit; the generated site includes theme CSS/JS and any bundled icons or fonts | Yes | OK | Low | `docs/go.mod` does not exist in this branch; when added, run the inventory over the theme's bundled assets (icons, fonts, FlexSearch) |
-| Hugo extended | 0.170.0 | Apache-2.0 | build tool | none | Yes | OK | Low | none |
+| Hugo extended | 0.170.1 | Apache-2.0 | build tool | none | Yes | OK | Low | none |
 
 ### 3.6 Container bases (the three `deploy/docker/Dockerfile.*` use the distroless base below, digest-pinned; the other rows are rejected alternatives)
 

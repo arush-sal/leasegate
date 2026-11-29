@@ -156,7 +156,7 @@ self_test
 
 actionlint_bin() { command -v actionlint >/dev/null && echo actionlint || echo "go tool -modfile=tools/go.mod actionlint"; }
 $(actionlint_bin)
-command -v zizmor >/dev/null || { echo "zizmor not installed (pip/cargo install zizmor; CI pins 1.32.0)" >&2; exit 1; }
+command -v zizmor >/dev/null || { echo "zizmor not installed (pip/cargo install zizmor; CI pins 1.33.1)" >&2; exit 1; }
 # --min-severity medium: exit non-zero for any finding >= medium. Offline: no audits that call GitHub.
 zizmor --offline --min-severity medium --no-progress .github/workflows
 assert_workflows

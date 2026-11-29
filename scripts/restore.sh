@@ -6,7 +6,7 @@
 set -euo pipefail
 [ $# -eq 2 ] || { echo "usage: $0 IN_FILE DATABASE_URL" >&2; exit 2; }
 in=$1 url=$2
-image=${LEASEGATE_PG_IMAGE:-postgres:18.7@sha256:9f4fd4aa918f52ae3d6f3b687f1de90d8f867cd4d520021545a9a50c120eae3b}
+image=${LEASEGATE_PG_IMAGE:-postgres:18.7@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328}
 pg() { if command -v "$1" >/dev/null; then "$@"; else docker run --rm -i --network host -e PGPASSWORD "$image" "$@"; fi; }
 [ -s "$in" ] || { echo "restore: $in is missing or empty" >&2; exit 1; }
 n="$(pg psql --dbname="$url" -tAX -v ON_ERROR_STOP=1 -c \

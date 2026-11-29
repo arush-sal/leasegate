@@ -7,7 +7,7 @@
 set -euo pipefail
 [ $# -eq 2 ] || { echo "usage: $0 DATABASE_URL OUT_FILE" >&2; exit 2; }
 url=$1 out=$2
-image=${LEASEGATE_PG_IMAGE:-postgres:18.7@sha256:9f4fd4aa918f52ae3d6f3b687f1de90d8f867cd4d520021545a9a50c120eae3b}
+image=${LEASEGATE_PG_IMAGE:-postgres:18.7@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328}
 pg() { if command -v "$1" >/dev/null; then "$@"; else docker run --rm -i --network host -e PGPASSWORD "$image" "$@"; fi; }
 umask 077
 # Fresh mode-0600 file created with O_EXCL beside the destination (never a predictable, pre-existing or symlinked path),

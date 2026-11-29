@@ -13,7 +13,7 @@ it("shows exact changes, warnings, trust verdict and the residual disclosure", (
   expect(screen.getByText(/s3:\* is broad/)).toBeInTheDocument();
   expect(screen.getByText(/UNVERIFIED/)).toBeInTheDocument();
   expect(
-    screen.getByText(/assignment removal is verified; sessions issued before the revoke may remain valid for up to 12 h/i),
+    screen.getByText(/assignment removal is verified; sessions issued before the revoke may remain valid for up to 12h/i),
   ).toBeInTheDocument();
 });
 

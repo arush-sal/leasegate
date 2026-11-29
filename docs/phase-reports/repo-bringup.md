@@ -1,7 +1,7 @@
 # Repository bring-up (2026-11-29)
 
-Repository: <https://github.com/arush-sal/leasegate> (**private**, created 2026-11-29 by the owner's authorization).
-Account plan: GitHub Free (private repo), which limits several features (section 4).
+Repository: <https://github.com/arush-sal/leasegate> (created private 2026-11-29; **public** since 2026-11-29 by the owner's
+authorization, section 7). Sections 1-6 describe the private bring-up; section 4's limits are lifted by section 7.
 
 ## 1. Pre-push checks
 
@@ -16,7 +16,7 @@ Account plan: GitHub Free (private repo), which limits several features (section
 
 | Setting | Value |
 |---|---|
-| Visibility | private |
+| Visibility | private (public since section 7) |
 | Description | Time-bound, policy-driven access requests and approvals for AWS IAM, Amazon EKS and GitHub. Built with Go, OPA, Dex and PostgreSQL. |
 | Homepage | `https://arush-sal.github.io/leasegate/` |
 | Topics | access-management, amazon-eks, aws-iam, dex, github, golang, helm, just-in-time-access, kubernetes, opa, rego, security, self-hosted |
@@ -58,7 +58,7 @@ Release pipeline completed before any tag: `.github/release-signing-keys.asc` (o
 builder for multi-arch push, and Helm chart publish (`oci://ghcr.io/arush-sal/charts`, signed by digest, package +
 SPDX SBOM + cosign bundles attached to the release).
 
-## 4. Not possible on a private repository on the Free plan
+## 4. Not possible on a private repository on the Free plan (resolved: section 7)
 
 | Feature | API result | Effect |
 |---|---|---|
@@ -93,3 +93,26 @@ protocol), `pipx` bin dir added to `GITHUB_PATH` for zizmor. act-tool deps bumpe
 Per-job local results are in `docs/validation-log.md`. GitHub-only: CodeQL analyze/upload, Pages deploy, artifact
 attestations, artifact upload, and all of `release.yml` (tag event, GHCR push, keyless cosign via Actions OIDC,
 GitHub release).
+
+## 7. Public repository (2026-11-29)
+
+Pre-public checks, re-run on all refs: `gitleaks git` (245 commits) and `gitleaks dir`: only the known false positives
+(`COSIGN_YES=true`, the `0123456789abcdef...` test key, `edge_key: 'aws/beneficiary/policy'` in a UI test); a history grep
+for private keys, `AKIA`, `ghp_`, `github_pat_`, `xox[bp]-`, `sk-` found nothing; `git log --all --name-only` never lists
+`AGENTS.md`, `CLAUDE.md`, `CODEX_CLAUDE_KICKOFF.md` or `leasegate-implementation-plan.md`. Then
+`gh repo edit --visibility public --accept-visibility-change-consequences`.
+
+| Setting | Value |
+|---|---|
+| Visibility | public |
+| Secret scanning, push protection | enabled |
+| Dependabot alerts, security updates | enabled (unchanged) |
+| Private vulnerability reporting | enabled |
+| Ruleset `master` (id 28333612, branch `~DEFAULT_BRANCH`) | block deletion and force-push (`non_fast_forward`), require signed commits, required status checks (GitHub Actions app): `test`, `lint`, `policy`, `integration`, `e2e`, `dex`, `helm` (Tests), `snapshot` (Build), `security`, `trivy-application`, `trivy-github-actions`, `zizmor` (Security). Linear history not required (`--no-ff` merges). Bypass: repository admin (always), so the owner can push directly |
+| Ruleset `release-tags` (id 28333613, tag `refs/tags/v*`) | restrict creation, update and deletion; require signed commits; bypass: repository admin |
+| Pages | `build_type=workflow`, <https://arush-sal.github.io/leasegate/>, HTTPS enforced |
+| Repository variables | `CODEQL_ENABLED=true`, `PAGES_ENABLED=true`, `ATTESTATIONS_ENABLED=true` |
+| Actions allow-list | unchanged (`docs/github-actions-allowlist.md`) |
+
+`build.yml` now also runs on `pull_request` to `master`, because `snapshot` is a required check and a check that never
+runs on a pull request would block it. Public repositories get standard hosted runners at no cost.

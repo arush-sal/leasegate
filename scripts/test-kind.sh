@@ -15,8 +15,8 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 # Pinned dependencies (bump together; digests verified at pull time).
 KIND_NODE=kindest/node:v1.36.1@sha256:3489c7674813ba5d8b1a9977baea8a6e553784dab7b84759d1014dbd78f7ebd5
-TRAEFIK_CHART=oci://ghcr.io/traefik/helm/traefik TRAEFIK_VERSION=42.4.0
-TRAEFIK_IMAGE_TAG=v3.7.18@sha256:9c437ac4f09ce6f4980a8544902d3475fdf70a1a7c578729581d2535dfa7d635
+TRAEFIK_CHART=oci://ghcr.io/traefik/helm/traefik TRAEFIK_VERSION=43.0.0
+TRAEFIK_IMAGE_TAG=v3.8.0@sha256:00c9734983e74ae35a1fc18eaee9e9da13f3dde95c4e45b3b8c3b60e0dbd2d17
 CM_CHART=oci://quay.io/jetstack/charts/cert-manager CM_VERSION=v1.21.3
 CM_DIGESTS=(--set image.digest=sha256:9f4f96a33c7774cef24466fcd85031997531a03a8d117f151126baa8d1290dcc
   --set webhook.image.digest=sha256:055ac8e9de6a0ba6763794838fe38944acc650f68ebe1b01dd8be079e580f458
@@ -29,7 +29,7 @@ CALICO_MANIFEST_SHA256=3368e62807b949438842e31f46c9b6df741731b4c755d0a622dd062b2
 CALICO_DIGESTS=(calico=sha256:fc7c26a079896ada2bea3b0bd7732430e0b095a9af726ed2150fe0894d748d4b
   node=sha256:1820b229f4aa6192bd2fc73930fcebd724387e6b8ff944c45061e81529bbd337
   third-party-cni-plugins=sha256:3e1f07559df83c36cc3ff6db7d288e8893893ea9517434d5d9cf1e326737b6f3)
-PROBE_IMAGE=docker.io/library/busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
+PROBE_IMAGE=docker.io/library/busybox:1.38.0@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4
 cni="${TEST_KIND_CNI:-kindnet}"
 case "$cni" in kindnet|calico) ;; *) echo "test-kind: TEST_KIND_CNI must be kindnet or calico, got '$cni'" >&2; exit 2;; esac
 
