@@ -46,7 +46,7 @@ What the chart does:
 
 ```sh
 # 1. Ingress and certificates (versions pinned in scripts/test-kind.sh)
-helm install traefik oci://ghcr.io/traefik/helm/traefik --version 42.4.0 -n traefik --create-namespace --wait
+helm install traefik oci://ghcr.io/traefik/helm/traefik --version 43.0.0 -n traefik --create-namespace --wait
 helm install cert-manager oci://quay.io/jetstack/charts/cert-manager --version v1.21.3 -n cert-manager \
   --create-namespace --set crds.enabled=true --wait
 kubectl create namespace leasegate
@@ -72,7 +72,7 @@ helm upgrade leasegate deploy/helm/leasegate -n leasegate -f deploy/helm/leasega
 
 ### Verification status
 
-Verified on 2026-11-16 by `make test-kind` (exit 0, commit c1aa03c; kind node v1.36.1, Traefik chart 42.4.0,
+Verified on 2026-11-29 by `make test-kind` (exit 0, v0.1.0-rc.1 release prep; kind node v1.36.1, Traefik chart 43.0.0,
 cert-manager v1.21.3), which runs these exact steps:
 
 | Step | Verified on kind | Notes |

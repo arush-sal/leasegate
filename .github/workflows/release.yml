@@ -108,13 +108,13 @@ jobs:
         with:
           name: web-dist
           path: apps/web
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
-      - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
-          cosign-release: v3.1.4
+          cosign-release: v3.1.6
       - name: GHCR login
         env:
           GH_ACTOR: ${{ github.actor }}
@@ -156,3 +156,33 @@ jobs:
             dist/checksums.txt
             dist/*.spdx.json
             dist/chart/*.tgz
+      # Image provenance (by multi-arch index digest), pushed to GHCR next to the cosign signatures.
+      - name: Image digests
+        if: vars.ATTESTATIONS_ENABLED == 'true'
+        id: images
+        run: |
+          set -euo pipefail
+          v="${VERSION#v}"
+          for x in embedded:ghcr.io/arush-sal/leasegate:$v-embedded headless:ghcr.io/arush-sal/leasegate:$v-headless web:ghcr.io/arush-sal/leasegate-web:$v; do
+            d="$(docker buildx imagetools inspect "${x#*:}" --format '{{json .Manifest.Digest}}' | tr -d '"')"
+            [[ "$d" == sha256:* ]] || { echo "no digest for ${x#*:}" >&2; exit 1; }
+            echo "${x%%:*}=$d" >> "$GITHUB_OUTPUT"
+          done
+      - if: vars.ATTESTATIONS_ENABLED == 'true'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/arush-sal/leasegate
+          subject-digest: ${{ steps.images.outputs.embedded }}
+          push-to-registry: true
+      - if: vars.ATTESTATIONS_ENABLED == 'true'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/arush-sal/leasegate
+          subject-digest: ${{ steps.images.outputs.headless }}
+          push-to-registry: true
+      - if: vars.ATTESTATIONS_ENABLED == 'true'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/arush-sal/leasegate-web
+          subject-digest: ${{ steps.images.outputs.web }}
+          push-to-registry: true

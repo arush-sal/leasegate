@@ -4,7 +4,7 @@
 # EXTRA_TAGS adds build tags (e.g. EXTRA_TAGS=embedded_ui). The container is always removed on exit. Requires docker.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
-image=postgres:18.7@sha256:9f4fd4aa918f52ae3d6f3b687f1de90d8f867cd4d520021545a9a50c120eae3b
+image=postgres:18.7@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
 pkgs=("$@")
 [ ${#pkgs[@]} -gt 0 ] || pkgs=(./cmd/... ./internal/... ./policies/... ./migrations/... ./tests/integration/...)
 tags=integration${EXTRA_TAGS:+,$EXTRA_TAGS}

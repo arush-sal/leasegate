@@ -42,7 +42,7 @@ allow-list assertions). Actions are pinned by full SHA; a new third-party action
 Run workflows locally with [act](https://github.com/nektos/act) before pushing (GitHub Actions minutes are metered):
 
 ```sh
-make act                          # every workflow triggered by push
+make act                          # test, security, build, docs, codeql in turn (release.yml is GitHub-only)
 make act-test                     # one workflow (.github/workflows/test.yml)
 make act-test ACT_ARGS='-j lint'  # one job
 ACT_EVENT=pull_request make act-security

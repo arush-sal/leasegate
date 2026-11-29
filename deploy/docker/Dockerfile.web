@@ -1,7 +1,7 @@
 # Standalone UI image: Vite static bundle served by the stdlib leasegate-web server (cmd/leasegate-web)
 # on distroless (no shell, no GPL packages). Not an authorization point: the Ingress routes /api, /auth,
 # /health to the backend (ADR-0003). Context from GoReleaser dockers_v2 or `make docker-local`.
-FROM gcr.io/distroless/static-debian13:nonroot@sha256:aafe993665bf6200db38a02c11a9351e782a84b6a45e7f33b6695638c88e3931
+FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 ARG TARGETPLATFORM
 ARG VERSION=dev
 ARG REVISION=unknown
