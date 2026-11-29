@@ -3,22 +3,31 @@ title: Release verification
 weight: 7
 ---
 
-No release has been published yet. When one exists, verify before running it:
+Verify a release before running it (example: `v0.1.0-rc.1`; every command below was run against it). The signing identity is
+the release workflow at the tag:
 
 ```sh
-sha256sum -c checksums.txt
-cosign verify-blob --bundle checksums.txt.sigstore.json \
-  --certificate-identity-regexp '^https://github.com/arush-sal/leasegate/' \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com checksums.txt
-gh attestation verify <artifact> --repo arush-sal/leasegate
+ID='^https://github.com/arush-sal/leasegate/.github/workflows/release.yml@refs/tags/v0.1.0-rc.1$'
+ISS=https://token.actions.githubusercontent.com
+gh release download v0.1.0-rc.1 -R arush-sal/leasegate
+sha256sum --ignore-missing -c checksums.txt
+cosign verify-blob --bundle checksums.txt.sigstore.json --certificate-identity-regexp "$ID" \
+  --certificate-oidc-issuer "$ISS" checksums.txt          # same for any archive, SBOM or the chart .tgz
+gh attestation verify leasegate_0.1.0-rc.1_linux_amd64.tar.gz -R arush-sal/leasegate \
+  --signer-workflow arush-sal/leasegate/.github/workflows/release.yml
+
+# Images (multi-arch linux/amd64 + linux/arm64) and the chart are signed by digest; images also carry provenance.
+d=$(docker buildx imagetools inspect ghcr.io/arush-sal/leasegate:0.1.0-rc.1-embedded --format '{{json .Manifest.Digest}}' | tr -d '"')
+cosign verify "ghcr.io/arush-sal/leasegate@$d" --certificate-identity-regexp "$ID" --certificate-oidc-issuer "$ISS"
+gh attestation verify "oci://ghcr.io/arush-sal/leasegate@$d" -R arush-sal/leasegate
+helm show chart oci://ghcr.io/arush-sal/charts/leasegate --version 0.1.0-rc.1
+cosign verify ghcr.io/arush-sal/charts/leasegate@<chart digest> --certificate-identity-regexp "$ID" --certificate-oidc-issuer "$ISS"
 ```
 
-Build provenance (`gh attestation verify`) is published only while the repository variable `ATTESTATIONS_ENABLED` is
-`true` (attestations on a private repository need GitHub Enterprise Cloud); the cosign bundles are always published.
-The Helm chart is pushed to `oci://ghcr.io/arush-sal/charts/leasegate` and signed by digest.
-
-Images and the Helm chart are signed by digest (`cosign verify ghcr.io/arush-sal/leasegate@sha256:...`). SPDX SBOMs ship next
-to each archive. Tags are `vX.Y.Z` or `vX.Y.Z-rc.N`, must be annotated, and the tagged commit must be on `master`.
+Images: `ghcr.io/arush-sal/leasegate:<version>-embedded`, `:<version>-headless` and `ghcr.io/arush-sal/leasegate-web:<version>`
+(public). SPDX SBOMs ship next to each archive and the chart. Build provenance is produced while the repository variable
+`ATTESTATIONS_ENABLED` is `true`; cosign bundles are always published. Tags are `vX.Y.Z` or `vX.Y.Z-rc.N`, must be annotated
+and GPG-signed by a key in `.github/release-signing-keys.asc`, and the tagged commit must be on `master`.
 
 ## Local release proof
 

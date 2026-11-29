@@ -31,14 +31,14 @@ GitHub. People request access for a limited time, approvers decide, an embedded 
 check every change, and a worker grants and revokes it, recording state only after reading the provider back. Built with Go,
 OPA, Dex and PostgreSQL.
 
-**Status: pre-release, Phase 1.** The foundation (sessions, PostgreSQL, River jobs, OPA, minimal UI) works against **mock
-providers only**. Real AWS, EKS and GitHub adapters are not implemented, nothing has been tested against a real account, and
-no release has been published. Slack, Jira and email intake are planned for a later phase.
+**Status: pre-release (`v0.1.0-rc.1`).** AWS IAM, Amazon EKS and GitHub adapters are implemented and tested against fakes,
+LocalStack and kind only; nothing has been run against a real AWS account, EKS cluster or GitHub organization yet (real-sandbox
+gates are pending). Slack, Jira and email intake are planned for a later phase.
 
 ## Install
 
-No release exists yet, so there is nothing to download. Build from source with `make build`. Planned per release (see
-[docs](docs/content/docs/install.md)):
+Latest pre-release: [`v0.1.0-rc.1`](https://github.com/arush-sal/leasegate/releases/tag/v0.1.0-rc.1) (or build from source
+with `make build`; see [docs](docs/content/docs/install.md)). Each release ships:
 
 - Binaries: `leasegate` (UI embedded) and `leasegate-headless` (API only), plus the `leasegate-web` static bundle.
 - OCI images: `ghcr.io/arush-sal/leasegate` (`-embedded`, `-headless` tags) and `ghcr.io/arush-sal/leasegate-web`.

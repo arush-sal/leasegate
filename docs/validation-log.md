@@ -262,3 +262,13 @@ GitHub, Slack, Jira or SMTP call. The `make dev` stack was not touched.
 | `make test-e2e` | 2 at `7dafc57` (vite SSO deep link: helper clicked **Approve**); 0 at `22f0cfb`, 39 passed, 1 skipped |
 | `make security` | 0 |
 | `make build` | 0 |
+
+## 2026-11-29 Public repository and v0.1.0-rc.1
+
+`docs/phase-reports/release-rc1.md`. Local: `make check-generated lint lint-workflows test test-policy security
+license-inventory test-integration test-e2e build test-kind` pass on `1d99716`. act: Tests 7/7 (`test` rerun alone after a
+load timeout), Security 4/4, Build `snapshot`, Docs `build` pass; CodeQL skipped. Found by act only: blanket indirect bumps
+broke `tools/act` (actionlint) and `tools/go.mod` (yaml/v4 v4.0.0 vs actionlint), fixed before push (local lint used an
+`actionlint` on PATH). GitHub on `f38ffbc`: Tests 46271744346, Build 46271744361, Security 46271744331, CodeQL 46271744439,
+Docs 46271744348 all success. Release 46272736419 success; checksums, cosign (blobs, 3 images, chart) and attestations
+(archives, chart, 3 images) verified.
