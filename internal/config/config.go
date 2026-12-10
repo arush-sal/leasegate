@@ -45,10 +45,14 @@ const minPseudonymKey = 32
 
 // Config is the whole process configuration.
 type Config struct {
-	Env                   string // "dev" | "staging" | "production"; dev-only knobs below fail validation outside dev (mock/static: production only)
-	DatabaseURL           string
-	PublicURL             *url.URL
-	HTTPAddr, MetricsAddr string
+	Env         string // "dev" | "staging" | "production"; dev-only knobs below fail validation outside dev (mock/static: production only)
+	DatabaseURL string
+	// DatabaseAppRole, when set, is the DML-only role `leasegate migrate` grants least privilege to (the migrate
+	// connection is then the owner). DatabaseAllowOwnerRole lets production doctor pass while connected as an owner.
+	DatabaseAppRole        string
+	DatabaseAllowOwnerRole bool
+	PublicURL              *url.URL
+	HTTPAddr, MetricsAddr  string
 	// ShutdownTimeout bounds the graceful HTTP drain after SIGTERM. The chart's terminationGracePeriodSeconds
 	// covers preStop sleep + this + headroom, so in-flight requests finish before SIGKILL.
 	ShutdownTimeout time.Duration
@@ -323,6 +327,9 @@ func (c Config) validate() []error {
 	if c.DatabaseURL == "" {
 		bad("DATABASE_URL", "required")
 	}
+	if r := c.DatabaseAppRole; r != "" && (!roleRe.MatchString(r) || strings.HasPrefix(r, "pg_")) {
+		bad("DATABASE_APP_ROLE", "lowercase SQL identifier ([a-z_][a-z0-9_]{0,62}, not pg_*) required")
+	}
 	switch u := c.PublicURL; {
 	case u == nil || !u.IsAbs() || u.Host == "":
 		bad("PUBLIC_URL", "absolute URL required")
@@ -380,6 +387,9 @@ func (c Config) validate() []error {
 	}
 	return errs
 }
+
+// roleRe is an unquoted PostgreSQL identifier that needs no quoting (lowercase, <= NAMEDATALEN-1 bytes).
+var roleRe = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
 
 var accountRe = regexp.MustCompile(`^[0-9]{12}$`)
 

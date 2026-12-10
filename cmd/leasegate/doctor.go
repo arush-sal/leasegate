@@ -20,7 +20,8 @@ import (
 
 // doctor checks the deployment and exits 1 on any failure: configuration
 // (which refuses production + mock), database, goose and River at head,
-// policy bundle loads with the build digest, OIDC discovery, directory.
+// policy bundle loads with the build digest, database role (production must not
+// connect as a table owner), OIDC discovery, directory.
 func doctor(_ []string, stdout, _ io.Writer) int {
 	failed := false
 	report := func(name string, err error) {
@@ -51,6 +52,7 @@ func doctor(_ []string, stdout, _ io.Writer) int {
 			err = fmt.Errorf("%s; run leasegate migrate", s)
 		}
 		report("migrations", err)
+		checkDatabaseRole(ctx, cfg, st, stdout, report)
 	}
 	report("policy", checkPolicy(ctx, cfg))
 	report("oidc", checkOIDC(ctx, cfg.OIDC.Issuer))
@@ -59,6 +61,25 @@ func doctor(_ []string, stdout, _ io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+// checkDatabaseRole fails production when the connected role can act as a table owner: it could
+// ALTER TABLE ... DISABLE TRIGGER and rewrite the append-only audit chain. Elsewhere it warns.
+func checkDatabaseRole(ctx context.Context, cfg config.Config, st *postgres.Store, stdout io.Writer, report func(string, error)) {
+	owned, err := jobs.OwnerTables(ctx, st.Pool, "")
+	if err != nil || len(owned) == 0 {
+		report("database-role", err)
+		return
+	}
+	msg := fmt.Sprintf("the connected database role owns or can act as the owner of %d LeaseGate tables (e.g. %s), so it "+
+		"could disable the append-only audit triggers; connect api/worker as a DML-only role (create it, run leasegate migrate "+
+		"as the owner with LEASEGATE_DATABASE_APP_ROLE=<role>, point LEASEGATE_DATABASE_URL at <role>) or set "+
+		"LEASEGATE_DATABASE_ALLOW_OWNER_ROLE=true to accept the risk", len(owned), owned[0])
+	if cfg.Env == config.EnvProduction && !cfg.DatabaseAllowOwnerRole {
+		report("database-role", errors.New(msg))
+		return
+	}
+	fmt.Fprintf(stdout, "WARN database-role: %s\n", msg)
 }
 
 func checkPolicy(ctx context.Context, cfg config.Config) error {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
@@ -89,4 +90,99 @@ func Status(ctx context.Context, pool *pgxpool.Pool) (MigrationStatus, error) {
 		s.RiverCurrent = have[len(have)-1].Version
 	}
 	return s, nil
+}
+
+// querier is satisfied by *pgxpool.Pool and pgx.Tx.
+type querier interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
+func column(ctx context.Context, q querier, sql string, args ...any) ([]string, error) {
+	rows, err := q.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+// AppendOnlyTables lists, sorted, the tables of the current schema whose rows a reject_mutation
+// trigger protects (audit chain, policy decisions). Derived from the catalog so a new append-only
+// migration is covered without a second list to keep in sync.
+func AppendOnlyTables(ctx context.Context, q querier) ([]string, error) {
+	return column(ctx, q, `SELECT DISTINCT c.relname::text FROM pg_trigger t
+		JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_proc p ON p.oid = t.tgfoid
+		WHERE NOT t.tgisinternal AND p.proname = 'reject_mutation' AND c.relnamespace = current_schema()::regnamespace
+		ORDER BY 1`)
+}
+
+// OwnerTables lists the tables of the current schema that role (current_user when "") owns or can
+// act as the owner of (owner, member of the owner, superuser): such a role can ALTER TABLE ...
+// DISABLE TRIGGER and rewrite the append-only tables.
+func OwnerTables(ctx context.Context, q querier, role string) ([]string, error) {
+	return column(ctx, q, `SELECT c.relname::text FROM pg_class c
+		WHERE c.relkind IN ('r', 'p') AND c.relnamespace = current_schema()::regnamespace
+		AND pg_has_role(coalesce(nullif($1, ''), current_user), c.relowner, 'MEMBER') ORDER BY 1`, role)
+}
+
+// readOnlyTables are migration bookkeeping the application reads (doctor, River) but never writes.
+var readOnlyTables = []string{"goose_db_version", "river_migration"}
+
+// GrantAppRole gives role least privilege on the current schema, in one transaction, idempotently:
+// DML on every table, SELECT+INSERT on append-only tables, SELECT on migration bookkeeping,
+// sequences and functions as needed, and default privileges for tables the migrating role creates
+// later. Anything broader granted earlier is revoked first. role must not be able to act as owner.
+func GrantAppRole(ctx context.Context, pool *pgxpool.Pool, role string) error {
+	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if owned, err := OwnerTables(ctx, tx, role); err != nil {
+			return err
+		} else if len(owned) > 0 {
+			return fmt.Errorf("app role %q owns or can act as the owner of %d tables (e.g. %s): use a separate role without "+
+				"ownership, membership in the owner role or superuser (REASSIGN OWNED BY %[1]s TO <owner>)", role, len(owned), owned[0])
+		}
+		appendOnly, err := AppendOnlyTables(ctx, tx)
+		if err != nil {
+			return err
+		}
+		var schema string
+		var version int
+		if err := tx.QueryRow(ctx, `SELECT current_schema(), current_setting('server_version_num')::int`).Scan(&schema, &version); err != nil {
+			return err
+		}
+		r, s := pgx.Identifier{role}.Sanitize(), pgx.Identifier{schema}.Sanitize()
+		stmts := []string{
+			"REVOKE ALL ON SCHEMA " + s + " FROM " + r,
+			"GRANT USAGE ON SCHEMA " + s + " TO " + r,
+			"REVOKE ALL ON ALL TABLES IN SCHEMA " + s + " FROM " + r,
+			"REVOKE ALL ON ALL SEQUENCES IN SCHEMA " + s + " FROM " + r,
+			"GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA " + s + " TO " + r,
+			"GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA " + s + " TO " + r,
+			"GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA " + s + " TO " + r,
+			"ALTER DEFAULT PRIVILEGES IN SCHEMA " + s + " GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO " + r,
+			"ALTER DEFAULT PRIVILEGES IN SCHEMA " + s + " GRANT USAGE, SELECT ON SEQUENCES TO " + r,
+		}
+		for _, t := range appendOnly {
+			stmts = append(stmts, "REVOKE UPDATE, DELETE ON "+pgx.Identifier{schema, t}.Sanitize()+" FROM "+r)
+		}
+		for _, t := range readOnlyTables {
+			stmts = append(stmts, "REVOKE INSERT, UPDATE, DELETE ON "+pgx.Identifier{schema, t}.Sanitize()+" FROM "+r)
+		}
+		if version >= 170000 { // River's reindexer runs REINDEX INDEX CONCURRENTLY on river_job (MAINTAIN is PG17+)
+			stmts = append(stmts, "GRANT MAINTAIN ON "+pgx.Identifier{schema, "river_job"}.Sanitize()+" TO "+r)
+		}
+		for _, q := range stmts {
+			if _, err := tx.Exec(ctx, q); err != nil {
+				return fmt.Errorf("grant app role: %s: %w", q, err)
+			}
+		}
+		// GRANT by a non-owner only warns: verify it took.
+		missing, err := column(ctx, tx, `SELECT c.relname::text FROM pg_class c WHERE c.relkind IN ('r', 'p')
+			AND c.relnamespace = current_schema()::regnamespace AND NOT has_table_privilege($1, c.oid, 'SELECT') ORDER BY 1`, role)
+		if err != nil {
+			return err
+		}
+		if len(missing) > 0 {
+			return fmt.Errorf("grant app role: %q still lacks SELECT on %v: run leasegate migrate as the owner of every LeaseGate table", role, missing)
+		}
+		return nil
+	})
 }
