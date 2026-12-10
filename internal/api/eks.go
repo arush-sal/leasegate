@@ -213,18 +213,12 @@ func clusterConfig(sc db.ApprovedProviderScope) (eks.ClusterConfig, error) {
 	return c, err
 }
 
-// registerEKSScope checks an eks registration body: the scope key is a
-// cluster key in a registered AWS account and the allowlist is valid.
+// registerEKSScope checks that the (already validated, scopes.Spec.Validate)
+// cluster's AWS account is registered and returns the stored allowlist.
 func registerEKSScope(ctx context.Context, q *db.Queries, scopeKey string, cfg *eks.ClusterConfig) ([]byte, error) {
 	acct, _, _, err := eks.ParseClusterKey(scopeKey)
-	switch {
-	case err != nil:
+	if err != nil {
 		return nil, badf("scope_key must be an EKS cluster key aws/<account>/eks/<region>/<cluster>")
-	case cfg == nil:
-		return nil, badf("eks allowlist required for provider eks")
-	}
-	if err := cfg.Validate(); err != nil {
-		return nil, badf("eks: %v", err)
 	}
 	if _, err := q.ApprovedScope(ctx, db.ApprovedScopeParams{Provider: string(domain.ProviderAWS), ScopeKey: acct}); errors.Is(err, pgx.ErrNoRows) {
 		return nil, outOfScope("the cluster's AWS account is not an approved scope")

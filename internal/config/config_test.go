@@ -376,3 +376,12 @@ func TestFakeProvidersMode(t *testing.T) {
 		t.Errorf("unknown mode accepted: %v", err)
 	}
 }
+
+func TestScopesFile(t *testing.T) {
+	e := dev()
+	e["LEASEGATE_SCOPES_FILE"] = "/etc/leasegate/scopes.yaml"
+	c, err := config.Load(env(e))
+	if err != nil || c.ScopesFile != "/etc/leasegate/scopes.yaml" {
+		t.Fatalf("%q %v", c.ScopesFile, err)
+	}
+}

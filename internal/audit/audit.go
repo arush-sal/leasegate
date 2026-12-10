@@ -30,12 +30,13 @@ const (
 	OriginWorker     = "worker"
 	OriginReconciler = "reconciler"
 	OriginDetector   = "detector"
-	OriginSlack      = "slack" // Phase 5: signed Slack command or interaction
-	OriginJira       = "jira"  // Phase 5: authenticated Jira webhook
+	OriginSlack      = "slack"  // Phase 5: signed Slack command or interaction
+	OriginJira       = "jira"   // Phase 5: authenticated Jira webhook
+	OriginConfig     = "config" // declarative scopes file applied by `leasegate migrate`
 )
 
 // Origins lists every origin.
-var Origins = []string{OriginWeb, OriginAPI, OriginWorker, OriginReconciler, OriginDetector, OriginSlack, OriginJira}
+var Origins = []string{OriginWeb, OriginAPI, OriginWorker, OriginReconciler, OriginDetector, OriginSlack, OriginJira, OriginConfig}
 
 // Outbox topics.
 const (

@@ -15,20 +15,22 @@ import (
 const approveGitHubScope = `-- name: ApproveGitHubScope :one
 UPDATE approved_provider_scopes SET updated_at = now(), status = 'approved', approved_by = $1, approved_at = $2,
  github_config = $3, protect_tag_key = $4, protect_tag_value = $5,
- allowed_catalogs = $6
-WHERE provider = 'github' AND scope_key = $7 AND status = 'pending' AND external_id = $8
-RETURNING id, provider, scope_key, external_id, status, approved_by, approved_at, allowed_catalogs, protect_tag_key, protect_tag_value, created_at, updated_at, eks_config, github_config
+ allowed_catalogs = $6,
+ protected_by_design = $7
+WHERE provider = 'github' AND scope_key = $8 AND status = 'pending' AND external_id = $9
+RETURNING id, provider, scope_key, external_id, status, approved_by, approved_at, allowed_catalogs, protect_tag_key, protect_tag_value, created_at, updated_at, eks_config, github_config, protected_by_design
 `
 
 type ApproveGitHubScopeParams struct {
-	ApprovedBy      *uuid.UUID
-	ApprovedAt      *time.Time
-	GithubConfig    []byte
-	ProtectTagKey   *string
-	ProtectTagValue *string
-	AllowedCatalogs []string
-	ScopeKey        string
-	InstallationID  *string
+	ApprovedBy        *uuid.UUID
+	ApprovedAt        *time.Time
+	GithubConfig      []byte
+	ProtectTagKey     *string
+	ProtectTagValue   *string
+	AllowedCatalogs   []string
+	ProtectedByDesign bool
+	ScopeKey          string
+	InstallationID    *string
 }
 
 func (q *Queries) ApproveGitHubScope(ctx context.Context, arg ApproveGitHubScopeParams) (ApprovedProviderScope, error) {
@@ -39,6 +41,7 @@ func (q *Queries) ApproveGitHubScope(ctx context.Context, arg ApproveGitHubScope
 		arg.ProtectTagKey,
 		arg.ProtectTagValue,
 		arg.AllowedCatalogs,
+		arg.ProtectedByDesign,
 		arg.ScopeKey,
 		arg.InstallationID,
 	)
@@ -58,6 +61,7 @@ func (q *Queries) ApproveGitHubScope(ctx context.Context, arg ApproveGitHubScope
 		&i.UpdatedAt,
 		&i.EksConfig,
 		&i.GithubConfig,
+		&i.ProtectedByDesign,
 	)
 	return i, err
 }
@@ -177,7 +181,7 @@ func (q *Queries) GitHubResources(ctx context.Context) ([]Resource, error) {
 }
 
 const gitHubScopes = `-- name: GitHubScopes :many
-SELECT id, provider, scope_key, external_id, status, approved_by, approved_at, allowed_catalogs, protect_tag_key, protect_tag_value, created_at, updated_at, eks_config, github_config FROM approved_provider_scopes WHERE provider = 'github'
+SELECT id, provider, scope_key, external_id, status, approved_by, approved_at, allowed_catalogs, protect_tag_key, protect_tag_value, created_at, updated_at, eks_config, github_config, protected_by_design FROM approved_provider_scopes WHERE provider = 'github'
  AND (status = 'approved' OR $1::boolean) ORDER BY scope_key
 `
 
@@ -205,6 +209,7 @@ func (q *Queries) GitHubScopes(ctx context.Context, includePending bool) ([]Appr
 			&i.UpdatedAt,
 			&i.EksConfig,
 			&i.GithubConfig,
+			&i.ProtectedByDesign,
 		); err != nil {
 			return nil, err
 		}

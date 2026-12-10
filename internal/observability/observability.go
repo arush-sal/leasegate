@@ -23,6 +23,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+
+	"github.com/arush-sal/leasegate/internal/storage/postgres/db"
 )
 
 const redacted = "[REDACTED]"
@@ -324,4 +326,38 @@ func NewMetricsServer(addr string, g prometheus.Gatherer) *http.Server {
 	mux.Handle("GET /metrics", MetricsHandler(g))
 	return &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 10 * time.Second,
 		WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second}
+}
+
+type parentCollector struct {
+	pool *pgxpool.Pool
+	desc *prometheus.Desc
+}
+
+func (c *parentCollector) Describe(ch chan<- *prometheus.Desc) { ch <- c.desc }
+
+// Collect emits one series per registered cluster scope (the label is bounded by registered scopes):
+// 1 when the cluster carries the scope's protect tag (every grant is denied), else 0; 0 when the
+// scope is protected_by_design.
+func (c *parentCollector) Collect(ch chan<- prometheus.Metric) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	rows, err := db.New(c.pool).EKSScopeParentProtection(ctx)
+	if err != nil {
+		ch <- prometheus.NewInvalidMetric(c.desc, err)
+		return
+	}
+	for _, r := range rows {
+		v := 0.0
+		if r.ParentProtected && !r.ProtectedByDesign {
+			v = 1
+		}
+		ch <- prometheus.MustNewConstMetric(c.desc, prometheus.GaugeValue, v, r.ScopeKey)
+	}
+}
+
+// RegisterParentProtectedCollector registers leasegate_scope_parent_protected{scope}, evaluated per scrape.
+func RegisterParentProtectedCollector(reg prometheus.Registerer, pool *pgxpool.Pool) {
+	reg.MustRegister(&parentCollector{pool: pool, desc: prometheus.NewDesc("leasegate_scope_parent_protected",
+		"1 when a registered scope's parent resource carries the scope's protect tag, so every grant in it is denied (SQL, per scrape).",
+		[]string{"scope"}, nil)})
 }

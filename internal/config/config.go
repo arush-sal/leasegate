@@ -51,6 +51,7 @@ type Config struct {
 	// connection is then the owner). DatabaseAllowOwnerRole lets production doctor pass while connected as an owner.
 	DatabaseAppRole        string
 	DatabaseAllowOwnerRole bool
+	ScopesFile             string // LEASEGATE_SCOPES_FILE: declarative provider scopes applied by `leasegate migrate`
 	PublicURL              *url.URL
 	HTTPAddr, MetricsAddr  string
 	// ShutdownTimeout bounds the graceful HTTP drain after SIGTERM. The chart's terminationGracePeriodSeconds

@@ -1411,6 +1411,7 @@ export interface components {
             status: "pending" | "approved" | "revoked";
             protect_tag_key?: string;
             protect_tag_value?: string;
+            protected_by_design?: boolean;
             allowed_catalogs: string[];
             eks?: components["schemas"]["EKSClusterConfig"];
             github?: components["schemas"]["GitHubOrgConfig"];
@@ -1439,6 +1440,8 @@ export interface components {
             installation_id?: string;
             protect_tag_key: string;
             protect_tag_value: string;
+            /** @description The parent resource carries the protect tag on purpose; silences the parent-protected warning and gauge. */
+            protected_by_design?: boolean;
             allowed_catalogs?: string[];
             reason: string;
         };
