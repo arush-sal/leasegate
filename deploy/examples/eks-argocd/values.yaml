@@ -1,0 +1,115 @@
+# Example: LeaseGate on EKS, deployed by ArgoCD, managing EKS clusters in two regions of ONE AWS account.
+# All names (example.com, 111122223333, dev-use1, prod-apse2, ...) are placeholders: replace them.
+# Used by application.yaml (inline) or as `helm template leasegate deploy/helm/leasegate -f values.yaml`.
+env: production
+publicUrl: https://leasegate.example.com
+
+migrate:
+  mode: argocdWave   # SA/ConfigMap wave 0, migrate Job wave 1, Deployments wave 2; Job name carries a values hash, no TTL
+
+# Two database roles, both Secrets created by External Secrets Operator (ExternalSecret must be sync-wave "0" or lower):
+#   leasegate-db        -> URL of the DML-only app role (api, worker, doctor)
+#   leasegate-db-owner  -> URL of the schema owner (migrate Job only); it grants appRole least privilege after migrating.
+database:
+  existingSecret: leasegate-db
+  urlKey: url
+  migrate: {existingSecret: leasegate-db-owner, urlKey: url}
+  appRole: leasegate_app
+  allowOwnerRole: false   # doctor fails in production if the app role owns tables
+
+# Direct Google OIDC (no Dex). dex.* is simply the OIDC client config in both modes.
+oidc: {mode: google}
+dex:
+  issuer: https://accounts.google.com
+  clientId: 1234567890-example.apps.googleusercontent.com
+  clientSecret: {existingSecret: leasegate-oidc, key: client-secret}
+  redirectUrl: https://leasegate.example.com/auth/callback
+session:
+  auditPseudonymKey: {existingSecret: leasegate-audit, key: audit-pseudonym-key}
+auth:
+  allowedConnectors: []            # must be empty in google mode
+  allowedDomains: [example.com]    # checked against the token's hd claim
+  allowedUsers: [contractor@gmail.example]   # accounts without hd (consumer/vendor) must be listed exactly
+  adminGroups: [leasegate-admins@example.com]
+  approverGroups: [platform-leads@example.com]
+  auditorGroups: [security@example.com]
+directory:
+  mode: google
+  adminSubject: workspace-admin@example.com
+  serviceAccount: {existingSecret: leasegate-directory-sa, key: service-account.json}
+
+# Providers: the worker is the only pod that gets these (and the only SA with an IAM role).
+providers:
+  aws: {enabled: true, accountId: "111122223333", region: us-east-1}
+  eks: {enabled: true, accountId: "111122223333", regions: [us-east-1, ap-southeast-2]}
+  github:
+    enabled: true
+    appId: "123456"
+    privateKey: {existingSecret: leasegate-github-app, key: private-key.pem}
+githubLink:
+  clientId: Iv1.0123456789abcdef
+  clientSecret: {existingSecret: leasegate-github-link, key: client-secret}
+
+# IRSA: only the worker ServiceAccount may carry the role (rendering fails otherwise). automountServiceAccountToken stays
+# false: the EKS pod identity webhook injects its own projected token volume regardless.
+serviceAccount:
+  worker:
+    annotations:
+      eks.amazonaws.com/role-arn: arn:aws:iam::111122223333:role/leasegate-worker
+
+# Annotation-based Prometheus scraping (no prometheus-operator). Alert rules: deploy/prometheus/rules.yaml.
+metrics:
+  prometheusAnnotations: {enabled: true}
+
+# NetworkPolicy is default-deny; open only what is needed. Honest limitation: NetworkPolicy has NO FQDN support. Egress
+# to Google, AWS and GitHub APIs can only be CIDR/port based (those ranges are large and change: AWS publishes ip-ranges.json,
+# GitHub publishes /meta) or you route egress through a proxy / egress gateway / FQDN-aware CNI policy (Cilium,
+# Calico) and allow only that. The 0.0.0.0/0 on 443 below, with the cluster-internal ranges excluded, is the simple option.
+networkPolicy:
+  enabled: true
+  ingressFrom:
+    - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ingress-nginx}}
+  metricsFrom:
+    - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}
+      podSelector: {matchLabels: {app.kubernetes.io/name: prometheus}}
+  egress:
+    # PostgreSQL (CloudNativePG service in-cluster; for RDS use its subnet CIDR instead).
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: databases}}
+          podSelector: {matchLabels: {cnpg.io/cluster: leasegate-pg}}
+      ports: [{port: 5432, protocol: TCP}]
+    # accounts.google.com, oauth2/www/admin.googleapis.com, sts/iam/eks.<region>.amazonaws.com (us-east-1, ap-southeast-2)
+    # and api.github.com, all HTTPS. Not expressible per host; see the note above.
+    - to:
+        - ipBlock: {cidr: 0.0.0.0/0, except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16]}
+      ports: [{port: 443, protocol: TCP}]
+
+# Declarative per-environment allowlists, applied by `leasegate migrate` (upsert only; unlisted scopes are left alone).
+# Dedicated protect tag: a cluster carrying leasegate-protect=true is not grantable. Never use a tag Terraform puts on
+# everything (e.g. Managed-By) as the protect tag: every grant would be denied (rejected unless explicitly overridden).
+scopes:
+  - provider: aws
+    scope_key: "111122223333"
+    protect_tag_key: leasegate-protect
+    protect_tag_value: "true"
+  # Staging: broad (cluster scope allowed, edit access).
+  - provider: eks
+    scope_key: aws/111122223333/eks/us-east-1/dev-use1
+    protect_tag_key: leasegate-protect
+    protect_tag_value: "true"
+    eks:
+      allowed_policy_arns:
+        - arn:aws:eks::aws:cluster-access-policy/AmazonEKSViewPolicy
+        - arn:aws:eks::aws:cluster-access-policy/AmazonEKSEditPolicy
+      allowed_namespaces: [default, apps]
+      allow_cluster_scope: true
+  # Production: narrow (read-only, named namespaces, no cluster scope).
+  - provider: eks
+    scope_key: aws/111122223333/eks/ap-southeast-2/prod-apse2
+    protect_tag_key: leasegate-protect
+    protect_tag_value: "true"
+    eks:
+      allowed_policy_arns:
+        - arn:aws:eks::aws:cluster-access-policy/AmazonEKSViewPolicy
+      allowed_namespaces: [apps]
+      allow_cluster_scope: false
