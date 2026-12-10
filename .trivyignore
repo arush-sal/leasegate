@@ -1,0 +1,3 @@
+# Owner-approved, time-limited exceptions (mirrors tools/**/osv-scanner.toml).
+# blakesmith/ar: build-time tool dependency only (goreleaser/nfpm deb packaging), not in any LeaseGate artifact; no upstream fix.
+GHSA-8r27-mm5g-38ww exp:2027-02-15
