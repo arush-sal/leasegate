@@ -23,6 +23,7 @@
 //   - Connector pin: the Dex connector (federated_claims.connector_id) must be
 //     in AllowedConnectors. Dex's google connector is the only place Google's
 //     hd is checked, so a login through any other connector is denied.
+//   - Google direct mode (GoogleDirect): no connector pin; see Config.GoogleDirect.
 //   - Empty AllowedUsers and AllowedGroups deny all requester login unless
 //     AllowAnyDomainUser is explicitly true (ID-001).
 //   - Emails and hd must be printable ASCII; only ASCII is case-folded, so
@@ -51,6 +52,14 @@ type Config struct {
 	// AllowedConnectors is required: Dex connector ids (exact match) whose
 	// logins are accepted, e.g. ["google"]. Empty denies every login.
 	AllowedConnectors []string
+	// GoogleDirect is LEASEGATE_OIDC_MODE=google: tokens come straight from
+	// Google, so there is no connector to pin and AllowedConnectors is ignored.
+	// A token with hd must have hd (and the email domain) in AllowedDomains; a
+	// token without hd is admitted only for an exact AllowedUsers email whose
+	// domain is NOT in AllowedDomains (an allowed domain without hd means an
+	// unmanaged account using a company address). Group and domain-only rules
+	// never admit a token without hd.
+	GoogleDirect bool
 	// AllowAnyDomainUser, when true and AllowedUsers and AllowedGroups are both
 	// empty, lets any verified account in AllowedDomains log in as requester.
 	// Default false: empty allowlists deny all (fail closed, ID-001).
@@ -128,7 +137,7 @@ func New(cfg Config, gv GroupVerifier) *Policy {
 
 // Evaluate applies the domain, hosted-domain and user/group rules to id.
 func (p *Policy) Evaluate(ctx context.Context, id *oidc.Identity) Decision {
-	if id.Connector == "" || !slices.Contains(p.cfg.AllowedConnectors, id.Connector) {
+	if !p.cfg.GoogleDirect && (id.Connector == "" || !slices.Contains(p.cfg.AllowedConnectors, id.Connector)) {
 		return Decision{Reason: "connector not allowed"}
 	}
 	email, ok := asciiLower(id.Email)
@@ -136,16 +145,23 @@ func (p *Policy) Evaluate(ctx context.Context, id *oidc.Identity) Decision {
 	if !ok || at < 1 || strings.Count(email, "@") != 1 {
 		return Decision{Reason: "malformed email"}
 	}
-	if !slices.Contains(p.cfg.AllowedDomains, email[at+1:]) {
-		return Decision{Reason: "email domain not allowed"}
-	}
-	if hd, ok := asciiLower(id.HostedDomain); !ok {
+	domainOK := slices.Contains(p.cfg.AllowedDomains, email[at+1:])
+	hd, ok := asciiLower(id.HostedDomain)
+	switch {
+	case !ok:
 		return Decision{Reason: "malformed hosted domain"}
-	} else if hd != "" {
-		if !slices.Contains(p.cfg.AllowedDomains, hd) {
-			return Decision{Reason: "hosted domain not allowed"}
-		}
-	} else if p.cfg.RequireHD {
+	case hd != "" && !slices.Contains(p.cfg.AllowedDomains, hd):
+		return Decision{Reason: "hosted domain not allowed"}
+	case hd == "" && p.cfg.GoogleDirect && domainOK:
+		// An unmanaged Google account can carry any email address: no suffix trust.
+		return Decision{Reason: "allowed email domain without hosted domain claim"}
+	case hd == "" && p.cfg.GoogleDirect && !slices.Contains(p.cfg.AllowedUsers, email):
+		return Decision{Reason: "no hosted domain claim and not an allowlisted user"}
+	case hd == "" && p.cfg.GoogleDirect:
+		// allowlisted external account: falls through to the user allowlist below
+	case !domainOK:
+		return Decision{Reason: "email domain not allowed"}
+	case hd == "" && p.cfg.RequireHD:
 		return Decision{Reason: "hosted domain claim required but absent"}
 	}
 
