@@ -165,12 +165,30 @@ func serve(args []string, stdout, stderr io.Writer) int {
 	return code
 }
 
+// authConfig maps the process config to the OIDC client and login policy
+// settings; LEASEGATE_OIDC_MODE=google switches both to direct Google login.
+func authConfig(cfg config.Config) (oidc.Config, authpolicy.Config) {
+	a, google := cfg.Auth, cfg.OIDC.Mode == config.OIDCModeGoogle
+	oc := oidc.Config{Issuer: cfg.OIDC.Issuer, ClientID: cfg.OIDC.ClientID, ClientSecret: cfg.OIDC.ClientSecret, RedirectURL: cfg.OIDC.RedirectURL}
+	if google {
+		oc.Scopes = oidc.GoogleScopes
+		if len(a.AllowedDomains) == 1 { // hd takes one domain; the hint is cosmetic, policy checks the claim
+			oc.HostedDomainHint = a.AllowedDomains[0]
+		}
+	}
+	return oc, authpolicy.Config{AllowedDomains: a.AllowedDomains, AllowedConnectors: a.AllowedConnectors, GoogleDirect: google,
+		AllowAnyDomainUser: a.AllowAnyDomainUser, AllowedUsers: a.AllowedUsers, AllowedGroups: a.AllowedGroups,
+		AdminUsers: a.AdminUsers, AdminGroups: a.AdminGroups, ApproverUsers: a.ApproverUsers, ApproverGroups: a.ApproverGroups,
+		AuditorUsers: a.AuditorUsers, AuditorGroups: a.AuditorGroups, SelfApproveUsers: a.SelfApproveUsers,
+		CacheTTL: a.GroupCacheTTL, StaleGrace: a.GroupStaleGrace}
+}
+
 // newSessions builds the session layer (W2's session.Manager) and its /auth
 // routes. OIDC discovery and the group directory must be reachable and valid
 // at startup; there is no fallback.
 func newSessions(ctx context.Context, cfg config.Config, store *postgres.Store, log *slog.Logger) (api.Sessions, http.Handler, error) {
-	oc, err := oidc.New(ctx, oidc.Config{Issuer: cfg.OIDC.Issuer, ClientID: cfg.OIDC.ClientID,
-		ClientSecret: cfg.OIDC.ClientSecret, RedirectURL: cfg.OIDC.RedirectURL})
+	occ, pcc := authConfig(cfg)
+	oc, err := oidc.New(ctx, occ)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -178,12 +196,7 @@ func newSessions(ctx context.Context, cfg config.Config, store *postgres.Store, 
 	if err != nil {
 		return nil, nil, err
 	}
-	a := cfg.Auth
-	pol := authpolicy.New(authpolicy.Config{AllowedDomains: a.AllowedDomains, AllowedConnectors: a.AllowedConnectors,
-		AllowAnyDomainUser: a.AllowAnyDomainUser, AllowedUsers: a.AllowedUsers, AllowedGroups: a.AllowedGroups,
-		AdminUsers: a.AdminUsers, AdminGroups: a.AdminGroups, ApproverUsers: a.ApproverUsers, ApproverGroups: a.ApproverGroups,
-		AuditorUsers: a.AuditorUsers, AuditorGroups: a.AuditorGroups, SelfApproveUsers: a.SelfApproveUsers,
-		CacheTTL: a.GroupCacheTTL, StaleGrace: a.GroupStaleGrace}, gv)
+	pol := authpolicy.New(pcc, gv)
 	m := session.NewManager(store, oc, pol, cfg.Session, cfg.PublicURL, nil, log)
 	mux := http.NewServeMux()
 	m.Routes(mux)
