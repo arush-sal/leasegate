@@ -31,9 +31,10 @@ GitHub. People request access for a limited time, approvers decide, an embedded 
 check every change, and a worker grants and revokes it, recording state only after reading the provider back. Built with Go,
 OPA, Dex and PostgreSQL.
 
-**Status: pre-release (`v0.1.0-rc.1`).** AWS IAM, Amazon EKS and GitHub adapters are implemented and tested against fakes,
-LocalStack and kind only; nothing has been run against a real AWS account, EKS cluster or GitHub organization yet (real-sandbox
-gates are pending). Slack, Jira and email intake are planned for a later phase.
+**Status: pre-release (`v0.1.0-rc.1`, published).** Real AWS IAM, Amazon EKS and GitHub providers exist and are opt-in
+(`LEASEGATE_PROVIDERS_MODE`, per-provider enablement); they are tested against fakes, LocalStack and kind, and the real-sandbox
+validation gates (`tests/sandbox/README.md`) are still pending, so treat live use as a staged rollout. Slack and Jira intake
+are implemented but optional; Slack needs a public HTTPS URL (see [Slack](docs/content/docs/install-on-eks-argocd.md#slack)).
 
 ## Install
 
@@ -78,7 +79,7 @@ flowchart LR
   G --> P[Providers: IAM / EKS / GitHub]
 ```
 
-Slack and Jira intake are planned; today requests come from the web UI and API.
+Requests come from the web UI, the API, and optionally Slack and Jira intake.
 
 ## Build modes
 
@@ -98,7 +99,7 @@ Subcommands: `leasegate serve | worker | migrate | doctor | version`.
 | `internal/policy`, `policies/` | Embedded OPA and Rego |
 | `internal/auth`, `internal/httpserver` | OIDC sessions, roles and HTTP |
 | `internal/jobs`, `internal/audit` | River worker, outbox and hash-chained audit |
-| `internal/providers` | Provider contract (mock only) |
+| `internal/providers` | Provider contract; mock, AWS IAM, EKS and GitHub adapters |
 | `internal/storage`, `migrations/` | PostgreSQL store and Goose migrations |
 | `apps/web`, `deploy/helm` | Web UI and Helm chart |
 
@@ -120,9 +121,12 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Commits need a DCO sign-off and a GPG si
 
 ## FAQ
 
-**Is it ready for production?** No. Only mock providers exist and production mode rejects them.
+**Is it ready for production?** Not yet recommended. `v0.1.0-rc.1` is a published release candidate with real, opt-in
+AWS IAM, EKS and GitHub providers; production mode rejects the mock provider. Real-sandbox gates are pending, so start
+with a staged rollout. See [Install on EKS with ArgoCD](docs/content/docs/install-on-eks-argocd.md).
 
-**Does it support Slack or Jira?** Not yet; planned.
+**Does it support Slack or Jira?** Yes, both are optional. Slack uses the HTTP commands/interactivity endpoints, so it needs a
+Slack-reachable public HTTPS URL; Socket Mode is not supported yet. Leave Slack disabled if you do not need it.
 
 ## License
 

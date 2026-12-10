@@ -140,7 +140,7 @@ func TestDBCollectorFailsVisiblyWhenDBDown(t *testing.T) {
 func TestReadinessChecks(t *testing.T) {
 	ctx := context.Background()
 	pool := pgtest.Migrated(t)
-	latest := int64(14)
+	latest := int64(16)
 	if err := observability.DBCheck(pool)(ctx); err != nil {
 		t.Error(err)
 	}
@@ -165,5 +165,31 @@ func TestReadinessChecks(t *testing.T) {
 	pool.Close()
 	if observability.DBCheck(pool)(ctx) == nil {
 		t.Error("DB down must fail readiness")
+	}
+}
+
+func TestParentProtectedGauge(t *testing.T) {
+	pool := pgtest.Migrated(t)
+	mustExec(t, pool, `INSERT INTO identities (issuer, subject, connector_id, email) VALUES ('i','s','c','a@example.com')`)
+	for name, c := range map[string]struct{ tagged, design bool }{"hit": {true, false}, "design": {true, true}, "clean": {false, false}} {
+		key := "aws/111122223333/eks/us-west-2/" + name
+		mustExec(t, pool, `INSERT INTO approved_provider_scopes (provider, scope_key, status, approved_by, approved_at, protect_tag_key, protect_tag_value, eks_config, protected_by_design)
+			VALUES ('eks', $1, 'approved', (SELECT id FROM identities LIMIT 1), now(), 'k', 'v', '{}', $2)`, key, c.design)
+		mustExec(t, pool, `WITH r AS (INSERT INTO resources (provider, key, kind) VALUES ('eks', $1, 'resource') RETURNING id)
+			INSERT INTO protected_resources (resource_id, key, source, tag_protected, observed_at, evidence_digest)
+			SELECT id, $1, 'DISCOVERY_TAG', $2, now(), 'sha256:x' FROM r`, key, c.tagged)
+	}
+	reg := prometheus.NewPedanticRegistry()
+	observability.RegisterParentProtectedCollector(reg, pool)
+	fams, err := reg.Gather()
+	if err != nil || len(fams) != 1 {
+		t.Fatalf("%v %d", err, len(fams))
+	}
+	got := map[string]float64{}
+	for _, m := range fams[0].GetMetric() {
+		got[m.GetLabel()[0].GetValue()[len("aws/111122223333/eks/us-west-2/"):]] = m.GetGauge().GetValue()
+	}
+	if got["hit"] != 1 || got["design"] != 0 || got["clean"] != 0 || len(got) != 3 {
+		t.Fatalf("%v", got)
 	}
 }

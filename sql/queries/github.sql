@@ -5,7 +5,8 @@ SELECT * FROM approved_provider_scopes WHERE provider = 'github'
 -- name: ApproveGitHubScope :one
 UPDATE approved_provider_scopes SET updated_at = now(), status = 'approved', approved_by = @approved_by, approved_at = @approved_at,
  github_config = @github_config, protect_tag_key = @protect_tag_key, protect_tag_value = @protect_tag_value,
- allowed_catalogs = @allowed_catalogs
+ allowed_catalogs = @allowed_catalogs,
+ protected_by_design = @protected_by_design
 WHERE provider = 'github' AND scope_key = @scope_key AND status = 'pending' AND external_id = @installation_id
 RETURNING *;
 

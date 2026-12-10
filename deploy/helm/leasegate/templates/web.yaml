@@ -5,6 +5,7 @@ metadata:
   name: {{ include "leasegate.name" . }}-web
   labels: {{ include "leasegate.labels" . | nindent 4 }}
     app.kubernetes.io/component: web
+  {{- include "leasegate.deployWave" . | nindent 2 }}
 spec:
   replicas: {{ .Values.web.replicas }}
   selector:
@@ -16,7 +17,7 @@ spec:
       annotations: {{ toYaml . | nindent 8 }}
       {{- end }}
     spec:
-      serviceAccountName: {{ include "leasegate.sa" . }}
+      serviceAccountName: {{ include "leasegate.sa" (dict "root" . "comp" "web") }}
       {{- include "leasegate.common" . | nindent 6 }}
       containers:
         - name: web

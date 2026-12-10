@@ -40,7 +40,7 @@ The key file is the release trust root, so `.github/CODEOWNERS` requires owner r
 signed tag object replayed under another name (embedded tag name must equal the ref) or one not peeling to the pushed SHA.
 
 Pins verified online on 2026-11-29 (and again for the Dependabot/latest bumps: `actions/setup-go` v7.1.0 `d8cbb804...`,
-`github/codeql-action` v4.39.5 `915412ff...`, `sigstore/cosign-installer` v4.1.4 `881c63bd...`, `zizmorcore/zizmor-action`
+`github/codeql-action` v4.39.6 `81959589...`, `actions/setup-node` v7.2.0 `8fccf151...`, `sigstore/cosign-installer` v4.1.4 `881c63bd...`, `zizmorcore/zizmor-action`
 v0.9.2 `1b4550e9...`, each the peeled upstream tag; no new third-party or nested action): every `uses:` SHA in `.github/workflows` (including `actions/download-artifact`
 v8.0.2 `9000827c...`) resolves to its commented tag in the upstream repository (`gh api repos/<owner>/<repo>/git/refs/tags/<tag>`,
 annotated tags peeled), and the nested pins inside `trivy-action` v0.36.0 were read from its `action.yaml` at the pinned SHA.

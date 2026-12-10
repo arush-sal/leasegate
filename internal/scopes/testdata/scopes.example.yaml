@@ -1,0 +1,22 @@
+# One entry per provider scope. Applied by `leasegate migrate` when
+# LEASEGATE_SCOPES_FILE points here. Upsert only; scopes not listed are kept.
+- provider: aws
+  scope_key: "111122223333"
+  protect_tag_key: leasegate-protect
+  protect_tag_value: "true"
+- provider: eks
+  scope_key: aws/111122223333/eks/us-east-1/prod
+  protect_tag_key: leasegate-protect
+  protect_tag_value: "true"
+  eks:
+    allowed_policy_arns:
+      - arn:aws:eks::aws:cluster-access-policy/AmazonEKSViewPolicy
+    allowed_namespaces: [dev, qa]
+    allow_cluster_scope: false
+- provider: github
+  scope_key: github/987654
+  installation_id: "12345678"
+  protect_tag_key: leasegate-protect
+  protect_tag_value: "true"
+  github:
+    allowed_permissions: [read, write]

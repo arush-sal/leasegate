@@ -6,3 +6,8 @@
 id = "GO-2026-6905"
 effectiveUntil = 2027-02-15T00:00:00Z
 reason = "Build-time tool dependency only (not in any LeaseGate artifact); no upstream fix as of 2026-11-15; owner-approved exception"
+
+[[IgnoredVulns]]
+id = "GHSA-8r27-mm5g-38ww"
+effectiveUntil = 2027-02-15T00:00:00Z
+reason = "Same blakesmith/ar module as GO-2026-6905 (DoS on negative archive-member size), re-published as a GHSA 2026-12; build-time tool dependency only (not in any LeaseGate artifact); no upstream fix (module has no newer version); same expiry as the approved GO-2026-6905 exception"

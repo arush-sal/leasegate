@@ -26,7 +26,7 @@ type identityResolver struct {
 func NewIdentities(q IdentityQueries, c config.Config, gv authpolicy.GroupVerifier) Identities {
 	a := c.Auth
 	return &identityResolver{q: q, gv: gv, cfg: authpolicy.Config{AllowedDomains: a.AllowedDomains, AllowedConnectors: a.AllowedConnectors,
-		AllowedUsers: a.AllowedUsers, AllowedGroups: a.AllowedGroups, AllowAnyDomainUser: a.AllowAnyDomainUser,
+		AllowedUsers: a.AllowedUsers, AllowedGroups: a.AllowedGroups, AllowAnyDomainUser: a.AllowAnyDomainUser, GoogleDirect: c.OIDC.Mode == config.OIDCModeGoogle, RequireHD: c.OIDC.RequireHostedDomain,
 		AdminUsers: a.AdminUsers, AdminGroups: a.AdminGroups, ApproverUsers: a.ApproverUsers, ApproverGroups: a.ApproverGroups,
 		AuditorUsers: a.AuditorUsers, AuditorGroups: a.AuditorGroups, SelfApproveUsers: a.SelfApproveUsers}}
 }

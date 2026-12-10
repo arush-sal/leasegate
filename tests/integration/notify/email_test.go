@@ -26,7 +26,7 @@ import (
 	"github.com/arush-sal/leasegate/internal/notify/email"
 )
 
-const mailpitImage = "axllent/mailpit:v1.34.0@sha256:23a2ef85bc50853ab3093645d1d64679afd8887e89da5e48a88940c172591a4e"
+const mailpitImage = "axllent/mailpit:v1.34.1@sha256:1c0beb8db617aa61841cfcbb166529a6c246f606059038e3b0bf08d609fbfb3d"
 
 // mailpit starts a throwaway Mailpit on random 127.0.0.1 ports and returns
 // the SMTP address and API base URL; the container is removed on cleanup.

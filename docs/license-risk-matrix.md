@@ -56,7 +56,7 @@ Rule of thumb applied: MIT/BSD-3/Apache-2.0 are compatible with BUSL distributio
 
 | Component | Version | License (SPDX) | Distributed as | Obligations | BSL now | GPLv3 at CD | Risk | Action |
 |---|---|---|---|---|---|---|---|---|
-| Go standard library + runtime | go1.27.4 | BSD-3-Clause | linked | Notice + text | Yes | OK | Low | List in notices (done in draft) |
+| Go standard library + runtime | go1.27.5 | BSD-3-Clause | linked | Notice + text | Yes | OK | Low | List in notices (done in draft) |
 | `github.com/agnivade/levenshtein` | v1.2.2 | MIT | linked | Notice + license text | Yes | OK | Low | None |
 | `github.com/cespare/xxhash/v2` | v2.3.0 | MIT | linked | Notice + license text | Yes | OK | Low | None |
 | `github.com/coreos/go-oidc/v3` | v3.21.0 | Apache-2.0 | linked | Notice + license text (+ NOTICE file if upstream has one) | Yes | OK | Low | None |

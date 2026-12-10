@@ -13,7 +13,8 @@ import (
 )
 
 // migrate applies the embedded goose migrations and River's own (`up`, the
-// default), or prints the schema position (`status`). Both are idempotent.
+// default), or prints the schema position (`status`). Both are idempotent. With
+// LEASEGATE_DATABASE_APP_ROLE, `up` then grants that role least privilege.
 func migrate(args []string, stdout, stderr io.Writer) int {
 	sub := "up"
 	switch {
@@ -42,6 +43,19 @@ func migrate(args []string, stdout, stderr io.Writer) int {
 	defer st.Pool.Close()
 	if sub == "up" {
 		if err := jobs.Migrate(ctx, st.Pool); err != nil {
+			fmt.Fprintf(stderr, "leasegate migrate: %v\n", err)
+			return 1
+		}
+		if cfg.DatabaseAppRole != "" {
+			if err := jobs.GrantAppRole(ctx, st.Pool, cfg.DatabaseAppRole); err != nil {
+				fmt.Fprintf(stderr, "leasegate migrate: %v\n", err)
+				return 1
+			}
+			fmt.Fprintf(stdout, "leasegate migrate: granted least privilege to %s\n", cfg.DatabaseAppRole)
+		}
+	}
+	if sub == "up" {
+		if err := applyScopesFile(ctx, cfg.ScopesFile, st.Pool, stdout); err != nil {
 			fmt.Fprintf(stderr, "leasegate migrate: %v\n", err)
 			return 1
 		}

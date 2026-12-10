@@ -3,7 +3,7 @@ import { ApiError } from '@/api/client';
 const messages: Record<string, string> = {
   NOT_AUTHORIZED: 'Sign in with an account authorized for this action.',
   POLICY_DENIED: 'Access policy does not permit this action.',
-  PROTECTED_TERRAFORM: 'This resource is managed by Terraform and is protected from changes.',
+  PROTECTED_TERRAFORM: 'This resource, or a parent such as its cluster or account, carries the scope\'s protect tag, so LeaseGate will not change it. Ask an administrator.',
   APPROVAL_PENDING: 'This request still needs approval.',
   INVITATION_PENDING: 'Accept the provider invitation before access can be verified.',
   PROVIDER_UNAVAILABLE: 'The provider or feature is temporarily unavailable. Try again later.',

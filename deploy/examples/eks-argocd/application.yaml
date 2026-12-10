@@ -1,0 +1,34 @@
+# ArgoCD Application installing the LeaseGate chart from its OCI registry (pushed by the release workflow).
+# Replace the namespace, revision and the inline values below (or merge in values.yaml from this directory).
+#
+# Order within one sync (migrate.mode: argocdWave):
+#   wave 0  ServiceAccounts, scopes ConfigMap, and YOUR ExternalSecrets (they must carry
+#           argocd.argoproj.io/sync-wave: "0" or lower, or the migrate Job starts without its Secrets;
+#           note a wave-0 ExternalSecret can report Healthy before its Secret exists, so migrate.activeDeadlineSeconds
+#           (default 900) is the backstop: the Job fails and the sync errors instead of hanging)
+#   wave 1  migrate Job (hash-named; waited on until Complete)
+#   wave 2  api / worker / web Deployments
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: leasegate
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: ghcr.io/arush-sal/charts   # OCI: no oci:// prefix in ArgoCD
+    chart: leasegate
+    targetRevision: 0.1.0-rc.2
+    helm:
+      releaseName: leasegate
+      # Paste deploy/examples/eks-argocd/values.yaml here (valuesObject) or serve it from a Git repo via multiple sources.
+      valuesObject:
+        migrate: {mode: argocdWave}
+        publicUrl: https://leasegate.example.com
+        # ... see values.yaml in this directory for the full set (database, oidc, providers, scopes, networkPolicy)
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: leasegate
+  syncPolicy:
+    automated: {prune: true, selfHeal: true}   # safe: the migrate Job has no TTL, a values change makes a new hash-named Job
+    syncOptions: [CreateNamespace=true]

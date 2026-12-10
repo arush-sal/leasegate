@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"io"
 	"net/http"
 	"os"
@@ -14,13 +15,16 @@ import (
 	"github.com/arush-sal/leasegate/internal/config"
 	"github.com/arush-sal/leasegate/internal/jobs"
 	"github.com/arush-sal/leasegate/internal/policy"
+	"github.com/arush-sal/leasegate/internal/scopes"
 	"github.com/arush-sal/leasegate/internal/storage/postgres"
+	"github.com/arush-sal/leasegate/internal/storage/postgres/db"
 	"github.com/arush-sal/leasegate/policies"
 )
 
 // doctor checks the deployment and exits 1 on any failure: configuration
 // (which refuses production + mock), database, goose and River at head,
-// policy bundle loads with the build digest, OIDC discovery, directory.
+// policy bundle loads with the build digest, database role (production must not
+// connect as a table owner), OIDC discovery, directory.
 func doctor(_ []string, stdout, _ io.Writer) int {
 	failed := false
 	report := func(name string, err error) {
@@ -51,6 +55,14 @@ func doctor(_ []string, stdout, _ io.Writer) int {
 			err = fmt.Errorf("%s; run leasegate migrate", s)
 		}
 		report("migrations", err)
+		checkDatabaseRole(ctx, cfg, st, stdout, report)
+		if err == nil {
+			warns, err := checkParentProtected(ctx, st.Pool, cfg.Env == config.EnvProduction)
+			for _, w := range warns {
+				fmt.Fprintf(stdout, "WARN scopes: %s\n", w)
+			}
+			report("scopes", err)
+		}
 	}
 	report("policy", checkPolicy(ctx, cfg))
 	report("oidc", checkOIDC(ctx, cfg.OIDC.Issuer))
@@ -59,6 +71,41 @@ func doctor(_ []string, stdout, _ io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+// checkDatabaseRole fails production when the connected role can act as the owner of the database, the
+// LeaseGate schema or any object in it: it could disable the append-only audit triggers or DROP SCHEMA ...
+// CASCADE. Elsewhere it warns. A role that can CREATE in the schema or database is always a warning.
+func checkDatabaseRole(ctx context.Context, cfg config.Config, st *postgres.Store, stdout io.Writer, report func(string, error)) {
+	create, err := jobs.CreatePrivileges(ctx, st.Pool, "")
+	if err != nil {
+		report("database-role", err)
+		return
+	}
+	owned, err := jobs.OwnerRisks(ctx, st.Pool, "")
+	if err != nil {
+		report("database-role", err)
+		return
+	}
+	if len(owned) == 0 {
+		if len(create) > 0 {
+			fmt.Fprintf(stdout, "WARN database-role: the connected database role can CREATE in %s (directly, through a role or "+
+				"through PUBLIC); run leasegate migrate as the schema owner with LEASEGATE_DATABASE_APP_ROLE=<role> to revoke it\n",
+				strings.Join(create, ", "))
+			return
+		}
+		report("database-role", nil)
+		return
+	}
+	msg := jobs.OwnerError("the connected database role", owned) + ", so it could disable the append-only audit triggers or " +
+		"drop the schema; connect api/worker as a DML-only role (create it, run leasegate migrate as the owner with " +
+		"LEASEGATE_DATABASE_APP_ROLE=<role>, point LEASEGATE_DATABASE_URL at <role>) or set " +
+		"LEASEGATE_DATABASE_ALLOW_OWNER_ROLE=true to accept the risk"
+	if cfg.Env == config.EnvProduction && !cfg.DatabaseAllowOwnerRole {
+		report("database-role", errors.New(msg))
+		return
+	}
+	fmt.Fprintf(stdout, "WARN database-role: %s\n", msg)
 }
 
 func checkPolicy(ctx context.Context, cfg config.Config) error {
@@ -120,4 +167,29 @@ func readable(path string) error {
 		return errors.New("file not readable") // the path may be sensitive; the variable name is in the caller's message
 	}
 	return f.Close()
+}
+
+// checkParentProtected reports eks scopes whose cluster carries the scope's
+// protect tag (every grant would be denied). It fails, in production only,
+// for a scope that is still requestable; every other finding is a warning.
+func checkParentProtected(ctx context.Context, pool *pgxpool.Pool, production bool) (warns []string, err error) {
+	found, err := scopes.ParentProtected(ctx, db.New(pool))
+	if err != nil {
+		return nil, err
+	}
+	var bad []string
+	for _, f := range found {
+		switch {
+		case f.Fail() && production:
+			bad = append(bad, f.ScopeKey)
+		case f.Fail():
+			warns = append(warns, f.ScopeKey+": the cluster carries the protect tag but its allowlist is requestable; every grant is denied")
+		case f.Warn():
+			warns = append(warns, f.ScopeKey+": the cluster carries the protect tag (set protected_by_design: true if intended)")
+		}
+	}
+	if len(bad) > 0 {
+		return warns, fmt.Errorf("requestable scopes whose cluster carries the protect tag, so every grant is denied (pick a protect tag your IaC does not put on parent resources): %s", strings.Join(bad, ", "))
+	}
+	return warns, nil
 }

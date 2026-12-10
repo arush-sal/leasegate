@@ -45,16 +45,24 @@ const minPseudonymKey = 32
 
 // Config is the whole process configuration.
 type Config struct {
-	Env                   string // "dev" | "staging" | "production"; dev-only knobs below fail validation outside dev (mock/static: production only)
-	DatabaseURL           string
-	PublicURL             *url.URL
-	HTTPAddr, MetricsAddr string
+	Env         string // "dev" | "staging" | "production"; dev-only knobs below fail validation outside dev (mock/static: production only)
+	DatabaseURL string
+	// DatabaseAppRole, when set, is the DML-only role `leasegate migrate` grants least privilege to (the migrate
+	// connection is then the owner). DatabaseAllowOwnerRole lets production doctor pass while connected as an owner.
+	DatabaseAppRole        string
+	DatabaseAllowOwnerRole bool
+	ScopesFile             string // LEASEGATE_SCOPES_FILE: declarative provider scopes applied by `leasegate migrate`
+	PublicURL              *url.URL
+	HTTPAddr, MetricsAddr  string
 	// ShutdownTimeout bounds the graceful HTTP drain after SIGTERM. The chart's terminationGracePeriodSeconds
 	// covers preStop sleep + this + headroom, so in-flight requests finish before SIGKILL.
 	ShutdownTimeout time.Duration
 	LogLevel        slog.Level
-	OIDC            struct{ Issuer, ClientID, ClientSecret, RedirectURL string }
-	Auth            struct {
+	OIDC            struct {
+		Mode, Issuer, ClientID, ClientSecret, RedirectURL string // Mode: dex | google (oidc.go)
+		RequireHostedDomain                               bool   // default: Mode == google (oidc.go)
+	}
+	Auth struct {
 		AllowedDomains, AllowedConnectors, AllowedUsers, AllowedGroups, AdminUsers, AdminGroups, ApproverUsers,
 		ApproverGroups, AuditorUsers, AuditorGroups, SelfApproveUsers []string
 		AllowAnyDomainUser             bool
@@ -166,6 +174,7 @@ func defaults() Config {
 	c.Env = EnvProduction
 	c.HTTPAddr, c.MetricsAddr, c.LogLevel = ":8080", ":9090", slog.LevelInfo
 	c.ShutdownTimeout = 10 * time.Second
+	c.OIDC.Mode = OIDCModeDex
 	c.Auth.AllowedConnectors = []string{"google"}
 	c.Auth.GroupCacheTTL, c.Auth.GroupStaleGrace = 5*time.Minute, time.Hour
 	c.Directory.Mode = "google"
@@ -191,6 +200,7 @@ func Load(getenv func(string) string) (Config, error) {
 	c := defaults()
 	var errs []error
 	load(reflect.ValueOf(&c).Elem(), "LEASEGATE", getenv, &errs)
+	c.applyOIDCMode(getenv)
 	if c.Env == EnvDev && c.Session.AuditPseudonymKey == "" {
 		c.Session.AuditPseudonymKey = rand.Text() + rand.Text() // 2 x 26 base32 chars
 		slog.Warn("config: LEASEGATE_SESSION_AUDIT_PSEUDONYM_KEY unset; using a per-process dev key, denial pseudonyms will not correlate across restarts")
@@ -323,6 +333,9 @@ func (c Config) validate() []error {
 	if c.DatabaseURL == "" {
 		bad("DATABASE_URL", "required")
 	}
+	if r := c.DatabaseAppRole; r != "" && (!roleRe.MatchString(r) || strings.HasPrefix(r, "pg_")) {
+		bad("DATABASE_APP_ROLE", "lowercase SQL identifier ([a-z_][a-z0-9_]{0,62}, not pg_*) required")
+	}
 	switch u := c.PublicURL; {
 	case u == nil || !u.IsAbs() || u.Host == "":
 		bad("PUBLIC_URL", "absolute URL required")
@@ -357,6 +370,7 @@ func (c Config) validate() []error {
 	errs = append(errs, c.validateGithubApp()...)
 	errs = append(errs, c.validateGithubLink()...)
 	errs = append(errs, c.validatePhase5()...)
+	errs = append(errs, c.validateOIDC()...)
 	switch c.Directory.Mode {
 	case "google":
 	case "static":
@@ -380,6 +394,9 @@ func (c Config) validate() []error {
 	}
 	return errs
 }
+
+// roleRe is an unquoted PostgreSQL identifier that needs no quoting (lowercase, <= NAMEDATALEN-1 bytes).
+var roleRe = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
 
 var accountRe = regexp.MustCompile(`^[0-9]{12}$`)
 
