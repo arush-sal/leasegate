@@ -130,6 +130,7 @@ export function RequestDetail({ id, csrf, canApprove, canCancel = false, viewerI
           <Fact label="Submitted">{req.created_at ? <RelativeTime value={req.created_at} /> : "-"}</Fact>
           <Fact label="Requester">{own ? "You" : <IdentityLabel id={req.requester_id} email={req.requester_email} label="requester" />}</Fact>
           <Fact label="Beneficiary"><IdentityLabel id={req.beneficiary_id} email={req.beneficiary_email} label="beneficiary" /></Fact>
+          {req.required_approvers?.length ? <Fact label="Approvers">{req.required_approvers.map(a => a.replace(/^group:/, "")).join(", ")}</Fact> : null}
           {req.approval && <Fact label="Approver"><IdentityLabel id={req.approval.approver_id} email={req.approval.approver_email} label="approver" /></Fact>}
           {pending && req.approval_expires_at ? (
             <Fact label="Approval deadline">
