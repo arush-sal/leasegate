@@ -11,8 +11,53 @@ import (
 	"github.com/google/uuid"
 )
 
+const eKSScopeParentProtection = `-- name: EKSScopeParentProtection :many
+SELECT s.scope_key, s.protected_by_design, COALESCE(p.tag_protected, false) AS parent_protected,
+  (jsonb_array_length(COALESCE(s.eks_config -> 'allowed_policy_arns', '[]')) > 0
+   AND (COALESCE((s.eks_config ->> 'allow_cluster_scope')::boolean, false)
+        OR jsonb_array_length(COALESCE(s.eks_config -> 'allowed_namespaces', '[]')) > 0))::boolean AS requestable
+FROM approved_provider_scopes s
+LEFT JOIN protected_resources p ON p.key = s.scope_key
+WHERE s.provider = 'eks' AND s.status = 'approved'
+ORDER BY s.scope_key
+`
+
+type EKSScopeParentProtectionRow struct {
+	ScopeKey          string
+	ProtectedByDesign bool
+	ParentProtected   bool
+	Requestable       bool
+}
+
+// Approved cluster scopes whose cluster resource (the parent the fresh protect check reads) is tag-protected,
+// and whether the scope has requestable entries (a non-empty, valid allowlist).
+func (q *Queries) EKSScopeParentProtection(ctx context.Context) ([]EKSScopeParentProtectionRow, error) {
+	rows, err := q.db.Query(ctx, eKSScopeParentProtection)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []EKSScopeParentProtectionRow
+	for rows.Next() {
+		var i EKSScopeParentProtectionRow
+		if err := rows.Scan(
+			&i.ScopeKey,
+			&i.ProtectedByDesign,
+			&i.ParentProtected,
+			&i.Requestable,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const scopeByKeyForUpdate = `-- name: ScopeByKeyForUpdate :one
-SELECT id, provider, scope_key, external_id, status, approved_by, approved_at, allowed_catalogs, protect_tag_key, protect_tag_value, created_at, updated_at, eks_config, github_config FROM approved_provider_scopes WHERE provider = $1 AND scope_key = $2 FOR UPDATE
+SELECT id, provider, scope_key, external_id, status, approved_by, approved_at, allowed_catalogs, protect_tag_key, protect_tag_value, created_at, updated_at, eks_config, github_config, protected_by_design FROM approved_provider_scopes WHERE provider = $1 AND scope_key = $2 FOR UPDATE
 `
 
 type ScopeByKeyForUpdateParams struct {
@@ -38,24 +83,26 @@ func (q *Queries) ScopeByKeyForUpdate(ctx context.Context, arg ScopeByKeyForUpda
 		&i.UpdatedAt,
 		&i.EksConfig,
 		&i.GithubConfig,
+		&i.ProtectedByDesign,
 	)
 	return i, err
 }
 
 const updateApprovedScopeFromFile = `-- name: UpdateApprovedScopeFromFile :one
 UPDATE approved_provider_scopes SET protect_tag_key = $1, protect_tag_value = $2,
-  allowed_catalogs = $3, eks_config = $4, github_config = $5, updated_at = now()
-WHERE id = $6 AND status = 'approved'
-RETURNING id, provider, scope_key, external_id, status, approved_by, approved_at, allowed_catalogs, protect_tag_key, protect_tag_value, created_at, updated_at, eks_config, github_config
+  allowed_catalogs = $3, eks_config = $4, github_config = $5, protected_by_design = $6, updated_at = now()
+WHERE id = $7 AND status = 'approved'
+RETURNING id, provider, scope_key, external_id, status, approved_by, approved_at, allowed_catalogs, protect_tag_key, protect_tag_value, created_at, updated_at, eks_config, github_config, protected_by_design
 `
 
 type UpdateApprovedScopeFromFileParams struct {
-	ProtectTagKey   *string
-	ProtectTagValue *string
-	AllowedCatalogs []string
-	EksConfig       []byte
-	GithubConfig    []byte
-	ID              uuid.UUID
+	ProtectTagKey     *string
+	ProtectTagValue   *string
+	AllowedCatalogs   []string
+	EksConfig         []byte
+	GithubConfig      []byte
+	ProtectedByDesign bool
+	ID                uuid.UUID
 }
 
 func (q *Queries) UpdateApprovedScopeFromFile(ctx context.Context, arg UpdateApprovedScopeFromFileParams) (ApprovedProviderScope, error) {
@@ -65,6 +112,7 @@ func (q *Queries) UpdateApprovedScopeFromFile(ctx context.Context, arg UpdateApp
 		arg.AllowedCatalogs,
 		arg.EksConfig,
 		arg.GithubConfig,
+		arg.ProtectedByDesign,
 		arg.ID,
 	)
 	var i ApprovedProviderScope
@@ -83,6 +131,7 @@ func (q *Queries) UpdateApprovedScopeFromFile(ctx context.Context, arg UpdateApp
 		&i.UpdatedAt,
 		&i.EksConfig,
 		&i.GithubConfig,
+		&i.ProtectedByDesign,
 	)
 	return i, err
 }

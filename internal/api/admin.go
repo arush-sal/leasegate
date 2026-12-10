@@ -64,24 +64,25 @@ func (s *server) configure(ctx context.Context, w http.ResponseWriter, o op, p s
 }
 
 type scopeView struct {
-	ID              uuid.UUID          `json:"id"`
-	Provider        string             `json:"provider"`
-	ScopeKey        string             `json:"scope_key"`
-	Status          string             `json:"status"`
-	ProtectTagKey   *string            `json:"protect_tag_key,omitempty"`
-	ProtectTagValue *string            `json:"protect_tag_value,omitempty"`
-	AllowedCatalogs []string           `json:"allowed_catalogs"`
-	ApprovedBy      *uuid.UUID         `json:"approved_by,omitempty"`
-	ApprovedAt      *time.Time         `json:"approved_at,omitempty"`
-	CreatedAt       time.Time          `json:"created_at"`
-	EKS             *eks.ClusterConfig `json:"eks,omitempty"` // provider eks: the cluster allowlist
-	GitHub          *github.OrgConfig  `json:"github,omitempty"`
-	ExternalID      *string            `json:"external_id,omitempty"`
+	ID                uuid.UUID          `json:"id"`
+	Provider          string             `json:"provider"`
+	ScopeKey          string             `json:"scope_key"`
+	Status            string             `json:"status"`
+	ProtectTagKey     *string            `json:"protect_tag_key,omitempty"`
+	ProtectTagValue   *string            `json:"protect_tag_value,omitempty"`
+	AllowedCatalogs   []string           `json:"allowed_catalogs"`
+	ApprovedBy        *uuid.UUID         `json:"approved_by,omitempty"`
+	ApprovedAt        *time.Time         `json:"approved_at,omitempty"`
+	CreatedAt         time.Time          `json:"created_at"`
+	EKS               *eks.ClusterConfig `json:"eks,omitempty"` // provider eks: the cluster allowlist
+	GitHub            *github.OrgConfig  `json:"github,omitempty"`
+	ExternalID        *string            `json:"external_id,omitempty"`
+	ProtectedByDesign bool               `json:"protected_by_design"`
 }
 
 func viewScope(sc db.ApprovedProviderScope) scopeView {
 	v := scopeView{sc.ID, sc.Provider, sc.ScopeKey, sc.Status, sc.ProtectTagKey, sc.ProtectTagValue, nonNil(sc.AllowedCatalogs),
-		sc.ApprovedBy, sc.ApprovedAt, sc.CreatedAt, nil, nil, sc.ExternalID}
+		sc.ApprovedBy, sc.ApprovedAt, sc.CreatedAt, nil, nil, sc.ExternalID, sc.ProtectedByDesign}
 	if cfg, err := clusterConfig(sc); err == nil {
 		v.EKS = &cfg
 	}
@@ -112,22 +113,23 @@ func (s *server) listScopes(w http.ResponseWriter, r *http.Request, _ session.Pr
 // resources carrying the tag are never eligible.
 func (s *server) registerScope(w http.ResponseWriter, r *http.Request, p session.Principal) error {
 	var b struct {
-		Provider        string             `json:"provider"`
-		ScopeKey        string             `json:"scope_key"`
-		ProtectTagKey   string             `json:"protect_tag_key"`
-		ProtectTagValue string             `json:"protect_tag_value"`
-		AllowedCatalogs []string           `json:"allowed_catalogs"`
-		EKS             *eks.ClusterConfig `json:"eks"`
-		GitHub          *github.OrgConfig  `json:"github"`
-		InstallationID  string             `json:"installation_id"`
-		Reason          string             `json:"reason"`
+		Provider          string             `json:"provider"`
+		ScopeKey          string             `json:"scope_key"`
+		ProtectTagKey     string             `json:"protect_tag_key"`
+		ProtectTagValue   string             `json:"protect_tag_value"`
+		AllowedCatalogs   []string           `json:"allowed_catalogs"`
+		EKS               *eks.ClusterConfig `json:"eks"`
+		GitHub            *github.OrgConfig  `json:"github"`
+		InstallationID    string             `json:"installation_id"`
+		ProtectedByDesign bool               `json:"protected_by_design"`
+		Reason            string             `json:"reason"`
 	}
 	raw, err := decode(r, &b)
 	if err != nil {
 		return err
 	}
 	spec := scopes.Spec{Provider: b.Provider, ScopeKey: b.ScopeKey, ProtectTagKey: b.ProtectTagKey, ProtectTagValue: b.ProtectTagValue,
-		AllowedCatalogs: b.AllowedCatalogs, EKS: b.EKS, GitHub: b.GitHub, InstallationID: b.InstallationID}
+		AllowedCatalogs: b.AllowedCatalogs, EKS: b.EKS, GitHub: b.GitHub, InstallationID: b.InstallationID, ProtectedByDesign: b.ProtectedByDesign}
 	if err := spec.Validate(); err != nil {
 		return badf("%s", err)
 	}
@@ -163,14 +165,14 @@ func (s *server) registerScope(w http.ResponseWriter, r *http.Request, p session
 		var sc db.ApprovedProviderScope
 		var err error
 		if isGitHub(b.Provider) {
-			sc, err = q.ApproveGitHubScope(ctx, db.ApproveGitHubScopeParams{ScopeKey: b.ScopeKey, InstallationID: &b.InstallationID, ApprovedBy: &p.IdentityID, ApprovedAt: &now, GithubConfig: githubConfig, ProtectTagKey: &b.ProtectTagKey, ProtectTagValue: &b.ProtectTagValue, AllowedCatalogs: nonNil(b.AllowedCatalogs)})
+			sc, err = q.ApproveGitHubScope(ctx, db.ApproveGitHubScopeParams{ScopeKey: b.ScopeKey, InstallationID: &b.InstallationID, ApprovedBy: &p.IdentityID, ApprovedAt: &now, GithubConfig: githubConfig, ProtectTagKey: &b.ProtectTagKey, ProtectTagValue: &b.ProtectTagValue, AllowedCatalogs: nonNil(b.AllowedCatalogs), ProtectedByDesign: b.ProtectedByDesign})
 			if errors.Is(err, pgx.ErrNoRows) {
 				return accepted{}, audit.Event{}, outOfScope("org was not discovered pending with this installation id")
 			}
 		} else {
 			sc, err = q.InsertApprovedScope(ctx, db.InsertApprovedScopeParams{Provider: b.Provider, ScopeKey: b.ScopeKey,
 				ApprovedBy: &p.IdentityID, ApprovedAt: &now, AllowedCatalogs: nonNil(b.AllowedCatalogs),
-				ProtectTagKey: &b.ProtectTagKey, ProtectTagValue: &b.ProtectTagValue, EksConfig: eksConfig})
+				ProtectTagKey: &b.ProtectTagKey, ProtectTagValue: &b.ProtectTagValue, EksConfig: eksConfig, ProtectedByDesign: b.ProtectedByDesign})
 		}
 		if errors.Is(err, pgx.ErrNoRows) {
 			return accepted{}, audit.Event{}, conflictf("the scope is already registered")

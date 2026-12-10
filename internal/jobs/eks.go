@@ -171,21 +171,29 @@ func (w *Worker) eksBeforeApply(ctx context.Context, q *db.Queries, t providers.
 	return w.eksCheck(ctx, q, t, ent, obs)
 }
 
-// freshProtected evaluates the cluster's configured protect tag on the live
-// cluster and entry tags of a fresh readback (Codex P3 H6): a tag added at
-// AWS since discovery forbids the mutation before cached evidence notices.
+// freshProtected reports whether the cluster's configured protect tag is on
+// the live cluster or entry tags of a fresh readback (Codex P3 H6): a tag added
+// at AWS since discovery forbids the mutation before cached evidence notices.
 func freshProtected(row db.EKSClusterConfigRow, obs providers.ObservedState) bool {
+	return protectedParent(row, obs) != ""
+}
+
+// protectedParent names which resource carries the protect tag ("cluster" is
+// the parent of every entry in the scope, so one such tag denies all grants),
+// or "" when none does.
+func protectedParent(row db.EKSClusterConfigRow, obs providers.ObservedState) string {
 	if row.ProtectTagKey == nil || row.ProtectTagValue == nil {
-		return true // CHECKed for approved scopes; fail closed anyway
+		return "scope" // CHECKed for approved scopes; fail closed anyway
 	}
-	for _, attr := range []string{eks.AttrClusterTags, eks.AttrEntryTags} {
+	for _, p := range [][2]string{{eks.AttrClusterTags, "cluster"}, {eks.AttrEntryTags, "access entry"}} {
+		attr, name := p[0], p[1]
 		var tags map[string]string
 		_ = json.Unmarshal([]byte(obs.Attributes[attr]), &tags) // absent: no tags
 		if v, ok := tags[*row.ProtectTagKey]; ok && v == *row.ProtectTagValue {
-			return true
+			return name
 		}
 	}
-	return false
+	return ""
 }
 
 // eksFreshProtected is the revocation-side fresh protect-tag check on obs
@@ -201,8 +209,12 @@ func eksFreshProtected(ctx context.Context, q *db.Queries, edgeKey string, obs p
 		return fmt.Errorf("%w: cluster %q is not registered", guard.ErrOwnershipUnknown, e.ClusterKey()), nil
 	case err != nil:
 		return nil, err
-	case freshProtected(row, obs):
-		return fmt.Errorf("%w: cluster or access entry of %q carries the protect tag at AWS", guard.ErrProtectedTerraform, edgeKey), nil
+	case protectedParent(row, obs) != "":
+		what := protectedParent(row, obs)
+		if what == "cluster" {
+			return fmt.Errorf("%w: the parent cluster %q carries the scope's protect tag at AWS, so no grant in this scope can be changed; pick a protect tag your IaC does not put on parent resources", guard.ErrProtectedTerraform, e.ClusterKey()), nil
+		}
+		return fmt.Errorf("%w: the %s of %q carries the protect tag at AWS", guard.ErrProtectedTerraform, what, edgeKey), nil
 	}
 	return nil, nil
 }

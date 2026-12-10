@@ -12,7 +12,8 @@ import (
 	"github.com/arush-sal/leasegate/internal/scopes"
 )
 
-// applyScopesFile applies LEASEGATE_SCOPES_FILE (no-op when path is empty).
+// applyScopesFile applies LEASEGATE_SCOPES_FILE (no-op when path is empty). It reads the env var directly,
+// not via internal/config: the chart owns the reserved-env list that every config field must appear in.
 func applyScopesFile(ctx context.Context, path string, pool *pgxpool.Pool, stdout io.Writer) error {
 	if path == "" {
 		return nil

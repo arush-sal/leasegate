@@ -26,20 +26,21 @@ type Approval struct {
 }
 
 type ApprovedProviderScope struct {
-	ID              uuid.UUID
-	Provider        string
-	ScopeKey        string
-	ExternalID      *string
-	Status          string
-	ApprovedBy      *uuid.UUID
-	ApprovedAt      *time.Time
-	AllowedCatalogs []string
-	ProtectTagKey   *string
-	ProtectTagValue *string
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
-	EksConfig       []byte
-	GithubConfig    []byte
+	ID                uuid.UUID
+	Provider          string
+	ScopeKey          string
+	ExternalID        *string
+	Status            string
+	ApprovedBy        *uuid.UUID
+	ApprovedAt        *time.Time
+	AllowedCatalogs   []string
+	ProtectTagKey     *string
+	ProtectTagValue   *string
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
+	EksConfig         []byte
+	GithubConfig      []byte
+	ProtectedByDesign bool
 }
 
 type AuditEvent struct {

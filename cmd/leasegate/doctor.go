@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"io"
 	"net/http"
 	"os"
@@ -14,7 +15,9 @@ import (
 	"github.com/arush-sal/leasegate/internal/config"
 	"github.com/arush-sal/leasegate/internal/jobs"
 	"github.com/arush-sal/leasegate/internal/policy"
+	"github.com/arush-sal/leasegate/internal/scopes"
 	"github.com/arush-sal/leasegate/internal/storage/postgres"
+	"github.com/arush-sal/leasegate/internal/storage/postgres/db"
 	"github.com/arush-sal/leasegate/policies"
 )
 
@@ -51,6 +54,13 @@ func doctor(_ []string, stdout, _ io.Writer) int {
 			err = fmt.Errorf("%s; run leasegate migrate", s)
 		}
 		report("migrations", err)
+		if err == nil {
+			warns, err := checkParentProtected(ctx, st.Pool, cfg.Env == config.EnvProduction)
+			for _, w := range warns {
+				fmt.Fprintf(stdout, "WARN scopes: %s\n", w)
+			}
+			report("scopes", err)
+		}
 	}
 	report("policy", checkPolicy(ctx, cfg))
 	report("oidc", checkOIDC(ctx, cfg.OIDC.Issuer))
@@ -120,4 +130,29 @@ func readable(path string) error {
 		return errors.New("file not readable") // the path may be sensitive; the variable name is in the caller's message
 	}
 	return f.Close()
+}
+
+// checkParentProtected reports eks scopes whose cluster carries the scope's
+// protect tag (every grant would be denied). It fails, in production only,
+// for a scope that is still requestable; every other finding is a warning.
+func checkParentProtected(ctx context.Context, pool *pgxpool.Pool, production bool) (warns []string, err error) {
+	found, err := scopes.ParentProtected(ctx, db.New(pool))
+	if err != nil {
+		return nil, err
+	}
+	var bad []string
+	for _, f := range found {
+		switch {
+		case f.Fail() && production:
+			bad = append(bad, f.ScopeKey)
+		case f.Fail():
+			warns = append(warns, f.ScopeKey+": the cluster carries the protect tag but its allowlist is requestable; every grant is denied")
+		case f.Warn():
+			warns = append(warns, f.ScopeKey+": the cluster carries the protect tag (set protected_by_design: true if intended)")
+		}
+	}
+	if len(bad) > 0 {
+		return warns, fmt.Errorf("requestable scopes whose cluster carries the protect tag, so every grant is denied (pick a protect tag your IaC does not put on parent resources): %s", strings.Join(bad, ", "))
+	}
+	return warns, nil
 }

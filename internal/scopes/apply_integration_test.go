@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/arush-sal/leasegate/internal/scopes"
+	"github.com/arush-sal/leasegate/internal/storage/postgres/db"
 	"github.com/arush-sal/leasegate/internal/storage/postgres/pgtest"
 )
 
@@ -98,5 +99,45 @@ func TestApplyFileIsAtomic(t *testing.T) {
 	var n int
 	if err := pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM approved_provider_scopes) + (SELECT count(*) FROM audit_events WHERE entity_type = 'scope') + (SELECT count(*) FROM identities)`).Scan(&n); err != nil || n != 0 {
 		t.Fatalf("partial writes: %d %v", n, err)
+	}
+}
+
+func TestParentProtected(t *testing.T) {
+	pool := pgtest.Migrated(t)
+	ctx := context.Background()
+	exec := func(q string, a ...any) {
+		if _, err := pool.Exec(ctx, q, a...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const cfg = `{"allowed_policy_arns":["arn:aws:eks::aws:cluster-access-policy/AmazonEKSViewPolicy"],"allowed_namespaces":[],"allow_cluster_scope":true}`
+	const noReq = `{"allowed_policy_arns":[],"allowed_namespaces":[],"allow_cluster_scope":false}`
+	exec(`INSERT INTO identities (issuer, subject, connector_id, email) VALUES ('i','s','c','a@example.com')`)
+	for i, c := range []struct {
+		name, cfg string
+		design    bool
+		tagged    bool
+	}{{"a", cfg, false, true}, {"b", cfg, true, true}, {"c", noReq, false, true}, {"d", noReq, true, true}, {"e", cfg, false, false}} {
+		key := "aws/111122223333/eks/us-east-1/" + c.name
+		exec(`INSERT INTO approved_provider_scopes (provider, scope_key, status, approved_by, approved_at, protect_tag_key, protect_tag_value, eks_config, protected_by_design)
+			VALUES ('eks', $1, 'approved', (SELECT id FROM identities LIMIT 1), now(), 'k', 'v', $2, $3)`, key, c.cfg, c.design)
+		exec(`WITH r AS (INSERT INTO resources (provider, key, kind) VALUES ('eks', $1, 'resource') RETURNING id)
+			INSERT INTO protected_resources (resource_id, key, source, tag_protected, observed_at, evidence_digest)
+			SELECT id, $1, 'DISCOVERY_TAG', $2, now(), 'sha256:x' FROM r`, key, c.tagged)
+		_ = i
+	}
+	got, err := scopes.ParentProtected(ctx, db.New(pool))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 4 {
+		t.Fatalf("%+v", got)
+	}
+	want := map[string][3]bool{"a": {true, false, true}, "b": {true, false, false}, "c": {false, true, true}, "d": {false, false, false}} // fail, warn, gauge
+	for _, f := range got {
+		w := want[f.ScopeKey[len(f.ScopeKey)-1:]]
+		if f.Fail() != w[0] || f.Warn() != w[1] || (f.Gauge() == 1) != w[2] {
+			t.Errorf("%s: %+v", f.ScopeKey, f)
+		}
 	}
 }

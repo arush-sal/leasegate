@@ -47,7 +47,6 @@ const minPseudonymKey = 32
 type Config struct {
 	Env                   string // "dev" | "staging" | "production"; dev-only knobs below fail validation outside dev (mock/static: production only)
 	DatabaseURL           string
-	ScopesFile            string // LEASEGATE_SCOPES_FILE: declarative provider scopes applied by `leasegate migrate`
 	PublicURL             *url.URL
 	HTTPAddr, MetricsAddr string
 	// ShutdownTimeout bounds the graceful HTTP drain after SIGTERM. The chart's terminationGracePeriodSeconds

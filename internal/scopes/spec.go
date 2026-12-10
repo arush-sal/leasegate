@@ -14,11 +14,11 @@
 //	protect_tag_key: leasegate-protect    # required (1-128 chars)
 //	protect_tag_value: "true"             # 0-256 chars
 //	allowed_catalogs: []                  # optional, at most 100
-//	allow_terraform_tag_as_protect: false # optional; see below
 //	eks:                                  # provider eks only, required
 //	  allowed_policy_arns: [arn:aws:eks::aws:cluster-access-policy/AmazonEKSViewPolicy]
 //	  allowed_namespaces: [dev]
 //	  allow_cluster_scope: false
+//	protected_by_design: false            # optional; the parent carries the protect tag on purpose
 //	installation_id: "12345"              # github only, required (org must already be discovered)
 //	github:                               # github only, required
 //	  allowed_permissions: [read, write]
@@ -26,10 +26,9 @@
 //	  allow_outside_collaborators: false
 //	  allow_temp_teams: false
 //
-// A protect tag key equal to Managed-By (case-insensitive) is rejected unless
-// allow_terraform_tag_as_protect is true: jobs/eks.go freshProtected checks the
-// cluster's tags too, so a tag Terraform puts on every cluster would deny
-// every EKS grant.
+// Pick a protect tag your IaC does not put on parent resources (such as the
+// EKS cluster itself): if the tag is present on a parent, every grant in the
+// scope is denied. `leasegate doctor` and the worker report such scopes.
 package scopes
 
 import (
@@ -60,9 +59,9 @@ type Spec struct {
 	EKS             *eks.ClusterConfig `json:"eks"`
 	GitHub          *github.OrgConfig  `json:"github"`
 	InstallationID  string             `json:"installation_id"`
-
-	// File only; the API rejects it as an unknown member.
-	AllowTerraformTagAsProtect bool `json:"allow_terraform_tag_as_protect,omitzero"`
+	// ProtectedByDesign: the protect tag is on the parent resource on purpose; silences the
+	// parent-protected warning and gauge (doctor still fails if the scope is requestable).
+	ProtectedByDesign bool `json:"protected_by_design,omitzero"`
 }
 
 // Validate applies the rules the admin API applies to a registration body.
@@ -110,19 +109,6 @@ func (b Spec) Validate() error {
 	return nil
 }
 
-// validateFile adds the file-only rules to Validate.
-func (b Spec) validateFile() error {
-	if err := b.Validate(); err != nil {
-		return err
-	}
-	if strings.EqualFold(strings.TrimSpace(b.ProtectTagKey), "managed-by") && !b.AllowTerraformTagAsProtect {
-		return errors.New("protect_tag_key Managed-By is rejected: jobs/eks.go freshProtected checks cluster tags too, " +
-			"so a tag Terraform sets on every cluster would deny every EKS grant; use a dedicated tag, " +
-			"or set allow_terraform_tag_as_protect: true on this scope")
-	}
-	return nil
-}
-
 // Parse strictly decodes and validates a scopes file and returns the file's
 // sha256 (hex). An empty list is valid.
 func Parse(raw []byte) ([]Spec, string, error) {
@@ -143,7 +129,7 @@ func Parse(raw []byte) ([]Spec, string, error) {
 	}
 	seen := map[[2]string]bool{}
 	for i, s := range specs {
-		if err := s.validateFile(); err != nil {
+		if err := s.Validate(); err != nil {
 			return nil, "", fmt.Errorf("scopes file: entry %d (%s %s): %w", i+1, s.Provider, s.ScopeKey, err)
 		}
 		k := [2]string{s.Provider, s.ScopeKey}

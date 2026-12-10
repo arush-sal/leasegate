@@ -35,6 +35,7 @@ import (
 	"github.com/arush-sal/leasegate/internal/providers/eks"
 	"github.com/arush-sal/leasegate/internal/providers/github"
 	"github.com/arush-sal/leasegate/internal/providers/mock"
+	"github.com/arush-sal/leasegate/internal/scopes"
 	"github.com/arush-sal/leasegate/internal/storage/postgres"
 	"github.com/arush-sal/leasegate/internal/storage/postgres/db"
 	"github.com/arush-sal/leasegate/policies"
@@ -76,6 +77,17 @@ func worker(args []string, _, stderr io.Writer) int {
 	reg := prometheus.NewRegistry()
 	metrics := observability.NewMetrics(reg)
 	observability.RegisterDBCollector(reg, st.Pool)
+	observability.RegisterParentProtectedCollector(reg, st.Pool)
+	if found, err := scopes.ParentProtected(ctx, db.New(st.Pool)); err != nil {
+		log.Error("scopes parent-protect check", "error", err)
+	} else {
+		for _, f := range found {
+			if !f.ByDesign {
+				log.Warn("scope parent resource carries the protect tag: every grant in this scope is denied; pick a protect tag your IaC does not put on parent resources, or set protected_by_design",
+					"scope", f.ScopeKey, "requestable", f.Requestable)
+			}
+		}
+	}
 
 	engine, err := policy.Load(ctx, policies.Bundle, cfg.Policy.EvalTimeout)
 	if err != nil {

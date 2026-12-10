@@ -83,15 +83,16 @@ func (a *applier) system(ctx context.Context) (uuid.UUID, error) {
 }
 
 type fileView struct {
-	Provider        string             `json:"provider"`
-	ScopeKey        string             `json:"scope_key"`
-	Status          string             `json:"status"`
-	ProtectTagKey   *string            `json:"protect_tag_key"`
-	ProtectTagValue *string            `json:"protect_tag_value"`
-	AllowedCatalogs []string           `json:"allowed_catalogs"`
-	EKS             *eks.ClusterConfig `json:"eks,omitempty"`
-	GitHub          *github.OrgConfig  `json:"github,omitempty"`
-	FileSHA256      string             `json:"file_sha256,omitempty"`
+	Provider          string             `json:"provider"`
+	ScopeKey          string             `json:"scope_key"`
+	Status            string             `json:"status"`
+	ProtectTagKey     *string            `json:"protect_tag_key"`
+	ProtectTagValue   *string            `json:"protect_tag_value"`
+	AllowedCatalogs   []string           `json:"allowed_catalogs"`
+	ProtectedByDesign bool               `json:"protected_by_design"`
+	EKS               *eks.ClusterConfig `json:"eks,omitempty"`
+	GitHub            *github.OrgConfig  `json:"github,omitempty"`
+	FileSHA256        string             `json:"file_sha256,omitempty"`
 }
 
 func nonNil(s []string) []string {
@@ -103,7 +104,7 @@ func nonNil(s []string) []string {
 
 func view(sc db.ApprovedProviderScope, sum string) fileView {
 	v := fileView{Provider: sc.Provider, ScopeKey: sc.ScopeKey, Status: sc.Status, ProtectTagKey: sc.ProtectTagKey,
-		ProtectTagValue: sc.ProtectTagValue, AllowedCatalogs: nonNil(sc.AllowedCatalogs), FileSHA256: sum}
+		ProtectTagValue: sc.ProtectTagValue, AllowedCatalogs: nonNil(sc.AllowedCatalogs), ProtectedByDesign: sc.ProtectedByDesign, FileSHA256: sum}
 	if len(sc.EksConfig) > 0 {
 		var c eks.ClusterConfig
 		if json.Unmarshal(sc.EksConfig, &c) == nil {
@@ -174,21 +175,21 @@ func (a *applier) apply(ctx context.Context, s Spec) (string, error) {
 		case missing:
 			sc, err := a.q.InsertApprovedScope(ctx, db.InsertApprovedScopeParams{Provider: s.Provider, ScopeKey: s.ScopeKey,
 				ApprovedBy: &sysID, ApprovedAt: &a.now, AllowedCatalogs: nonNil(s.AllowedCatalogs),
-				ProtectTagKey: &tk, ProtectTagValue: &tv, EksConfig: eksConfig})
+				ProtectTagKey: &tk, ProtectTagValue: &tv, EksConfig: eksConfig, ProtectedByDesign: s.ProtectedByDesign})
 			return sc, "scope.registered", err
 		case cur.Status == "pending": // github
 			sc, err := a.q.ApproveGitHubScope(ctx, db.ApproveGitHubScopeParams{ScopeKey: s.ScopeKey, InstallationID: &s.InstallationID,
 				ApprovedBy: &sysID, ApprovedAt: &a.now, GithubConfig: githubConfig, ProtectTagKey: &tk, ProtectTagValue: &tv,
-				AllowedCatalogs: nonNil(s.AllowedCatalogs)})
+				AllowedCatalogs: nonNil(s.AllowedCatalogs), ProtectedByDesign: s.ProtectedByDesign})
 			return sc, "scope.registered", err
 		default:
 			sc, err := a.q.UpdateApprovedScopeFromFile(ctx, db.UpdateApprovedScopeFromFileParams{ID: cur.ID, ProtectTagKey: &tk,
-				ProtectTagValue: &tv, AllowedCatalogs: nonNil(s.AllowedCatalogs), EksConfig: eksConfig, GithubConfig: githubConfig})
+				ProtectTagValue: &tv, AllowedCatalogs: nonNil(s.AllowedCatalogs), EksConfig: eksConfig, GithubConfig: githubConfig, ProtectedByDesign: s.ProtectedByDesign})
 			return sc, "scope.updated_from_file", err
 		}
 	}
 	want := fileView{Provider: s.Provider, ScopeKey: s.ScopeKey, Status: "approved", ProtectTagKey: &s.ProtectTagKey,
-		ProtectTagValue: &s.ProtectTagValue, AllowedCatalogs: nonNil(s.AllowedCatalogs), EKS: s.EKS, GitHub: s.GitHub}
+		ProtectTagValue: &s.ProtectTagValue, AllowedCatalogs: nonNil(s.AllowedCatalogs), ProtectedByDesign: s.ProtectedByDesign, EKS: s.EKS, GitHub: s.GitHub}
 	if s.EKS != nil {
 		c := *s.EKS
 		c.AllowedPolicyARNs, c.AllowedNamespaces = nonNil(c.AllowedPolicyARNs), nonNil(c.AllowedNamespaces)

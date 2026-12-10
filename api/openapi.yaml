@@ -889,6 +889,7 @@ components:
         status: {type: string, enum: [pending, approved, revoked]}
         protect_tag_key: {type: string}
         protect_tag_value: {type: string}
+        protected_by_design: {type: boolean}
         allowed_catalogs: {type: array, items: {type: string}}
         eks: {$ref: '#/components/schemas/EKSClusterConfig'}
         github: {$ref: '#/components/schemas/GitHubOrgConfig'}
@@ -925,6 +926,7 @@ components:
           description: Required for provider github; must equal the discovered installation id (external_id).
         protect_tag_key: {type: string, minLength: 1, maxLength: 128}
         protect_tag_value: {type: string, maxLength: 256}
+        protected_by_design: {type: boolean, description: The parent resource carries the protect tag on purpose; silences the parent-protected warning and gauge.}
         allowed_catalogs: {type: array, items: {type: string, maxLength: 128}}
         reason: {type: string, minLength: 1, maxLength: 2000}
     Identity:
