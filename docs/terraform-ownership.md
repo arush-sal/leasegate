@@ -79,6 +79,22 @@ selected (or tagged-protected through their attachment's other parents).
 | EKS tags are local to the cluster resource | Tag the cluster or the access entry; associations derive from them |
 | The access entry may not exist before a grant (the broker creates it), so it cannot be a canonical parent | Before any write the worker checks a present entry: STANDARD only; a broker-created entry (owner tag naming one of our EKS APPLY operations) must not carry the protect tag or be EXCLUDED; any other entry must be discovered, admin-selected MANAGEABLE, untagged and fresh. Revocation and entry deletion refuse a protect-tagged or EXCLUDED entry (ADR-0017) |
 
+## 5a. Coexisting with Terraform in the same account
+
+- LeaseGate tag keys use the stable prefix `leasegate:` (`leasegate:owner`, `leasegate:operation-id`), written only to objects
+  LeaseGate creates (broker policies, EKS access entries it creates). IAM users and roles are never tagged. Use provider-level
+  `ignore_tags { key_prefixes = ["leasegate:"] }`.
+- Exclusive resources (`aws_iam_user_policy_attachments_exclusive`, `aws_iam_policy_attachment`, `aws_iam_group_membership`)
+  strip LeaseGate grants on the next apply unless `lifecycle { ignore_changes = [users] }`; `aws_iam_group_membership` with
+  `ignore_changes = [users]` is the safe form.
+- A Terraform-created EKS access entry is never written unless admin-selected `MANAGEABLE` and untagged (`eksCheck`); the same
+  scope already associated yields `ALREADY_HAS_ACCESS` with no write.
+- Migrating vendor access entries to LeaseGate: destroy the Terraform entries first, then grant through LeaseGate, else
+  Terraform hits `ResourceInUse` on its next apply.
+- The protect tag must not be one Terraform puts on clusters (for example `Managed-By` via `default_tags`): the fresh
+  protect check reads cluster tags, so every EKS grant would be denied. Declarative scopes reject `Managed-By` unless
+  `allow_terraform_tag_as_protect: true`.
+
 ## 6. Open questions for the owner
 
 Decided (owner, 2026-11-15): strict scope, rule 2. Still open:

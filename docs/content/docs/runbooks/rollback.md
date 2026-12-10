@@ -11,7 +11,7 @@ A release causes an operational regression and a previous signed release is know
 
 Identify the exact prior image/chart digests and Helm revision. Have a backup and a migration compatibility review.
 Follow [Release verification]({{< relref "../release-verification.md" >}}) before running the old binary or chart.
-The page currently says no release has been published; do not assume a signed production artifact exists.
+Only pre-release candidates (`v0.1.0-rc.*`) exist so far; verify the specific artifact and do not assume a signed production-grade release.
 
 ## Steps
 

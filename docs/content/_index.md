@@ -4,7 +4,7 @@ layout: hextra-home
 ---
 
 {{< hextra/hero-badge link="https://github.com/arush-sal/leasegate/releases" >}}
-  Pre-release: Phase 1 foundation, mock providers only
+  Pre-release v0.1.0-rc.1: real AWS, EKS and GitHub providers (opt-in)
 {{< /hextra/hero-badge >}}
 
 <div class="hx:mt-6 hx:mb-6">

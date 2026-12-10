@@ -4,7 +4,8 @@ weight: 9
 ---
 
 The Helm chart lives in `deploy/helm/leasegate`. `make test-kind` runs every step on this page on a throwaway kind
-cluster; follow the same steps for a real cluster, replacing the test-only pieces (marked TEST ONLY).
+cluster; follow the same steps for a real cluster, replacing the test-only pieces (marked TEST ONLY). Deploying with ArgoCD on EKS? See
+[Install on EKS with ArgoCD]({{< relref "install-on-eks-argocd.md" >}}).
 
 ## What the chart needs
 

@@ -5,8 +5,9 @@ cascade:
 ---
 
 LeaseGate brokers short-lived access grants. Start with [Setup](setup), then read [Architecture](architecture) and
-[Security](security). Phase 1 ships the foundation only: Dex sign-in, PostgreSQL, River jobs, embedded OPA, a minimal UI
-and **mock providers**. Real AWS, EKS and GitHub adapters arrive in later phases.
+[Security](security). `v0.1.0-rc.1` is a published release candidate: OIDC sign-in, PostgreSQL, River jobs, embedded OPA, the UI, and real, opt-in
+AWS IAM, EKS and GitHub providers (mock and fake providers remain for development). Real-sandbox validation gates are pending.
+Deploying on EKS with ArgoCD? See [Install on EKS with ArgoCD](install-on-eks-argocd).
 
 {{< cards >}}
   {{< card link="setup" title="Setup" subtitle="Run the local mock environment" >}}
