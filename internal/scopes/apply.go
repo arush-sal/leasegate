@@ -29,7 +29,12 @@ const (
 )
 
 // Result counts what Apply did.
-type Result struct{ Created, Updated, Unchanged int }
+type Result struct {
+	Created, Updated, Unchanged int
+	// Skipped lists github scopes whose org is not discovered yet; they are applied by the
+	// first run after discovery.
+	Skipped []string
+}
 
 // ApplyFile reads nothing; it applies parsed specs in one transaction: aws
 // first, then github, then eks (an eks cluster needs its account approved).
@@ -53,6 +58,8 @@ func ApplyFile(ctx context.Context, pool *pgxpool.Pool, specs []Spec, sum string
 			return Result{}, fmt.Errorf("scope %s %s: %w", s.Provider, s.ScopeKey, err)
 		}
 		switch w {
+		case "skipped":
+			res.Skipped = append(res.Skipped, s.ScopeKey)
 		case "created":
 			res.Created++
 		case "updated":
@@ -157,7 +164,7 @@ func (a *applier) apply(ctx context.Context, s Spec) (string, error) {
 	}
 	switch {
 	case missing && s.Provider == "github":
-		return "", errors.New("org was not discovered pending with this installation id; run discovery first")
+		return "skipped", nil // not discovered yet: applied by the next run after discovery
 	case !missing && cur.Status != "approved" && s.Provider != "github":
 		return "", fmt.Errorf("the scope exists with status %q; resolve it with the admin API", cur.Status)
 	case !missing && cur.Status == "revoked":

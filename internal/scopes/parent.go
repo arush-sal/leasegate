@@ -12,7 +12,7 @@ import (
 type ParentFinding struct {
 	ScopeKey    string
 	ByDesign    bool // protected_by_design: the operator accepted it
-	Requestable bool // the scope's allowlist still lets users request access
+	Requestable bool // allowed_catalogs is non-empty: catalog entries can be requested in this scope
 }
 
 // Fail reports that a requestable scope that can never grant is a real misconfiguration,

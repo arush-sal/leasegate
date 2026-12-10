@@ -111,16 +111,17 @@ func TestParentProtected(t *testing.T) {
 		}
 	}
 	const cfg = `{"allowed_policy_arns":["arn:aws:eks::aws:cluster-access-policy/AmazonEKSViewPolicy"],"allowed_namespaces":[],"allow_cluster_scope":true}`
-	const noReq = `{"allowed_policy_arns":[],"allowed_namespaces":[],"allow_cluster_scope":false}`
+	const noReq = cfg // the allowlist alone never makes a scope requestable; allowed_catalogs does
 	exec(`INSERT INTO identities (issuer, subject, connector_id, email) VALUES ('i','s','c','a@example.com')`)
 	for i, c := range []struct {
 		name, cfg string
 		design    bool
 		tagged    bool
-	}{{"a", cfg, false, true}, {"b", cfg, true, true}, {"c", noReq, false, true}, {"d", noReq, true, true}, {"e", cfg, false, false}} {
+		cats      bool
+	}{{"a", cfg, false, true, true}, {"b", cfg, true, true, true}, {"c", noReq, false, true, false}, {"d", noReq, true, true, false}, {"e", cfg, false, false, true}} {
 		key := "aws/111122223333/eks/us-east-1/" + c.name
-		exec(`INSERT INTO approved_provider_scopes (provider, scope_key, status, approved_by, approved_at, protect_tag_key, protect_tag_value, eks_config, protected_by_design)
-			VALUES ('eks', $1, 'approved', (SELECT id FROM identities LIMIT 1), now(), 'k', 'v', $2, $3)`, key, c.cfg, c.design)
+		exec(`INSERT INTO approved_provider_scopes (provider, scope_key, status, approved_by, approved_at, protect_tag_key, protect_tag_value, eks_config, protected_by_design, allowed_catalogs)
+			VALUES ('eks', $1, 'approved', (SELECT id FROM identities LIMIT 1), now(), 'k', 'v', $2, $3, CASE WHEN $4 THEN ARRAY['catalog-item']::text[] ELSE '{}' END)`, key, c.cfg, c.design, c.cats)
 		exec(`WITH r AS (INSERT INTO resources (provider, key, kind) VALUES ('eks', $1, 'resource') RETURNING id)
 			INSERT INTO protected_resources (resource_id, key, source, tag_protected, observed_at, evidence_digest)
 			SELECT id, $1, 'DISCOVERY_TAG', $2, now(), 'sha256:x' FROM r`, key, c.tagged)
@@ -139,5 +140,36 @@ func TestParentProtected(t *testing.T) {
 		if f.Fail() != w[0] || f.Warn() != w[1] || (f.Gauge() == 1) != w[2] {
 			t.Errorf("%s: %+v", f.ScopeKey, f)
 		}
+	}
+}
+
+func TestApplyFileSkipsUndiscoveredGitHub(t *testing.T) {
+	pool := pgtest.Migrated(t)
+	ctx := context.Background()
+	raw := base + `- provider: github
+  scope_key: github/987654
+  installation_id: "12345678"
+  protect_tag_key: k
+  protect_tag_value: v
+  github: {allowed_permissions: [read]}
+`
+	specs, sum, err := scopes.Parse([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := scopes.ApplyFile(ctx, pool, specs, sum, time.Now().UTC())
+	if err != nil || r.Created != 2 || len(r.Skipped) != 1 || r.Skipped[0] != "github/987654" {
+		t.Fatalf("%+v %v", r, err)
+	}
+	var n int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM approved_provider_scopes WHERE provider = 'github'`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("github rows %d %v", n, err)
+	}
+	// Once discovered pending with the installation id, the next run applies it.
+	if _, err := pool.Exec(ctx, `INSERT INTO approved_provider_scopes (provider, scope_key, status, external_id) VALUES ('github', 'github/987654', 'pending', '12345678')`); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := scopes.ApplyFile(ctx, pool, specs, sum, time.Now().UTC()); err != nil || len(r.Skipped) != 0 || r.Created != 1 || r.Unchanged != 2 {
+		t.Fatalf("after discovery: %+v %v", r, err)
 	}
 }

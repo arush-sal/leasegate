@@ -62,6 +62,7 @@ func TestMigrateAppliesScopesFile(t *testing.T) {
 }
 
 func TestCheckParentProtected(t *testing.T) {
+	const open = `{"allowed_policy_arns":["arn:aws:eks::aws:cluster-access-policy/AmazonEKSViewPolicy"],"allowed_namespaces":[],"allow_cluster_scope":true}`
 	pool := pgtest.Migrated(t)
 	ctx := context.Background()
 	exec := func(q string, a ...any) {
@@ -70,10 +71,10 @@ func TestCheckParentProtected(t *testing.T) {
 		}
 	}
 	exec(`INSERT INTO identities (issuer, subject, connector_id, email) VALUES ('i','s','c','a@example.com')`)
-	add := func(name, cfg string, design bool) {
+	add := func(name string, cats, design bool) {
 		key := "aws/111122223333/eks/us-west-2/" + name
-		exec(`INSERT INTO approved_provider_scopes (provider, scope_key, status, approved_by, approved_at, protect_tag_key, protect_tag_value, eks_config, protected_by_design)
-			VALUES ('eks', $1, 'approved', (SELECT id FROM identities LIMIT 1), now(), 'k', 'v', $2, $3)`, key, cfg, design)
+		exec(`INSERT INTO approved_provider_scopes (provider, scope_key, status, approved_by, approved_at, protect_tag_key, protect_tag_value, eks_config, protected_by_design, allowed_catalogs)
+			VALUES ('eks', $1, 'approved', (SELECT id FROM identities LIMIT 1), now(), 'k', 'v', $2, $3, CASE WHEN $4 THEN ARRAY['catalog-item']::text[] ELSE '{}' END)`, key, open, design, cats)
 		exec(`WITH r AS (INSERT INTO resources (provider, key, kind) VALUES ('eks', $1, 'resource') RETURNING id)
 			INSERT INTO protected_resources (resource_id, key, source, tag_protected, observed_at, evidence_digest)
 			SELECT id, $1, 'DISCOVERY_TAG', true, now(), 'sha256:x' FROM r`, key)
@@ -82,19 +83,17 @@ func TestCheckParentProtected(t *testing.T) {
 	if w, err := checkParentProtected(ctx, pool, true); err != nil || len(w) != 0 {
 		t.Fatalf("empty: %v %v", w, err)
 	}
-	const empty = `{"allowed_policy_arns":[],"allowed_namespaces":[],"allow_cluster_scope":false}`
-	const open = `{"allowed_policy_arns":["arn:aws:eks::aws:cluster-access-policy/AmazonEKSViewPolicy"],"allowed_namespaces":[],"allow_cluster_scope":true}`
-	add("quiet", empty, true) // by design, nothing requestable: silent
+	add("quiet", false, true) // by design, nothing requestable: silent
 	if w, err := checkParentProtected(ctx, pool, true); err != nil || len(w) != 0 {
 		t.Fatalf("by design: %v %v", w, err)
 	}
-	add("warned", empty, false) // warns everywhere
+	add("warned", false, false) // warns everywhere
 	for _, prod := range []bool{true, false} {
 		if w, err := checkParentProtected(ctx, pool, prod); err != nil || len(w) != 1 || !strings.Contains(w[0], "warned") {
 			t.Fatalf("warn prod=%v: %v %v", prod, w, err)
 		}
 	}
-	add("requestable", open, true) // by design but requestable: fails in production, warns elsewhere
+	add("requestable", true, true) // by design but requestable: fails in production, warns elsewhere
 	if _, err := checkParentProtected(ctx, pool, true); err == nil || !strings.Contains(err.Error(), "requestable") {
 		t.Fatalf("production: %v", err)
 	}

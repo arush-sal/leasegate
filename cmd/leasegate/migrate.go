@@ -47,7 +47,7 @@ func migrate(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	if sub == "up" {
-		if err := applyScopesFile(ctx, os.Getenv("LEASEGATE_SCOPES_FILE"), st.Pool, stdout); err != nil {
+		if err := applyScopesFile(ctx, cfg.ScopesFile, st.Pool, stdout); err != nil {
 			fmt.Fprintf(stderr, "leasegate migrate: %v\n", err)
 			return 1
 		}
