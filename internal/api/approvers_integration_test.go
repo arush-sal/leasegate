@@ -54,7 +54,7 @@ func TestPolicyDataApproverGroups(t *testing.T) {
 	// The approver role in the global group is not enough: the catalog rule replaced it.
 	_, err = core.Decide(ctx, e.ids["approver"], intake("r1-global"), *res.RequestID,
 		channels.Decision{Approve: true, Version: st.Version, AcknowledgedReviewDigest: digest})
-	chErr(t, err, domain.ErrCodeNotAuthorized)
+	chErr(t, err, domain.ErrCodePolicyDenied)
 	devs := e.ids["outsider"] // approver role; now a member of the configured group
 	devs.Groups = []string{"group:devs-approvers@example.com"}
 	ok, err := core.Decide(ctx, devs, intake("r1-devs"), *res.RequestID,

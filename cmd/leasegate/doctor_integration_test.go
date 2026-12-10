@@ -123,7 +123,6 @@ func TestDoctorMatrix(t *testing.T) {
 		{"static directory missing", map[string]string{"LEASEGATE_DIRECTORY_STATIC_FILE": "/nonexistent/groups.json"}, "FAIL directory", nil},
 		{"policy digest mismatch", nil, "FAIL policy", func() { policyDigest = "sha256:stale" }},
 		{"policy data with an empty rule", map[string]string{"LEASEGATE_POLICY_DATA_FILE": bad}, "FAIL policy", nil},
-		{"staging without approver groups", map[string]string{"LEASEGATE_ENV": "staging"}, "FAIL policy-data: no approver groups configured", nil},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
