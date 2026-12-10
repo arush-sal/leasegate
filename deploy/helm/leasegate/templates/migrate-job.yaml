@@ -1,48 +1,105 @@
 {{- if .Values.migrate.enabled }}
-# Hooks run before regular chart resources exist, so the Job gets its own hook ServiceAccount (weight -10, created first).
+{{- $c := merge (dict "component" "migrate") . }}
+{{- $wave := eq .Values.migrate.mode "argocdWave" }}
+{{- $argoHook := and (not $wave) .Values.migrate.argocdHookAnnotations }}
+{{- $sa := .Values.serviceAccount.migrate }}
+{{- /* argocdWave: a Job's spec is immutable and ArgoCD renders with Release.Revision always 1, so the name carries a hash of
+everything the Job depends on (image, migrate/database/scopes values). A change creates a new Job; the old one is pruned. */ -}}
+{{- $hash := printf "%s|%s|%s|%s|%s" (include "leasegate.image" .) (toJson .Values.migrate) (toJson .Values.database) (toJson .Values.scopes) .Values.oidc.mode | sha256sum | trunc 8 }}
+{{- $jobName := ternary (printf "%s-migrate-%s" (include "leasegate.name" .) $hash) (printf "%s-migrate" (include "leasegate.name" .)) $wave }}
+{{- if .Values.scopes }}
+# Declarative provider scopes (rendered verbatim from values.scopes); read by `leasegate migrate` via LEASEGATE_SCOPES_FILE.
 apiVersion: v1
-kind: ServiceAccount
+kind: ConfigMap
 metadata:
-  name: {{ include "leasegate.name" . }}-migrate
+  name: {{ include "leasegate.name" . }}-scopes
   labels: {{ include "leasegate.labels" . | nindent 4 }}
     app.kubernetes.io/component: migrate
+  {{- if $wave }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+  {{- else }}
   annotations:
     helm.sh/hook: pre-install,pre-upgrade
     helm.sh/hook-weight: "-10"
     helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
-automountServiceAccountToken: false
+    {{- if $argoHook }}
+    argocd.argoproj.io/hook: PreSync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+    argocd.argoproj.io/sync-wave: "-10"
+    {{- end }}
+  {{- end }}
+data:
+  scopes.yaml: |
+    {{- toYaml .Values.scopes | nindent 4 }}
 ---
-# Runs before api/worker on install and upgrade, so schema is never mutated concurrently by serving pods.
-# The referenced Secrets must already exist (hooks run before regular chart resources).
-apiVersion: batch/v1
-kind: Job
+{{- end }}
+{{- /* helmHook: hooks run before regular chart resources exist, so the Job gets its own hook ServiceAccount (weight -10, created first). */}}
+apiVersion: v1
+kind: ServiceAccount
 metadata:
-  name: {{ include "leasegate.name" . }}-migrate
+  name: {{ include "leasegate.sa" (dict "root" . "comp" "migrate") }}
   labels: {{ include "leasegate.labels" . | nindent 4 }}
     app.kubernetes.io/component: migrate
   annotations:
+    {{- with $sa.annotations }}{{ toYaml . | nindent 4 }}{{ end }}
+    {{- if $wave }}
+    argocd.argoproj.io/sync-wave: "0"
+    {{- else }}
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    {{- if $argoHook }}
+    argocd.argoproj.io/hook: PreSync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+    argocd.argoproj.io/sync-wave: "-10"
+    {{- end }}
+    {{- end }}
+automountServiceAccountToken: false
+---
+# Runs before api/worker on install and upgrade, so schema is never mutated concurrently by serving pods.
+# The referenced Secrets must already exist (helmHook: hooks run before regular chart resources; argocdWave: sync-wave 0).
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $jobName }}
+  labels: {{ include "leasegate.labels" . | nindent 4 }}
+    app.kubernetes.io/component: migrate
+  annotations:
+    {{- if $wave }}
+    argocd.argoproj.io/sync-wave: "1"
+    {{- else }}
     helm.sh/hook: pre-install,pre-upgrade
     helm.sh/hook-weight: "0"
     helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    {{- if $argoHook }}
+    argocd.argoproj.io/hook: PreSync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+    argocd.argoproj.io/sync-wave: "0"
+    {{- end }}
+    {{- end }}
 spec:
   backoffLimit: {{ .Values.migrate.backoffLimit }}
+  {{- /* No TTL under ArgoCD sync-waves: TTL deletion would show OutOfSync and selfHeal would re-create (and re-run) the Job. */}}
+  {{- if not $wave }}
   ttlSecondsAfterFinished: 3600
+  {{- end }}
   template:
     metadata:
       labels: {{ include "leasegate.selector" (dict "Release" .Release "component" "migrate") | nindent 8 }}
     spec:
       restartPolicy: Never
-      serviceAccountName: {{ include "leasegate.name" . }}-migrate
+      serviceAccountName: {{ include "leasegate.sa" (dict "root" . "comp" "migrate") }}
       {{- include "leasegate.common" . | nindent 6 }}
-      {{- include "leasegate.volumes" . | nindent 6 }}
+      {{- include "leasegate.volumes" $c | nindent 6 }}
       containers:
         - name: migrate
           image: {{ include "leasegate.image" . | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           command: [{{ include "leasegate.binary" . | quote }}]
           args: ["migrate"]
-          env: {{ include "leasegate.env" . | nindent 12 }}
-          {{- include "leasegate.volumeMounts" . | nindent 10 }}
+          env: {{ include "leasegate.env" $c | nindent 12 }}
+          {{- include "leasegate.volumeMounts" $c | nindent 10 }}
           securityContext: {{ include "leasegate.containerSecurity" . | nindent 12 }}
           {{- with .Values.migrate.resources }}
           resources: {{ toYaml . | nindent 12 }}

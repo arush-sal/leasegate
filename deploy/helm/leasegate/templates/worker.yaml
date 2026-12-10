@@ -1,9 +1,11 @@
+{{- $c := merge (dict "component" "worker") . }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: {{ include "leasegate.name" . }}-worker
   labels: {{ include "leasegate.labels" . | nindent 4 }}
     app.kubernetes.io/component: worker
+  {{- include "leasegate.deployWave" . | nindent 2 }}
 spec:
   replicas: {{ .Values.worker.replicas }}
   selector:
@@ -11,28 +13,28 @@ spec:
   template:
     metadata:
       labels: {{ include "leasegate.selector" (dict "Release" .Release "component" "worker") | nindent 8 }}
-      {{- with .Values.podAnnotations }}
-      annotations: {{ toYaml . | nindent 8 }}
+      {{- with include "leasegate.podAnnotations" . }}
+      annotations: {{ . | nindent 8 }}
       {{- end }}
     spec:
-      serviceAccountName: {{ include "leasegate.sa" . }}
+      serviceAccountName: {{ include "leasegate.sa" (dict "root" . "comp" "worker") }}
       {{- include "leasegate.common" . | nindent 6 }}
       {{- include "leasegate.terminationGrace" . | nindent 6 }}
-      {{- include "leasegate.volumes" . | nindent 6 }}
+      {{- include "leasegate.volumes" $c | nindent 6 }}
       containers:
         - name: worker
           image: {{ include "leasegate.image" . | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           command: [{{ include "leasegate.binary" . | quote }}]
           args: ["worker"]
-          env: {{ include "leasegate.env" . | nindent 12 }}
+          env: {{ include "leasegate.env" $c | nindent 12 }}
           ports:
-            - {name: metrics, containerPort: 9090}
+            - {name: metrics, containerPort: {{ include "leasegate.metricsPort" . }}}
           # The worker serves its probes on the metrics listener (not exposed by any Service).
           livenessProbe: {httpGet: {path: /health/live, port: metrics}, periodSeconds: 10, failureThreshold: 3}
           readinessProbe: {httpGet: {path: /health/ready, port: metrics}, periodSeconds: 5, failureThreshold: 3}
           {{- include "leasegate.lifecycle" . | nindent 10 }}
-          {{- include "leasegate.volumeMounts" . | nindent 10 }}
+          {{- include "leasegate.volumeMounts" $c | nindent 10 }}
           securityContext: {{ include "leasegate.containerSecurity" . | nindent 12 }}
           {{- with .Values.worker.resources }}
           resources: {{ toYaml . | nindent 12 }}

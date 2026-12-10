@@ -50,6 +50,14 @@ shutdown:
   timeoutSeconds: 10
 migrate:
   enabled: true
+  # helmHook (default): pre-install/pre-upgrade Helm hooks (Job "<release>-migrate", TTL 1h).
+  # argocdWave: for ArgoCD, which renders with `helm template` (Release.Revision is always 1; hooks map poorly).
+  #   SA/ConfigMap sync-wave 0, Job 1, Deployments 2; the Job is a normal resource named "<release>-migrate-<hash>"
+  #   (hash of image + migrate/database/scopes values; a change creates a new Job, ArgoCD prunes the old one) with no TTL
+  #   (TTL deletion would show OutOfSync and selfHeal would re-run it). Your ExternalSecrets must be sync-wave "0" or lower.
+  mode: helmHook
+  # helmHook mode only: also add argocd.argoproj.io/hook=PreSync (+ hook-delete-policy) so ArgoCD runs the Job as a PreSync hook.
+  argocdHookAnnotations: false
   backoffLimit: 1
   resources:
     requests: {cpu: 50m, memory: 64Mi}
@@ -62,11 +70,26 @@ doctor:
     limits: {memory: 128Mi}
 
 # External PostgreSQL. No secrets in values: reference an existing Secret holding the connection URL.
+# Two-role setup (recommended): migrate connects as the schema OWNER (database.migrate.*) and, with appRole set, grants
+# the DML-only app role used by api/worker (database.existingSecret). Both migrate.* default to the app Secret/key
+# (single-role: appRole empty, no grants issued).
 database:
-  existingSecret: ""   # required
+  existingSecret: ""   # required: app (api/worker/doctor) connection URL
   urlKey: url
+  migrate:
+    existingSecret: ""   # owner-role URL for the migrate Job; default: existingSecret
+    urlKey: ""           # default: urlKey
+  appRole: ""            # role `leasegate migrate` grants least privilege to (LEASEGATE_DATABASE_APP_ROLE, migrate only)
+  # `leasegate doctor` fails in production when the connected role owns LeaseGate tables, unless this is true
+  # (single-role demos/kind only; with two roles leave false).
+  allowOwnerRole: false
 
-# External Dex (Go is the confidential OIDC client).
+# OIDC login flavour. dex: external Dex (default). google: direct Google OIDC (no Dex); dex.issuer must then be
+# https://accounts.google.com and auth.allowedConnectors must be empty (config validation enforces both).
+oidc:
+  mode: dex   # dex | google
+
+# External OIDC provider (Dex, or Google when oidc.mode=google). Go is the confidential OIDC client.
 dex:
   issuer: ""            # required, e.g. https://dex.example.com
   clientId: leasegate
@@ -88,6 +111,9 @@ logLevel: info        # debug | info | warn | error
 # Prometheus metrics listener (never on the public port). No Service/Ingress exposes it: scrape pods directly.
 metrics:
   addr: ":9090"
+  # Adds prometheus.io/scrape, /port and /path pod annotations on api and worker (annotation-based Prometheus scraping,
+  # no operator needed). With networkPolicy.enabled you still need networkPolicy.metricsFrom for the Prometheus pods.
+  prometheusAnnotations: {enabled: false}
   # Prometheus Operator CRDs (monitoring.coreos.com) must exist. PodMonitor because no Service exposes metrics.
   podMonitor: {enabled: false, interval: 30s, labels: {}}
   # Alerts: revocation overdue (critical), grants at risk (expired, not yet verified revoked), OPA decision errors.
@@ -131,12 +157,35 @@ trustedCA:
 # Names the chart sets itself (secrets, URLs, ENV, PROVIDERS_MODE, dev-only knobs) are rejected at render time.
 tuning: {}
 
-# Phase 1 ships only the mock provider and the config rejects it in production, so a production install of this
-# chart is expected to fail closed at startup until real adapters land (Phases 2-4). env=staging runs the mock.
+# Provider adapters. Rendered on the WORKER only (it is the only process that holds provider credentials).
+# AWS/EKS credentials come from the SDK default chain: use IRSA via serviceAccount.worker.annotations.
+providers:
+  mode: ""            # "" (= none, production) | mock | fake (staging/dev only)
+  aws: {enabled: false, accountId: "", region: ""}
+  eks: {enabled: false, accountId: "", regions: []}
+  github:
+    enabled: false
+    appId: ""
+    privateKey: {existingSecret: "", key: private-key.pem}   # mounted as a file on the worker only
 
+# GitHub App user-OAuth client for linking a signed-in identity to a GitHub account (api + its doctor init container only).
+githubLink:
+  clientId: ""
+  clientSecret: {existingSecret: "", key: client-secret}
+
+# Declarative provider scopes (per-environment allowlists), applied by `leasegate migrate` (never deleted when removed).
+# Rendered verbatim into a ConfigMap, mounted on the migrate Job only. Schema: see docs. Empty = nothing rendered.
+scopes: []
+
+# One ServiceAccount per component. IRSA: put eks.amazonaws.com/role-arn on `worker` only (rendering fails on any other).
+# automountServiceAccountToken stays false: the EKS pod-identity webhook injects its own projected token volume
+# regardless, so IRSA works without mounting the default API token.
 serviceAccount:
   create: true
-  name: ""
+  api: {name: "", annotations: {}}
+  worker: {name: "", annotations: {}}
+  web: {name: "", annotations: {}}
+  migrate: {name: "", annotations: {}}
 
 service:
   type: ClusterIP

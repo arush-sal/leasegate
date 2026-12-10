@@ -4,7 +4,7 @@
 env: staging
 image: {pullPolicy: Never}
 publicUrl: https://leasegate.test
-database: {existingSecret: leasegate-db}
+database: {existingSecret: leasegate-db, allowOwnerRole: true}   # kind: one role owns the schema
 dex:
   issuer: https://dex.leasegate.test/dex
   redirectUrl: https://leasegate.test/auth/callback
