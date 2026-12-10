@@ -19,6 +19,10 @@
 //	  allowed_namespaces: [dev]
 //	  allow_cluster_scope: false
 //	protected_by_design: false            # optional; the parent carries the protect tag on purpose
+//	root_selection: manageable            # aws, eks; optional: manageable | excluded. Applies the admin
+//	                                      # ownership selection to the scope's root resource (aws: the account
+//	                                      # aws/<account>; eks: the cluster), once it has been discovered.
+//	                                      # Omitted leaves the current selection alone.
 //	installation_id: "12345"              # github only, required (org must already be discovered)
 //	github:                               # github only, required
 //	  allowed_permissions: [read, write]
@@ -62,7 +66,22 @@ type Spec struct {
 	// ProtectedByDesign: the protect tag is on the parent resource on purpose; silences the
 	// parent-protected warning and gauge (doctor still fails if the scope is requestable).
 	ProtectedByDesign bool `json:"protected_by_design,omitzero"`
+	// RootSelection (aws, eks): "manageable" or "excluded" applies the admin ownership selection to the scope's
+	// root resource (the guard's parent of every IAM and EKS edge). Empty leaves the selection alone.
+	RootSelection string `json:"root_selection,omitzero"`
 }
+
+// RootKey is the resource key RootSelection applies to: the AWS account (aws/<account>) for an aws scope,
+// the cluster itself for an eks scope.
+func (b Spec) RootKey() string {
+	if b.Provider == "aws" {
+		return "aws/" + b.ScopeKey
+	}
+	return b.ScopeKey
+}
+
+// SelectionValue is the stored admin selection for RootSelection ("" when unset).
+func (b Spec) SelectionValue() string { return strings.ToUpper(b.RootSelection) }
 
 // Validate applies the rules the admin API applies to a registration body.
 func (b Spec) Validate() error {
@@ -79,6 +98,10 @@ func (b Spec) Validate() error {
 		return errors.New("protect_tag_key (1-128) and protect_tag_value (0-256) required")
 	case len(b.AllowedCatalogs) > 100:
 		return errors.New("too many allowed_catalogs")
+	case b.RootSelection != "" && b.Provider == "github":
+		return errors.New("root_selection is only for provider aws and eks")
+	case b.RootSelection != "" && b.RootSelection != "manageable" && b.RootSelection != "excluded":
+		return errors.New("root_selection must be manageable or excluded")
 	}
 	switch b.Provider {
 	case "github":

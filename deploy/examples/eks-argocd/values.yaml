@@ -97,6 +97,9 @@ scopes:
     scope_key: "111122223333"
     protect_tag_key: leasegate-protect
     protect_tag_value: "true"
+    # Select the account resource MANAGEABLE (IAM edges are denied OWNERSHIP_UNKNOWN until it is); applied by the
+    # first `leasegate migrate` after discovery has recorded the account.
+    root_selection: manageable
   # Staging: broad (cluster scope allowed, edit access).
   - provider: eks
     scope_key: aws/111122223333/eks/us-west-2/dev-cluster

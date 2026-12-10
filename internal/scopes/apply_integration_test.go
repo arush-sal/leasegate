@@ -228,3 +228,90 @@ func TestApplyFileProtectTagChangeStalesEvidence(t *testing.T) {
 		t.Fatalf("after rediscovery: %v", err)
 	}
 }
+
+func TestApplyFileRootSelection(t *testing.T) {
+	pool := pgtest.Migrated(t)
+	ctx := context.Background()
+	q := db.New(pool)
+	withSel := func(sel string) string {
+		return strings.Replace(base, "scope_key: \"111122223333\"\n", "scope_key: \"111122223333\"\n  root_selection: "+sel+"\n", 1)
+	}
+	run := func(raw string) scopes.Result {
+		t.Helper()
+		specs, sum, err := scopes.Parse([]byte(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := scopes.ApplyFile(ctx, pool, specs, sum, time.Now().UTC())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	count := func(q string) (n int) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, q).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	selected := func() string {
+		var s *string
+		if err := pool.QueryRow(ctx, `SELECT admin_selection FROM protected_resources WHERE key = 'aws/111122223333'`).Scan(&s); err != nil {
+			return "<none>"
+		}
+		if s == nil {
+			return "<null>"
+		}
+		return *s
+	}
+	const events = `SELECT count(*) FROM audit_events WHERE action = 'resource.selected' AND actor_kind = 'system' AND origin = 'config'`
+
+	// Not discovered yet: nothing is written, the selection is reported pending (applied by a later run).
+	if r := run(withSel("manageable")); len(r.SelectionsPending) != 1 || r.SelectionsPending[0] != "aws/111122223333" || r.SelectionsApplied != 0 {
+		t.Fatalf("undiscovered: %+v", r)
+	}
+	r, err := q.UpsertResource(ctx, db.UpsertResourceParams{Provider: "aws", Key: "aws/111122223333", Kind: "resource",
+		ParentKeys: []string{}, ProviderIds: []byte(`{}`), Metadata: []byte(`{"scope":"111122223333"}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.UpsertTagObservation(ctx, db.UpsertTagObservationParams{ResourceID: r.ID, Key: r.Key, TagEvidence: []byte(`{}`),
+		ObservedAt: time.Now(), EvidenceDigest: "sha256:acct"}); err != nil {
+		t.Fatal(err)
+	}
+	g, err := guard.New(postgres.NewGuardStore(q), guard.MaxEvidenceTTL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.CheckResources(ctx, []string{r.Key}); !errors.Is(err, guard.ErrOwnershipUnknown) {
+		t.Fatalf("before selection: %v", err)
+	}
+	if res := run(withSel("manageable")); res.SelectionsApplied != 1 || len(res.SelectionsPending) != 0 || selected() != "MANAGEABLE" {
+		t.Fatalf("apply: %+v sel=%s", res, selected())
+	}
+	if err := g.CheckResources(ctx, []string{r.Key}); err != nil {
+		t.Fatalf("after selection: %v", err)
+	}
+	var reason string
+	if err := pool.QueryRow(ctx, `SELECT reason FROM audit_events WHERE action = 'resource.selected'`).Scan(&reason); err != nil || !strings.HasPrefix(reason, "declarative scopes file sha256:") {
+		t.Fatalf("reason %q %v", reason, err)
+	}
+	if n := count(events); n != 1 {
+		t.Fatalf("events: %d", n)
+	}
+	// Idempotent: same selection again writes nothing; omitted leaves it alone.
+	if res := run(withSel("manageable")); res.SelectionsApplied != 0 || count(events) != 1 {
+		t.Fatalf("rerun: %+v events=%d", res, count(events))
+	}
+	if res := run(base); res.SelectionsApplied != 0 || selected() != "MANAGEABLE" || count(events) != 1 {
+		t.Fatalf("omitted: %+v sel=%s", res, selected())
+	}
+	// A different value is applied and audited with the previous state.
+	if res := run(withSel("excluded")); res.SelectionsApplied != 1 || selected() != "EXCLUDED" || count(events) != 2 {
+		t.Fatalf("excluded: %+v sel=%s", res, selected())
+	}
+	if err := g.CheckResources(ctx, []string{r.Key}); !errors.Is(err, guard.ErrOwnershipUnknown) {
+		t.Fatalf("excluded must not be eligible: %v", err)
+	}
+}

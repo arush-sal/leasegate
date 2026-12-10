@@ -151,6 +151,38 @@ Tagging a whole cluster or account with the protect tag is a valid way to make i
 `protected_by_design: true` in the scopes file (or admin API) to silence the warning and keep the gauge at 0; doctor
 still fails if the scope has requestable catalog entries. See [IaC coexistence](#iac-coexistence) below.
 
+### Bootstrap: select the root resource (required for IAM and EKS edges)
+
+Discovery never marks anything eligible by itself. Every IAM edge has the AWS account resource (`aws/<account>`) among
+its parents, and every EKS edge has the cluster resource, so until an admin selects that root `MANAGEABLE`, requests fail
+with `OWNERSHIP_UNKNOWN` (the denial detail reads like `parent aws/111122223333 has no MANAGEABLE selection`). Do one of:
+
+- In the admin UI (or `POST /api/v1/admin/resources/{id}/selection`), select the account resource (and each cluster)
+  `MANAGEABLE` after reviewing its evidence, once the first discovery run has recorded it.
+- Or declare it in the scopes file with `root_selection`:
+
+  ```yaml
+  scopes:
+    - provider: aws
+      scope_key: "111122223333"
+      protect_tag_key: example-protect
+      protect_tag_value: "true"
+      root_selection: manageable       # manageable | excluded; omitted leaves the current selection alone
+    - provider: eks
+      scope_key: aws/111122223333/eks/<region>/example-cluster
+      root_selection: manageable       # selects the cluster resource
+      # protect tag and eks allowlist as above
+  ```
+
+  `leasegate migrate` applies it exactly as the admin selection would (audited as `resource.selected`, actor system,
+  origin config, carrying the file's sha256; idempotent, no write when unchanged). The root must have been discovered
+  first: on a brand-new install the first sync reports `root_selection pending` and a later sync (after the worker's first
+  discovery) applies it. The account is only one of an IAM edge's parents: the user or role and the policy it names
+  must also be discovered and selected `MANAGEABLE` (an EKS edge likewise needs its IAM principal), and the denial
+  detail names whichever parent is still missing.
+
+A resource carrying the scope's protect tag stays protected whatever is selected.
+
 ## OIDC: Dex or direct Google
 
 Both are first-class. `oidc.mode: dex` (env `LEASEGATE_OIDC_MODE=dex`) is the default. For direct Google sign-in, set
