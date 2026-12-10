@@ -9,3 +9,9 @@ it.each(['NOT_AUTHORIZED', 'POLICY_DENIED', 'PROTECTED_TERRAFORM', 'OWNERSHIP_UN
 it('does not echo arbitrary backend error messages', () => {
   expect(errorText(new ApiError(503, 'PROVIDER_UNAVAILABLE', 'private backend detail'))).not.toContain('private backend detail');
 });
+it('explains protect-tag denials without assuming an IaC tool', () => {
+  const text = reasonText('PROTECTED_TERRAFORM');
+  expect(text.replace('PROTECTED_TERRAFORM', '')).not.toMatch(/terraform/i);
+  expect(text).toMatch(/protect tag/i);
+  expect(text).toMatch(/parent/i);
+});
