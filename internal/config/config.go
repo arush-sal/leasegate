@@ -57,8 +57,11 @@ type Config struct {
 	// covers preStop sleep + this + headroom, so in-flight requests finish before SIGKILL.
 	ShutdownTimeout time.Duration
 	LogLevel        slog.Level
-	OIDC            struct{ Issuer, ClientID, ClientSecret, RedirectURL string }
-	Auth            struct {
+	OIDC            struct {
+		Mode, Issuer, ClientID, ClientSecret, RedirectURL string // Mode: dex | google (oidc.go)
+		RequireHostedDomain                               bool   // default: Mode == google (oidc.go)
+	}
+	Auth struct {
 		AllowedDomains, AllowedConnectors, AllowedUsers, AllowedGroups, AdminUsers, AdminGroups, ApproverUsers,
 		ApproverGroups, AuditorUsers, AuditorGroups, SelfApproveUsers []string
 		AllowAnyDomainUser             bool
@@ -170,6 +173,7 @@ func defaults() Config {
 	c.Env = EnvProduction
 	c.HTTPAddr, c.MetricsAddr, c.LogLevel = ":8080", ":9090", slog.LevelInfo
 	c.ShutdownTimeout = 10 * time.Second
+	c.OIDC.Mode = OIDCModeDex
 	c.Auth.AllowedConnectors = []string{"google"}
 	c.Auth.GroupCacheTTL, c.Auth.GroupStaleGrace = 5*time.Minute, time.Hour
 	c.Directory.Mode = "google"
@@ -195,6 +199,7 @@ func Load(getenv func(string) string) (Config, error) {
 	c := defaults()
 	var errs []error
 	load(reflect.ValueOf(&c).Elem(), "LEASEGATE", getenv, &errs)
+	c.applyOIDCMode(getenv)
 	if c.Env == EnvDev && c.Session.AuditPseudonymKey == "" {
 		c.Session.AuditPseudonymKey = rand.Text() + rand.Text() // 2 x 26 base32 chars
 		slog.Warn("config: LEASEGATE_SESSION_AUDIT_PSEUDONYM_KEY unset; using a per-process dev key, denial pseudonyms will not correlate across restarts")
@@ -364,6 +369,7 @@ func (c Config) validate() []error {
 	errs = append(errs, c.validateGithubApp()...)
 	errs = append(errs, c.validateGithubLink()...)
 	errs = append(errs, c.validatePhase5()...)
+	errs = append(errs, c.validateOIDC()...)
 	switch c.Directory.Mode {
 	case "google":
 	case "static":
