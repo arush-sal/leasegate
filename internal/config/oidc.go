@@ -11,12 +11,16 @@ const (
 	GoogleIssuer   = "https://accounts.google.com"
 )
 
-// applyOIDCMode drops the default Dex connector pin in google mode unless the
-// operator set LEASEGATE_AUTH_ALLOWED_CONNECTORS (which validateOIDC rejects).
+// applyOIDCMode applies the google-mode defaults for settings the operator
+// left unset: no Dex connector pin, and the hosted-domain (hd) rules on.
 func (c *Config) applyOIDCMode(getenv func(string) string) {
-	if c.OIDC.Mode == OIDCModeGoogle && getenv("LEASEGATE_AUTH_ALLOWED_CONNECTORS") == "" &&
-		getenv("LEASEGATE_AUTH_ALLOWED_CONNECTORS_FILE") == "" {
+	unset := func(name string) bool { return getenv(name) == "" && getenv(name+"_FILE") == "" }
+	google := c.OIDC.Mode == OIDCModeGoogle
+	if google && unset("LEASEGATE_AUTH_ALLOWED_CONNECTORS") {
 		c.Auth.AllowedConnectors = nil
+	}
+	if unset("LEASEGATE_OIDC_REQUIRE_HOSTED_DOMAIN") {
+		c.OIDC.RequireHostedDomain = google
 	}
 }
 

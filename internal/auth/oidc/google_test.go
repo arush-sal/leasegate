@@ -24,12 +24,13 @@ func googleMode(c *oidc.Config) {
 }
 
 // End to end against a fake issuer: signed Google-shaped ID token -> oidc
-// verification -> policy in google direct mode (C3).
+// verification -> policy in google mode with the hosted-domain rules on (C3).
 func TestGoogleModeLogin(t *testing.T) {
 	pol := policy.New(policy.Config{
 		GoogleDirect:   true,
+		RequireHD:      true,
 		AllowedDomains: []string{"example.com"},
-		AllowedUsers:   []string{"alice@example.com", "vee@vendor.io"},
+		AllowedUsers:   []string{"alice@example.com", "ext@acme.com"},
 	}, &policy.FakeGroupVerifier{})
 	tests := []struct {
 		name     string
@@ -39,8 +40,8 @@ func TestGoogleModeLogin(t *testing.T) {
 	}{
 		{name: "hd allowed", claims: googleClaims("alice@example.com", "example.com", true), admitted: true},
 		{name: "hd wrong", claims: googleClaims("alice@example.com", "evil.com", true)},
-		{name: "no hd, allowlisted vendor email", claims: googleClaims("vee@vendor.io", "", true), admitted: true},
-		{name: "no hd, not allowlisted", claims: googleClaims("eve@vendor.io", "", true)},
+		{name: "no hd, allowlisted external email", claims: googleClaims("ext@acme.com", "", true), admitted: true},
+		{name: "no hd, not allowlisted", claims: googleClaims("other@acme.com", "", true)},
 		{name: "email_verified false", claims: googleClaims("alice@example.com", "example.com", false), oidcErr: true},
 		{name: "domain-matching email without hd", claims: googleClaims("alice@example.com", "", true)},
 	}

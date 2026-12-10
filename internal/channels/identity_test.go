@@ -47,10 +47,10 @@ func TestResolveFreshIdentity(t *testing.T) {
 	}
 }
 
-// Google direct mode: no connector is stored; the stored verified hd decides.
+// Google mode, hosted-domain rules on: no connector is stored; the stored verified hd decides.
 func TestResolveGoogleMode(t *testing.T) {
 	cfg := config.Config{}
-	cfg.OIDC.Mode = config.OIDCModeGoogle
+	cfg.OIDC.Mode, cfg.OIDC.RequireHostedDomain = config.OIDCModeGoogle, true
 	cfg.Auth.AllowedDomains = []string{"example.com"}
 	cfg.Auth.AllowedUsers = []string{"a@example.com"}
 	hd := "example.com"

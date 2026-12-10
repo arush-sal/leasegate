@@ -54,3 +54,30 @@ func TestOIDCModeGoogle(t *testing.T) {
 		t.Fatalf("production must reject a non-Google issuer: %v", err)
 	}
 }
+
+func TestOIDCRequireHostedDomain(t *testing.T) {
+	for _, tc := range []struct {
+		mode, issuer, set string
+		want              bool
+	}{
+		{"", "", "", false},
+		{"dex", "https://dex.example.com", "true", true},
+		{"google", config.GoogleIssuer, "", true},
+		{"google", config.GoogleIssuer, "false", false},
+	} {
+		e := dev()
+		if tc.mode != "" {
+			e["LEASEGATE_OIDC_MODE"], e["LEASEGATE_OIDC_ISSUER"] = tc.mode, tc.issuer
+		}
+		if tc.set != "" {
+			e["LEASEGATE_OIDC_REQUIRE_HOSTED_DOMAIN"] = tc.set
+		}
+		c, err := config.Load(env(e))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.OIDC.RequireHostedDomain != tc.want {
+			t.Errorf("mode %q set %q: RequireHostedDomain = %v, want %v", tc.mode, tc.set, c.OIDC.RequireHostedDomain, tc.want)
+		}
+	}
+}

@@ -176,7 +176,7 @@ func authConfig(cfg config.Config) (oidc.Config, authpolicy.Config) {
 			oc.HostedDomainHint = a.AllowedDomains[0]
 		}
 	}
-	return oc, authpolicy.Config{AllowedDomains: a.AllowedDomains, AllowedConnectors: a.AllowedConnectors, GoogleDirect: google,
+	return oc, authpolicy.Config{AllowedDomains: a.AllowedDomains, AllowedConnectors: a.AllowedConnectors, GoogleDirect: google, RequireHD: cfg.OIDC.RequireHostedDomain,
 		AllowAnyDomainUser: a.AllowAnyDomainUser, AllowedUsers: a.AllowedUsers, AllowedGroups: a.AllowedGroups,
 		AdminUsers: a.AdminUsers, AdminGroups: a.AdminGroups, ApproverUsers: a.ApproverUsers, ApproverGroups: a.ApproverGroups,
 		AuditorUsers: a.AuditorUsers, AuditorGroups: a.AuditorGroups, SelfApproveUsers: a.SelfApproveUsers,

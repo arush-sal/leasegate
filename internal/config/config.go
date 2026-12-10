@@ -53,8 +53,11 @@ type Config struct {
 	// covers preStop sleep + this + headroom, so in-flight requests finish before SIGKILL.
 	ShutdownTimeout time.Duration
 	LogLevel        slog.Level
-	OIDC            struct{ Mode, Issuer, ClientID, ClientSecret, RedirectURL string } // Mode: dex | google (oidc.go)
-	Auth            struct {
+	OIDC            struct {
+		Mode, Issuer, ClientID, ClientSecret, RedirectURL string // Mode: dex | google (oidc.go)
+		RequireHostedDomain                               bool   // default: Mode == google (oidc.go)
+	}
+	Auth struct {
 		AllowedDomains, AllowedConnectors, AllowedUsers, AllowedGroups, AdminUsers, AdminGroups, ApproverUsers,
 		ApproverGroups, AuditorUsers, AuditorGroups, SelfApproveUsers []string
 		AllowAnyDomainUser             bool
