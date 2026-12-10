@@ -76,9 +76,11 @@ func classify(err error) (int, domain.ErrorCode) {
 }
 
 type errorBody struct {
-	Code          domain.ErrorCode `json:"code"`
-	Message       string           `json:"message"`
-	CorrelationID string           `json:"correlation_id,omitempty"`
+	Code    domain.ErrorCode `json:"code"`
+	Message string           `json:"message"`
+	// Detail names the blocking parent resource keys and reason of an ownership denial.
+	Detail        string `json:"detail,omitempty"`
+	CorrelationID string `json:"correlation_id,omitempty"`
 }
 
 // publicMessage is the fixed client text per code. Guard, policy and store
@@ -101,6 +103,15 @@ var publicMessage = map[domain.ErrorCode]string{
 	codeInternal:                          "internal error",
 }
 
+// ownershipDetail is the safe parent-naming detail of an ownership denial: canonical
+// resource keys and a fixed reason only, never the underlying error text.
+func ownershipDetail(code domain.ErrorCode, err error) string {
+	if code != domain.ErrCodeOwnershipUnknown && code != domain.ErrCodeProtectedTerraform {
+		return ""
+	}
+	return guard.Detail(err)
+}
+
 func (s *server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	status, code := classify(err)
 	ctx := r.Context()
@@ -117,7 +128,7 @@ func (s *server) fail(w http.ResponseWriter, r *http.Request, err error) {
 		s.d.Logger.InfoContext(ctx, "api: request refused", "code", code, "correlation_id", observability.CorrelationID(ctx),
 			"method", r.Method, "path", r.URL.Path)
 	}
-	writeJSON(w, status, errorBody{code, msg, observability.CorrelationID(ctx)})
+	writeJSON(w, status, errorBody{Code: code, Message: msg, Detail: ownershipDetail(code, err), CorrelationID: observability.CorrelationID(ctx)})
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

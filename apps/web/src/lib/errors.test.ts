@@ -15,3 +15,11 @@ it('explains protect-tag denials without assuming an IaC tool', () => {
   expect(text).toMatch(/protect tag/i);
   expect(text).toMatch(/parent/i);
 });
+it('appends the safe parent-naming detail under the reason text', () => {
+  const e = new ApiError(403, 'OWNERSHIP_UNKNOWN', 'x', 'parent aws/111122223333 has no MANAGEABLE selection');
+  const text = errorText(e);
+  expect(text).toContain('OWNERSHIP_UNKNOWN:');
+  expect(text).toContain('parent aws/111122223333 has no MANAGEABLE selection');
+  expect(text.indexOf('Ownership')).toBeLessThan(text.indexOf('parent aws'));
+  expect(errorText(new ApiError(403, 'OWNERSHIP_UNKNOWN', 'x'))).not.toContain('parent');
+});

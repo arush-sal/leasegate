@@ -305,10 +305,15 @@ func TestT02EvidenceClassificationThroughAPI(t *testing.T) {
 		if r.Code != http.StatusForbidden || r.errCode(t) != want {
 			t.Errorf("%s = %d %s, want 403 %s", edge, r.Code, r.Body, want)
 		}
-		// The client sees the code and a fixed message; the canonical keys and
-		// guard wording stay in the denial audit.
-		if b := string(r.Body); strings.Contains(b, "mock/") || strings.Contains(b, "guard:") {
-			t.Errorf("%s: response leaks guard detail: %s", edge, b)
+		// The client sees the code, a fixed message and a detail naming only the blocking parent keys
+		// and reason; the guard wording stays in the denial audit.
+		body := r.json(t)
+		if m, _ := body["message"].(string); strings.Contains(m, "mock/") || strings.Contains(m, "guard:") {
+			t.Errorf("%s: message leaks guard detail: %s", edge, r.Body)
+		}
+		if d, _ := body["detail"].(string); strings.Contains(d, "guard:") || (edge == edgeUnsel && !strings.Contains(d, "parent mock/s1/res/unselected has no MANAGEABLE selection")) ||
+			(edge == edgeTagged && !strings.Contains(d, "parent mock/s1/res/tagged carries the protect tag")) {
+			t.Errorf("%s: detail %q", edge, d)
 		}
 	}
 	if n := e.count(`SELECT count(*) FROM audit_events WHERE action = 'request.create.denied' AND reason LIKE '%guard:%mock/s1/%'`); n != 5 {

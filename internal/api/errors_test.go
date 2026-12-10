@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -108,4 +109,49 @@ func TestLimiterPrunesIdleActors(t *testing.T) {
 	if n := len(l.m); n != 1 {
 		t.Fatalf("limiter holds %d actors after the idle window, want 1", n)
 	}
+}
+
+// A guard denial names the blocking parent keys and reason in `detail` (keys are
+// shown in the UI already); the underlying error text and other codes get none.
+func TestFailAddsOwnershipDetail(t *testing.T) {
+	const acct = "aws/111122223333"
+	st := &detailStore{}
+	g, err := guard.New(st, time.Hour, func() time.Time { return time.Unix(1_800_000_000, 0) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, gerr := g.Check(t.Context(), guard.Operation{ResourceKeys: []string{acct}, EdgeKey: "aws/111122223333/iam/user/bob/p", Duration: time.Hour})
+	body := func(err error) errorBody {
+		s := &server{d: Deps{Logger: slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))}}
+		w := httptest.NewRecorder()
+		s.fail(w, httptest.NewRequest(http.MethodPost, "/api/v1/requests", nil), err)
+		var b errorBody
+		if e := json.Unmarshal(w.Body.Bytes(), &b); e != nil {
+			t.Fatal(e)
+		}
+		return b
+	}
+	b := body(errors.Join(gerr, errors.New("other")))
+	if b.Code != domain.ErrCodeOwnershipUnknown || !strings.Contains(b.Detail, "parent "+acct+" has no MANAGEABLE selection") {
+		t.Fatalf("%+v", b)
+	}
+	if strings.Contains(b.Detail+b.Message, "guard:") {
+		t.Fatalf("leaks: %+v", b)
+	}
+	if d := body(fmt.Errorf("%w: %q", policy.ErrPolicyDenied, acct)).Detail; d != "" {
+		t.Fatalf("policy denial detail %q", d)
+	}
+}
+
+// detailStore: the account is discovered but not selected, so it is UNKNOWN.
+type detailStore struct{}
+
+func (detailStore) TerraformEvidence(context.Context, string) (guard.Evidence, bool, error) {
+	return guard.Evidence{Status: guard.Unknown, VerifiedAt: time.Unix(1_800_000_000, 0)}, true, nil
+}
+func (detailStore) Edge(context.Context, string) (guard.Edge, bool, error) {
+	return guard.Edge{}, false, nil
+}
+func (detailStore) EdgeParents(_ context.Context, k string) ([]string, bool, error) {
+	return []string{"aws/111122223333"}, true, nil
 }

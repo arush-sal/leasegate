@@ -34,7 +34,11 @@ const messages: Record<string, string> = {
 export function reasonText(code: string) {
   return `${code}: ${messages[code.toUpperCase()] ?? 'The action could not proceed. Ask an administrator to check this reason code.'}`;
 }
+// The server's detail names blocking parent resource keys (safe by construction); never the raw message.
+function withDetail(text: string, detail: string) {
+  return detail ? `${text} ${detail}.` : text;
+}
 export function errorText(error: unknown): string {
-  if (error instanceof ApiError) return error.code ? reasonText(error.code) : `HTTP ${error.status}: The request could not be completed. Try again.`;
+  if (error instanceof ApiError) return error.code ? withDetail(reasonText(error.code), error.detail) : `HTTP ${error.status}: The request could not be completed. Try again.`;
   return 'Could not reach the service. Try again.';
 }
