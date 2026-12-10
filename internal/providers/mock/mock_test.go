@@ -179,8 +179,11 @@ func TestInspectDelayAndAfterPreflight(t *testing.T) {
 	o := op(providers.OpApply, "e1")
 	p.Delay("Inspect", 200*time.Millisecond)
 	done := make(chan providers.ObservedState)
+	read := make(chan struct{})
+	p.AfterInspect = func() { close(read) }
 	go func() { s, _ := p.Inspect(ctx, o.Target); done <- s }()
-	time.Sleep(50 * time.Millisecond)
+	<-read // the observation is taken; Inspect is now in its delay
+	p.AfterInspect = nil
 	p.Seed("e1", map[string]string{"permission": "read"})
 	if s := <-done; s.Present {
 		t.Fatal("delayed Inspect did not return the pre-sleep read")
