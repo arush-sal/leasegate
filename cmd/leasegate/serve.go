@@ -117,7 +117,7 @@ func serve(args []string, stdout, stderr io.Writer) int {
 		DefaultDuration: cfg.Policy.DefaultRequestDuration, WritesPerMinute: cfg.RateLimit.WritesPerActorPerMinute,
 		EvidenceTTL: cfg.Guard.EvidenceTTL, Catalog: catalog,
 		PublicURL: strings.TrimRight(cfg.PublicURL.String(), "/"), ApprovalTimeout: cfg.Approval.Timeout,
-		EmergencyMaxPerDay: cfg.Emergency.MaxPerDay, ProvidersMode: cfg.Providers.Mode,
+		EmergencyMaxPerDay: cfg.Emergency.MaxPerDay, ProvidersMode: cfg.Providers.Mode, EnabledProviders: enabledProviders(cfg),
 		AdminConfig: api.AdminConfig{PolicyDigest: engine.Digest(),
 			ApprovalReminderSeconds: int64(cfg.Approval.ReminderEvery / time.Second),
 			Channels: api.ChannelsState{Slack: cfg.Slack.Enabled, Jira: cfg.Jira.Enabled, Email: cfg.Email.Enabled,
@@ -201,4 +201,25 @@ func newSessions(ctx context.Context, cfg config.Config, store *postgres.Store, 
 	mux := http.NewServeMux()
 	m.Routes(mux)
 	return m, mux, nil
+}
+
+// enabledProviders lists what the request chooser may offer: mock only in mock/fake mode, the
+// real providers when enabled (fake mode stands in for all of them).
+func enabledProviders(cfg config.Config) []string {
+	fake := cfg.Providers.Mode == config.ProvidersFake
+	out := []string{}
+	for _, p := range []struct {
+		name string
+		on   bool
+	}{
+		{"mock", cfg.Providers.Mode == config.ProvidersMock || fake},
+		{"aws", cfg.Providers.AWS.Enabled || fake},
+		{"eks", cfg.Providers.EKS.Enabled || fake},
+		{"github", cfg.Providers.Github.Enabled || fake},
+	} {
+		if p.on {
+			out = append(out, p.name)
+		}
+	}
+	return out
 }

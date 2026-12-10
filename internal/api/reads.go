@@ -25,6 +25,10 @@ type meView struct {
 	GroupsVerifiedAt time.Time        `json:"groups_verified_at"`
 	CSRFToken        string           `json:"csrf_token"`
 	IdentityMappings []mappingSummary `json:"identity_mappings"`
+	// EnabledProviders are the providers this deployment serves (the request chooser shows only these);
+	// CatalogAvailable is true when the catalog has entries.
+	EnabledProviders []string `json:"enabled_providers"`
+	CatalogAvailable bool     `json:"catalog_available"`
 }
 
 type mappingSummary struct {
@@ -50,7 +54,7 @@ func (s *server) me(w http.ResponseWriter, r *http.Request, p session.Principal)
 		}
 	}
 	writeJSON(w, http.StatusOK, meView{p.IdentityID, p.Issuer, p.Subject, p.Email, roles, nonNil(p.Groups), p.GroupsVerifiedAt,
-		s.d.Sessions.CSRFToken(r.Context()), mappings})
+		s.d.Sessions.CSRFToken(r.Context()), mappings, nonNil(s.d.EnabledProviders), len(s.d.Catalog) > 0})
 	return nil
 }
 
