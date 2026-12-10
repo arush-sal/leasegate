@@ -54,11 +54,15 @@ migrate:
   # argocdWave: for ArgoCD, which renders with `helm template` (Release.Revision is always 1; hooks map poorly).
   #   SA/ConfigMap sync-wave 0, Job 1, Deployments 2; the Job is a normal resource named "<release>-migrate-<hash>"
   #   (hash of image + migrate/database/scopes values; a change creates a new Job, ArgoCD prunes the old one) with no TTL
-  #   (TTL deletion would show OutOfSync and selfHeal would re-run it). Your ExternalSecrets must be sync-wave "0" or lower.
+  #   (TTL deletion would show OutOfSync and selfHeal would re-run it). Your ExternalSecrets must be sync-wave "0" or lower
+  #   (a wave-0 ExternalSecret can be Healthy before its Secret exists; activeDeadlineSeconds is the backstop).
   mode: helmHook
   # helmHook mode only: also add argocd.argoproj.io/hook=PreSync (+ hook-delete-policy) so ArgoCD runs the Job as a PreSync hook.
   argocdHookAnnotations: false
   backoffLimit: 1
+  # Fail the Job (and the ArgoCD sync) instead of hanging, e.g. when an ExternalSecret has not produced its Secret yet
+  # (pod stuck in CreateContainerConfigError). Seconds.
+  activeDeadlineSeconds: 900
   resources:
     requests: {cpu: 50m, memory: 64Mi}
     limits: {memory: 256Mi}

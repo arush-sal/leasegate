@@ -170,4 +170,14 @@ if T --set migrate.mode=bogus >/dev/null 2>&1; then bad "invalid migrate.mode ac
 # The shipped EKS/ArgoCD example must render (and carry IRSA only on the worker).
 ex="$(helm template leasegate $c -f deploy/examples/eks-argocd/values.yaml)" || bad "eks-argocd example does not render"
 [ "$(yq -r 'select(.kind=="ServiceAccount" and .metadata.annotations."eks.amazonaws.com/role-arn" != null).metadata.name' <<<"$ex" | grep -v '^---$')" = leasegate-worker ] || bad "eks-argocd example: IRSA not on worker only"
+# Fix pass: Job name hash covers the whole pod template; SA names must not collide; migrate deadline.
+jn() { yq -r 'select(.kind=="Job").metadata.name' <<<"$(T --set migrate.mode=argocdWave --set frontend.mode=standalone "$@")" | grep -v '^---$'; }
+[ "$(jn)" = "$(jn)" ] || bad "Job name unstable"
+for a in "--set logLevel=debug" "--set tuning.LEASEGATE_FOO=bar" "--set migrate.resources.limits.memory=512Mi" "--set nodeSelector.a=b" "--set metrics.addr=:9191" "--set auth.allowedUsers[0]=x@example.com"; do
+  [ "$(jn)" != "$(jn $a)" ] || bad "Job name ignores: $a"
+done
+if T --set serviceAccount.api.name=same --set serviceAccount.worker.name=same >/dev/null 2>&1; then bad "colliding ServiceAccount names accepted"; fi
+[ "$(yq -r 'select(.kind=="Job").spec.activeDeadlineSeconds' <<<"$(T)")" = 900 ] || bad "helmHook Job default activeDeadlineSeconds"
+[ "$(yq -r 'select(.kind=="Job").spec.activeDeadlineSeconds' <<<"$(T --set migrate.mode=argocdWave --set migrate.activeDeadlineSeconds=120)")" = 120 ] || bad "argocdWave Job activeDeadlineSeconds"
+if T --set migrate.activeDeadlineSeconds=0 >/dev/null 2>&1; then bad "activeDeadlineSeconds=0 accepted"; fi
 exit $fail

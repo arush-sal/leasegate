@@ -23,9 +23,13 @@ Use `migrate.mode: argocdWave` instead. Ordering by sync wave:
 | `"1"` | migrate Job (normal resource, not a hook) |
 | `"2"` | api, worker, web Deployments |
 
-The Job is immutable, so its name carries a short hash of the image digests and the migrate, database and scopes values
-(`<fullname>-migrate-<hash>`); a change creates a new Job and ArgoCD prunes the old one. There is deliberately no
+The Job is immutable, so its name carries a short hash of the whole rendered Job spec (image, environment, resources and
+every other pod-template input) plus the scopes values (`<fullname>-migrate-<hash>`); any effective change creates a new Job and ArgoCD prunes the old one. There is deliberately no
 `ttlSecondsAfterFinished` in this mode: TTL deletion would show as OutOfSync and `selfHeal` would re-create the Job in a loop.
+
+ExternalSecrets must be at sync-wave `"0"` or lower. Be aware that a wave-0 ExternalSecret can report Healthy before its
+Secret exists, so the migrate Job pod may start and sit in `CreateContainerConfigError`. `migrate.activeDeadlineSeconds`
+(default 900, both modes) is the backstop: the Job fails after the deadline and the sync errors instead of hanging.
 
 Alternative when the Secrets already exist before the sync (not created in the same Application): keep
 `migrate.mode: helmHook` and set `migrate.argocdHookAnnotations: true`, which adds `argocd.argoproj.io/hook: PreSync` and a
@@ -161,7 +165,9 @@ Rules in google mode:
   default true in google mode and false otherwise. When enabled: a token with `hd` must have it in `auth.allowedDomains`;
   a token without `hd` (consumer account, external user or contractor) is admitted only if its email is listed exactly in
   `auth.allowedUsers` (case-insensitive); an allowed email domain without a matching `hd` is rejected (no email-suffix
-  trust). When disabled, the normal domain and email checks apply (`email_verified` is still required).
+  trust). Consequence: an allowlisted external user whose own Google Workspace sends an `hd` claim for their own domain is
+  rejected (fail closed). Either add that domain to `auth.allowedDomains` (this admits the whole domain, subject to the
+  user and group rules) or set `oidc.requireHostedDomain=false`. When disabled, the normal domain and email checks apply (`email_verified` is still required).
 - `AllowedConnectors` must be empty (Dex connectors do not exist here).
 - Groups still come from the Google Directory API.
 
