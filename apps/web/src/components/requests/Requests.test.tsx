@@ -22,6 +22,15 @@ it('starts with provider cards, sets the deep link and returns to the picker', a
   fireEvent.click(screen.getByRole('link', { name: 'Change provider' }));
   expect(await screen.findByRole('navigation', { name: 'Request type' })).toBeInTheDocument();
 });
+it('offers only the providers the deployment serves, and Catalog only with entries', async () => {
+  setup('/requests/new', { 'GET /api/v1/me': json(200, { ...me, enabled_providers: ['aws', 'github'], catalog_available: false }) }); render(<App />);
+  const nav = await screen.findByRole('navigation', { name: 'Request type' });
+  expect(within(nav).getAllByRole('link').map(l => l.getAttribute('aria-label'))).toEqual(['AWS IAM', 'GitHub']);
+  cleanup();
+  setup('/requests/new', { 'GET /api/v1/me': json(200, { ...me, enabled_providers: ['mock', 'aws'], catalog_available: true }) }); render(<App />);
+  const nav2 = await screen.findByRole('navigation', { name: 'Request type' });
+  expect(within(nav2).getAllByRole('link').map(l => l.getAttribute('aria-label'))).toEqual(['Mock', 'AWS IAM', 'Catalog']);
+});
 it('filters status and edge keys, and keeps the full ID available for navigation and copying', async () => {
   setup('/requests', { 'GET /api/v1/requests': json(200, { items: [request, { ...request, id: 'other', edge_key: 'github/team', status: 'REVOKED' }] }) }); render(<App />);
   expect(await screen.findByRole('link', { name: request.id })).toHaveAttribute('href', `/requests/${request.id}`);

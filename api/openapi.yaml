@@ -151,6 +151,9 @@ components:
                  POLICY_EVALUATION_ERROR, OUT_OF_SCOPE, INVALID_REQUEST, NOT_FOUND, RATE_LIMITED,
                  IDEMPOTENCY_CONFLICT, SCOPE_CONFLICT, INTERNAL_ERROR]
         message: {type: string}
+        detail:
+          type: string
+          description: For PROTECTED_TERRAFORM and OWNERSHIP_UNKNOWN, the blocking parent resource keys and reason (keys only, no secrets).
         correlation_id: {type: string}
     Accepted:
       type: object
@@ -187,7 +190,7 @@ components:
         state: {type: string, description: 'Current grant state when a grant exists, else the request status.'}
     Me:
       type: object
-      required: [identity_id, issuer, subject, email, roles, groups, groups_verified_at, csrf_token]
+      required: [identity_id, issuer, subject, email, roles, groups, groups_verified_at, csrf_token, enabled_providers, catalog_available]
       properties:
         identity_id: {type: string, format: uuid}
         issuer: {type: string}
@@ -199,6 +202,11 @@ components:
         groups: {type: array, items: {type: string}}
         groups_verified_at: {type: string, format: date-time}
         csrf_token: {type: string}
+        enabled_providers:
+          type: array
+          description: Providers this deployment serves; the request chooser offers only these. mock appears only in mock or fake providers mode.
+          items: {type: string, enum: [mock, aws, eks, github]}
+        catalog_available: {type: boolean, description: True when the catalog has entries.}
         identity_mappings:
           type: array
           description: The caller's provider principal mappings (ID-003); requests for provider aws need an active one.

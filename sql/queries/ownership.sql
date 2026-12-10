@@ -33,3 +33,10 @@ UPDATE protected_resources SET admin_selection = @selection, selected_by = @sele
   selection_reason = @selection_reason, selected_at = @selected_at, updated_at = now()
 WHERE key = @key
 RETURNING *;
+
+-- name: ProtectedStateForUpdate :one
+-- Row-locked selection state of one active non-edge resource (declarative scopes file root_selection).
+SELECT p.resource_id, p.admin_selection, p.selection_reason, p.evidence_digest, p.tag_protected
+FROM protected_resources p JOIN resources r ON r.id = p.resource_id
+WHERE p.key = $1 AND r.lifecycle = 'active'
+FOR UPDATE OF p;

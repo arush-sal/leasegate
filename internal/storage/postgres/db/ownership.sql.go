@@ -51,6 +51,35 @@ func (q *Queries) OwnershipEvidence(ctx context.Context, key string) (OwnershipE
 	return i, err
 }
 
+const protectedStateForUpdate = `-- name: ProtectedStateForUpdate :one
+SELECT p.resource_id, p.admin_selection, p.selection_reason, p.evidence_digest, p.tag_protected
+FROM protected_resources p JOIN resources r ON r.id = p.resource_id
+WHERE p.key = $1 AND r.lifecycle = 'active'
+FOR UPDATE OF p
+`
+
+type ProtectedStateForUpdateRow struct {
+	ResourceID      uuid.UUID
+	AdminSelection  *string
+	SelectionReason *string
+	EvidenceDigest  string
+	TagProtected    bool
+}
+
+// Row-locked selection state of one active non-edge resource (declarative scopes file root_selection).
+func (q *Queries) ProtectedStateForUpdate(ctx context.Context, key string) (ProtectedStateForUpdateRow, error) {
+	row := q.db.QueryRow(ctx, protectedStateForUpdate, key)
+	var i ProtectedStateForUpdateRow
+	err := row.Scan(
+		&i.ResourceID,
+		&i.AdminSelection,
+		&i.SelectionReason,
+		&i.EvidenceDigest,
+		&i.TagProtected,
+	)
+	return i, err
+}
+
 const resourceKind = `-- name: ResourceKind :one
 SELECT kind FROM resources WHERE key = $1 AND lifecycle = 'active'
 `

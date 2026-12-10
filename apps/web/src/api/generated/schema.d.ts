@@ -752,6 +752,8 @@ export interface components {
             /** @enum {string} */
             code: "NOT_AUTHORIZED" | "POLICY_DENIED" | "PROTECTED_TERRAFORM" | "OWNERSHIP_UNKNOWN" | "ALREADY_HAS_ACCESS" | "BROADER_SCOPE_REQUIRES_ACK" | "APPROVAL_PENDING" | "EXTERNAL_PREREQUISITE" | "INVITATION_PENDING" | "PROVIDER_UNAVAILABLE" | "CONCURRENT_STATE_CHANGED" | "REVOKE_UNSAFE" | "REVOKE_OVERDUE" | "POLICY_EVALUATION_ERROR" | "OUT_OF_SCOPE" | "INVALID_REQUEST" | "NOT_FOUND" | "RATE_LIMITED" | "IDEMPOTENCY_CONFLICT" | "SCOPE_CONFLICT" | "INTERNAL_ERROR";
             message: string;
+            /** @description For PROTECTED_TERRAFORM and OWNERSHIP_UNKNOWN, the blocking parent resource keys and reason (keys only, no secrets). */
+            detail?: string;
             correlation_id?: string;
         };
         Accepted: {
@@ -799,6 +801,10 @@ export interface components {
             /** Format: date-time */
             groups_verified_at: string;
             csrf_token: string;
+            /** @description Providers this deployment serves; the request chooser offers only these. mock appears only in mock or fake providers mode. */
+            enabled_providers: ("mock" | "aws" | "eks" | "github")[];
+            /** @description True when the catalog has entries. */
+            catalog_available: boolean;
             /** @description The caller's provider principal mappings (ID-003); requests for provider aws need an active one. */
             identity_mappings?: components["schemas"]["IdentityMappingSummary"][];
         };

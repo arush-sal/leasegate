@@ -3,6 +3,7 @@ package api_test
 import (
 	"net/http"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -334,5 +335,30 @@ func TestOpenAPIWritesDocumented(t *testing.T) {
 				t.Errorf("%s: missing response %s", name, code)
 			}
 		}
+	}
+}
+
+// The provider chooser shows only what the deployment serves: /me carries the enabled providers
+// and whether the catalog has entries.
+func TestMeReportsEnabledProviders(t *testing.T) {
+	for name, c := range map[string]struct {
+		providers []string
+		catalog   []api.CatalogItem
+		want      []any
+		cat       bool
+	}{
+		"none":    {nil, nil, []any{}, false},
+		"aws+cat": {[]string{"aws", "eks"}, []api.CatalogItem{{}}, []any{"aws", "eks"}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newFakeSessions()
+			d := unitDeps(s)
+			d.EnabledProviders, d.Catalog = c.providers, c.catalog
+			cl := client{t: t, h: publicHandler(d), cookie: s.add(principal(domain.RoleRequester))}
+			m := cl.get("/api/v1/me").json(t)
+			if got, _ := m["enabled_providers"].([]any); !reflect.DeepEqual(got, c.want) || m["catalog_available"] != c.cat {
+				t.Fatalf("me = %v", m)
+			}
+		})
 	}
 }
