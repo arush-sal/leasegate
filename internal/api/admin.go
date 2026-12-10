@@ -5,7 +5,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -20,6 +19,7 @@ import (
 	"github.com/arush-sal/leasegate/internal/providers/awsiam"
 	"github.com/arush-sal/leasegate/internal/providers/eks"
 	"github.com/arush-sal/leasegate/internal/providers/github"
+	"github.com/arush-sal/leasegate/internal/scopes"
 	"github.com/arush-sal/leasegate/internal/storage/postgres/db"
 	"slices"
 )
@@ -126,39 +126,17 @@ func (s *server) registerScope(w http.ResponseWriter, r *http.Request, p session
 	if err != nil {
 		return err
 	}
-	switch {
-	case !isEKS(b.Provider) && !isGitHub(b.Provider) && b.Provider != "aws":
-		return badf("only provider aws, eks and github scopes can be registered")
-	case b.EKS != nil && !isEKS(b.Provider):
-		return badf("eks is only for provider eks")
-	case b.GitHub != nil && !isGitHub(b.Provider):
-		return badf("github is only for provider github")
-	case b.Provider == "aws" && !accountRe.MatchString(b.ScopeKey):
-		return badf("scope_key must be a 12-digit AWS account ID")
-	case blank(b.ProtectTagKey) || len(b.ProtectTagKey) > 128 || len(b.ProtectTagValue) > 256:
-		return badf("protect_tag_key (1-128) and protect_tag_value (0-256) required")
-	case blank(b.Reason) || len(b.Reason) > 2000:
+	spec := scopes.Spec{Provider: b.Provider, ScopeKey: b.ScopeKey, ProtectTagKey: b.ProtectTagKey, ProtectTagValue: b.ProtectTagValue,
+		AllowedCatalogs: b.AllowedCatalogs, EKS: b.EKS, GitHub: b.GitHub, InstallationID: b.InstallationID}
+	if err := spec.Validate(); err != nil {
+		return badf("%s", err)
+	}
+	if blank(b.Reason) || len(b.Reason) > 2000 {
 		return badf("reason required (at most 2000 characters)")
-	case len(b.AllowedCatalogs) > 100:
-		return badf("too many allowed_catalogs")
 	}
 	var githubConfig []byte
 	if isGitHub(b.Provider) {
-		if _, err := github.ParseOrgKey(b.ScopeKey); err != nil {
-			return badf("invalid GitHub org key")
-		}
-		installation, err := strconv.ParseInt(b.InstallationID, 10, 64)
-		if err != nil || installation <= 0 || strconv.FormatInt(installation, 10) != b.InstallationID {
-			return badf("installation_id must be a positive decimal id")
-		}
-		if b.GitHub == nil {
-			return badf("github config required")
-		}
-		if err := b.GitHub.Validate(); err != nil {
-			return badf("github: %v", err)
-		}
-		githubConfig, err = json.Marshal(b.GitHub)
-		if err != nil {
+		if githubConfig, err = json.Marshal(b.GitHub); err != nil {
 			return err
 		}
 	}
