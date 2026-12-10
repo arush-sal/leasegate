@@ -17,6 +17,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/arush-sal/leasegate/internal/api"
+	"github.com/arush-sal/leasegate/internal/audit"
 	"github.com/arush-sal/leasegate/internal/auth"
 	"github.com/arush-sal/leasegate/internal/auth/oidc"
 	authpolicy "github.com/arush-sal/leasegate/internal/auth/policy"
@@ -70,13 +71,11 @@ func serve(args []string, stdout, stderr io.Writer) int {
 		return fail(err)
 	}
 	defer store.Pool.Close()
-	engine, err := policy.Load(ctx, policies.Bundle, cfg.Policy.EvalTimeout)
+	engine, err := loadPolicy(ctx, cfg)
 	if err != nil {
 		return fail(err)
 	}
-	if policyDigest != "none" && engine.Digest() != policyDigest {
-		return fail(fmt.Errorf("embedded policy digest %s != build digest %s", engine.Digest(), policyDigest))
-	}
+	startPolicy(ctx, cfg, store, engine, audit.OriginAPI, log)
 	// IAM and EKS edges are requestable before they exist: their parents come from the key grammar.
 	g, err := guard.New(guard.DerivedParents{Store: postgres.NewGuardStore(db.New(store.Pool)), Derive: deriveParents},
 		cfg.Guard.EvidenceTTL, nil)

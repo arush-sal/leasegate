@@ -105,6 +105,10 @@ func TestDoctorMatrix(t *testing.T) {
 	if code, out := runCmd("doctor"); code != 0 {
 		t.Fatalf("healthy doctor: %d\n%s", code, out)
 	}
+	bad := filepath.Join(t.TempDir(), "policy-data.yaml")
+	if err := os.WriteFile(bad, []byte("approver_groups_by_provider: {aws: []}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	cases := []struct {
 		name string
 		env  map[string]string
@@ -118,6 +122,8 @@ func TestDoctorMatrix(t *testing.T) {
 		{"directory unconfigured", map[string]string{"LEASEGATE_DIRECTORY_MODE": "google"}, "FAIL directory", nil},
 		{"static directory missing", map[string]string{"LEASEGATE_DIRECTORY_STATIC_FILE": "/nonexistent/groups.json"}, "FAIL directory", nil},
 		{"policy digest mismatch", nil, "FAIL policy", func() { policyDigest = "sha256:stale" }},
+		{"policy data with an empty rule", map[string]string{"LEASEGATE_POLICY_DATA_FILE": bad}, "FAIL policy", nil},
+		{"staging without approver groups", map[string]string{"LEASEGATE_ENV": "staging"}, "FAIL policy-data: no approver groups configured", nil},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
