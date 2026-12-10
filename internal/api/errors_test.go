@@ -152,6 +152,6 @@ func (detailStore) TerraformEvidence(context.Context, string) (guard.Evidence, b
 func (detailStore) Edge(context.Context, string) (guard.Edge, bool, error) {
 	return guard.Edge{}, false, nil
 }
-func (detailStore) EdgeParents(_ context.Context, k string) ([]string, bool, error) {
+func (detailStore) EdgeParents(_ context.Context, _ string) ([]string, bool, error) {
 	return []string{"aws/111122223333"}, true, nil
 }
