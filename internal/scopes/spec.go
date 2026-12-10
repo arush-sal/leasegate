@@ -22,7 +22,9 @@
 //	root_selection: manageable            # aws, eks; optional: manageable | excluded. Applies the admin
 //	                                      # ownership selection to the scope's root resource (aws: the account
 //	                                      # aws/<account>; eks: the cluster), once it has been discovered.
-//	                                      # Omitted leaves the current selection alone.
+//	                                      # Omitted leaves the current selection alone. Config may tighten, never
+//	                                      # loosen: excluded overrides an admin selection; manageable never
+//	                                      # overrides an admin EXCLUDED (kept, conflict audited once per file).
 //	installation_id: "12345"              # github only, required (org must already be discovered)
 //	github:                               # github only, required
 //	  allowed_permissions: [read, write]

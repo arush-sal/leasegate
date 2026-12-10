@@ -38,6 +38,9 @@ type Result struct {
 	// discovered yet (no observation to select): a later run applies them.
 	SelectionsApplied int
 	SelectionsPending []string
+	// SelectionConflicts lists roots where an admin EXCLUDED selection blocks the file's manageable: the admin's
+	// choice is kept (config may tighten, never loosen).
+	SelectionConflicts []string
 }
 
 // ApplyFile reads nothing; it applies parsed specs in one transaction: aws
@@ -81,6 +84,8 @@ func ApplyFile(ctx context.Context, pool *pgxpool.Pool, specs []Spec, sum string
 		switch {
 		case errors.Is(err, errNotDiscovered):
 			res.SelectionsPending = append(res.SelectionsPending, s.RootKey())
+		case errors.Is(err, errConflict):
+			res.SelectionConflicts = append(res.SelectionConflicts, s.RootKey())
 		case err != nil:
 			return Result{}, fmt.Errorf("scope %s %s: root_selection: %w", s.Provider, s.ScopeKey, err)
 		case wrote:
@@ -90,7 +95,10 @@ func ApplyFile(ctx context.Context, pool *pgxpool.Pool, specs []Spec, sum string
 	return res, tx.Commit(ctx)
 }
 
-var errNotDiscovered = errors.New("root resource not discovered yet")
+var (
+	errNotDiscovered = errors.New("root resource not discovered yet")
+	errConflict      = errors.New("admin EXCLUDED selection kept over the file's manageable")
+)
 
 type selectionAudit struct {
 	Selection      *string `json:"admin_selection"`
@@ -102,6 +110,10 @@ type selectionAudit struct {
 // selectRoot applies the admin ownership selection to the scope's root resource exactly as the admin API
 // does (SetAdminSelection, audited as resource.selected), but with the system identity and origin config.
 // It reports false when the stored selection already equals the file's.
+//
+// Config may tighten, never loosen: "excluded" is applied even over an admin selection (audited as an override);
+// "manageable" is applied only when there is no selection or the current one came from config (selected_by is the
+// system identity). Over an admin EXCLUDED it is kept (errConflict) and one conflict audit is written per file sha.
 func (a *applier) selectRoot(ctx context.Context, s Spec) (bool, error) {
 	key, want := s.RootKey(), s.SelectionValue()
 	cur, err := a.q.ProtectedStateForUpdate(ctx, key)
@@ -117,6 +129,14 @@ func (a *applier) selectRoot(ctx context.Context, s Spec) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	fromAdmin := cur.AdminSelection != nil && (cur.SelectedBy == nil || *cur.SelectedBy != sysID)
+	if fromAdmin && want == "MANAGEABLE" && *cur.AdminSelection == "EXCLUDED" {
+		return false, a.conflict(ctx, cur)
+	}
+	override := ""
+	if fromAdmin && want == "EXCLUDED" {
+		override = "; overrode an admin selection (" + *cur.AdminSelection + ")"
+	}
 	reason := "scopes file root_selection (sha256:" + a.sum + ")"
 	upd, err := a.q.SetAdminSelection(ctx, db.SetAdminSelectionParams{Key: key, Selection: &want, SelectedBy: &sysID,
 		SelectionReason: &reason, SelectedAt: &a.now})
@@ -124,11 +144,34 @@ func (a *applier) selectRoot(ctx context.Context, s Spec) (bool, error) {
 		return false, err
 	}
 	e := audit.Event{EntityType: "resource", EntityID: cur.ResourceID, Action: "resource.selected", ActorID: &sysID, ActorKind: domain.ActorSystem,
-		Origin: audit.OriginConfig, OccurredAt: a.now, Reason: "declarative scopes file sha256:" + a.sum,
+		Origin: audit.OriginConfig, OccurredAt: a.now, Reason: "declarative scopes file sha256:" + a.sum + override,
 		Before: selectionAudit{cur.AdminSelection, cur.SelectionReason, cur.EvidenceDigest, cur.TagProtected},
 		After:  selectionAudit{upd.AdminSelection, upd.SelectionReason, upd.EvidenceDigest, upd.TagProtected}}
 	_, err = audit.Append(ctx, a.q, e)
 	return err == nil, err
+}
+
+// conflict records (once per file sha) that the file's manageable was not applied over an admin EXCLUDED, and
+// returns errConflict.
+func (a *applier) conflict(ctx context.Context, cur db.ProtectedStateForUpdateRow) error {
+	reason := "scopes file sha256:" + a.sum + " root_selection manageable not applied: admin EXCLUDED selection kept"
+	done, err := a.q.SelectionConflictAudited(ctx, db.SelectionConflictAuditedParams{EntityID: cur.ResourceID, Reason: reason})
+	if err != nil {
+		return err
+	}
+	if !done {
+		sysID, err := a.system(ctx)
+		if err != nil {
+			return err
+		}
+		e := audit.Event{EntityType: "resource", EntityID: cur.ResourceID, Action: "resource.selection_conflict", ActorID: &sysID,
+			ActorKind: domain.ActorSystem, Origin: audit.OriginConfig, OccurredAt: a.now, Reason: reason,
+			Before: selectionAudit{cur.AdminSelection, cur.SelectionReason, cur.EvidenceDigest, cur.TagProtected}}
+		if _, err := audit.Append(ctx, a.q, e); err != nil {
+			return err
+		}
+	}
+	return errConflict
 }
 
 type applier struct {

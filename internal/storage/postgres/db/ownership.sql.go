@@ -52,7 +52,7 @@ func (q *Queries) OwnershipEvidence(ctx context.Context, key string) (OwnershipE
 }
 
 const protectedStateForUpdate = `-- name: ProtectedStateForUpdate :one
-SELECT p.resource_id, p.admin_selection, p.selection_reason, p.evidence_digest, p.tag_protected
+SELECT p.resource_id, p.admin_selection, p.selection_reason, p.evidence_digest, p.tag_protected, p.selected_by
 FROM protected_resources p JOIN resources r ON r.id = p.resource_id
 WHERE p.key = $1 AND r.lifecycle = 'active'
 FOR UPDATE OF p
@@ -64,6 +64,7 @@ type ProtectedStateForUpdateRow struct {
 	SelectionReason *string
 	EvidenceDigest  string
 	TagProtected    bool
+	SelectedBy      *uuid.UUID
 }
 
 // Row-locked selection state of one active non-edge resource (declarative scopes file root_selection).
@@ -76,6 +77,7 @@ func (q *Queries) ProtectedStateForUpdate(ctx context.Context, key string) (Prot
 		&i.SelectionReason,
 		&i.EvidenceDigest,
 		&i.TagProtected,
+		&i.SelectedBy,
 	)
 	return i, err
 }
@@ -89,6 +91,53 @@ func (q *Queries) ResourceKind(ctx context.Context, key string) (string, error) 
 	var kind string
 	err := row.Scan(&kind)
 	return kind, err
+}
+
+const selectionConflictAudited = `-- name: SelectionConflictAudited :one
+SELECT EXISTS (SELECT 1 FROM audit_events WHERE entity_type = 'resource' AND entity_id = $1
+  AND action = 'resource.selection_conflict' AND reason = $2)
+`
+
+type SelectionConflictAuditedParams struct {
+	EntityID uuid.UUID
+	Reason   string
+}
+
+// Whether the scopes-file selection conflict for this resource and file sha (the audit reason) is already recorded.
+func (q *Queries) SelectionConflictAudited(ctx context.Context, arg SelectionConflictAuditedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, selectionConflictAudited, arg.EntityID, arg.Reason)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const selectionConflictRoots = `-- name: SelectionConflictRoots :many
+SELECT DISTINCT p.key FROM protected_resources p
+JOIN identities i ON i.id = p.selected_by
+JOIN audit_events a ON a.entity_type = 'resource' AND a.entity_id = p.resource_id AND a.action = 'resource.selection_conflict'
+WHERE p.admin_selection = 'EXCLUDED' AND NOT (i.issuer = 'leasegate:system' AND i.subject = 'scopes-file')
+ORDER BY p.key
+`
+
+// Roots where an admin EXCLUDED selection blocks the scopes file's manageable (doctor WARN).
+func (q *Queries) SelectionConflictRoots(ctx context.Context) ([]string, error) {
+	rows, err := q.db.Query(ctx, selectionConflictRoots)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			return nil, err
+		}
+		items = append(items, key)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const setAdminSelection = `-- name: SetAdminSelection :one

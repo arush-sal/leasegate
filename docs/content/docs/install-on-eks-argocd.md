@@ -204,6 +204,15 @@ with `OWNERSHIP_UNKNOWN` (the denial detail reads like `parent aws/111122223333 
   must also be discovered and selected `MANAGEABLE` (an EKS edge likewise needs its IAM principal), and the denial
   detail names whichever parent is still missing.
 
+  Config may tighten, never loosen. `excluded` is applied even over an admin `MANAGEABLE` (the audit reason says it
+  overrode an admin selection). `manageable` is applied only when the root has no selection or its current selection
+  came from config; it never overrides an admin `EXCLUDED`. In that case the admin's choice is kept, `migrate` logs a
+  WARN, one `resource.selection_conflict` audit event is written per distinct file sha256 (repeated syncs with the same
+  file add nothing), and `leasegate doctor` WARNs listing the conflicting roots. To hand a root back to config, an admin
+  sets it to the config's value (there is no clear endpoint). The only stuck case is admin `EXCLUDED` against config
+  `manageable`, which a human resolves deliberately (the admin selects `MANAGEABLE`, or the file drops or changes the
+  entry).
+
 A resource carrying the scope's protect tag stays protected whatever is selected.
 
 ## OIDC: Dex or direct Google
