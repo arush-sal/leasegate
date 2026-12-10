@@ -31,7 +31,7 @@ dex:
 session:
   auditPseudonymKey: {existingSecret: leasegate-audit, key: audit-pseudonym-key}
 auth:
-  allowedConnectors: []            # must be empty in google mode
+  # allowedConnectors is not rendered in google mode (the chart default is ignored)
   allowedDomains: [example.com]    # checked against the token's hd claim
   allowedUsers: [contractor@example.net]   # external users (no hd claim) must be listed exactly when requireHostedDomain is on
   adminGroups: [leasegate-admins@example.com]

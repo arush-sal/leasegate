@@ -138,6 +138,9 @@ grep -q REQUIRE_HOSTED_DOMAIN <<<"$(E "$(T)" Deployment '^rel-api$')" && bad "RE
 has "$(E "$(T --set oidc.requireHostedDomain=false --set oidc.mode=google)" Deployment '^rel-worker$')" LEASEGATE_OIDC_REQUIRE_HOSTED_DOMAIN=false || bad "requireHostedDomain=false not rendered"
 has "$(E "$(T --set oidc.requireHostedDomain=true)" Deployment '^rel-api$')" LEASEGATE_OIDC_REQUIRE_HOSTED_DOMAIN=true || bad "requireHostedDomain=true not rendered"
 if T --set tuning.LEASEGATE_OIDC_REQUIRE_HOSTED_DOMAIN=true >/dev/null 2>&1; then bad "tuning may override LEASEGATE_OIDC_REQUIRE_HOSTED_DOMAIN"; fi
+# google mode: the (default dex-era) allowedConnectors must not be rendered; dex mode keeps it.
+grep -q ALLOWED_CONNECTORS <<<"$(E "$(T --set oidc.mode=google)" Deployment '^rel-api$')" && bad "google mode renders ALLOWED_CONNECTORS"
+has "$(E "$(T)" Deployment '^rel-api$')" LEASEGATE_AUTH_ALLOWED_CONNECTORS=google || bad "dex mode lost ALLOWED_CONNECTORS"
 # Metrics annotations: off by default, on request; port follows metrics.addr.
 [ -z "$(yq -r 'select(.kind=="Deployment").spec.template.metadata.annotations."prometheus.io/scrape"' <<<"$(T)" | grep -v '^---$\|^$\|null')" ] || bad "prometheus annotations on by default"
 pa="$(T --set metrics.prometheusAnnotations.enabled=true --set metrics.addr=:9191 --set podAnnotations.x=y)"

@@ -149,9 +149,11 @@ capabilities:
 - name: LEASEGATE_OIDC_REDIRECT_URL
   value: {{ required "dex.redirectUrl is required" .Values.dex.redirectUrl | quote }}
 {{- range $k, $env := dict "allowedDomains" "ALLOWED_DOMAINS" "allowedConnectors" "ALLOWED_CONNECTORS" "allowedUsers" "ALLOWED_USERS" "allowedGroups" "ALLOWED_GROUPS" "adminUsers" "ADMIN_USERS" "adminGroups" "ADMIN_GROUPS" "approverUsers" "APPROVER_USERS" "approverGroups" "APPROVER_GROUPS" "auditorUsers" "AUDITOR_USERS" "auditorGroups" "AUDITOR_GROUPS" "selfApproveUsers" "SELF_APPROVE_USERS" }}
+{{- if not (and (eq $k "allowedConnectors") (eq $.Values.oidc.mode "google")) }}
 {{- with index $.Values.auth $k }}
 - name: LEASEGATE_AUTH_{{ $env }}
   value: {{ join "," . | quote }}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- if .Values.auth.allowAnyDomainUser }}
