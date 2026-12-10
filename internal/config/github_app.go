@@ -34,7 +34,9 @@ func (c Config) validateGithubApp() []error {
 	if n, err := strconv.ParseInt(g.AppID, 10, 64); err != nil || n <= 0 {
 		bad("APP_ID", "numeric GitHub App id required")
 	}
-	if !rsaPEM(g.PrivateKey) {
+	// An absent key is allowed: only the worker holds it (the API just lists the provider); the worker's
+	// provider build rejects an empty key at startup.
+	if g.PrivateKey != "" && !rsaPEM(g.PrivateKey) {
 		bad("PRIVATE_KEY", "RSA PEM private key required (use _FILE)")
 	}
 	return errs

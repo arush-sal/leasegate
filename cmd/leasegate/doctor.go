@@ -61,6 +61,9 @@ func doctor(_ []string, stdout, _ io.Writer) int {
 				fmt.Fprintf(stdout, "WARN scopes: %s\n", w)
 			}
 			report("scopes", err)
+			if roots, cerr := db.New(st.Pool).SelectionConflictRoots(ctx); cerr == nil && len(roots) > 0 {
+				fmt.Fprintf(stdout, "WARN scopes: admin EXCLUDED selection blocks the scopes file's root_selection manageable on: %s (a human must resolve it)\n", strings.Join(roots, ", "))
+			}
 		}
 	}
 	eng, err := loadPolicy(ctx, cfg)

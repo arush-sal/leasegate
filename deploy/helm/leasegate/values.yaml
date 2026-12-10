@@ -164,10 +164,12 @@ trustedCA:
 # Names the chart sets itself (secrets, URLs, ENV, PROVIDERS_MODE, dev-only knobs) are rejected at render time.
 tuning: {}
 
-# Provider adapters. Rendered on the WORKER only (it is the only process that holds provider credentials).
+# Provider adapters. The non-secret settings (enabled flags, account ids, regions, app id) render on api and worker (the
+# api lists enabled providers in /me); the GitHub key mount and all credentials stay on the WORKER only.
 # AWS/EKS credentials come from the SDK default chain: use IRSA via serviceAccount.worker.annotations.
 providers:
-  mode: ""            # "" (= none, production) | mock | fake (staging/dev only)
+  mode: none          # none (production) | mock | fake (staging/dev only); always rendered explicitly
+  allowMockWithReal: false   # mock/fake mode is refused while aws/eks/github is enabled unless this is true
   aws: {enabled: false, accountId: "", region: ""}
   eks: {enabled: false, accountId: "", regions: []}
   github:

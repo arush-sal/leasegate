@@ -57,7 +57,10 @@ per component and refuses to render if `eks.amazonaws.com/role-arn` appears on a
 
 Enable the real providers per component under `providers.*` (`providers.mode`, `providers.aws.{enabled,accountId,region}`,
 `providers.eks.{enabled,accountId,regions}`, `providers.github.{enabled,appId,privateKey}`; `githubLink.*` for the
-GitHub identity-link login flow).
+GitHub identity-link login flow). `providers.mode` defaults to `none` and is always rendered explicitly; the chart refuses
+`mock` or `fake` while a real provider is enabled unless `providers.allowMockWithReal: true` (staging/dev only). The
+non-secret settings (enabled flags, account ids, regions, GitHub App id) render on both the api and the worker so the api
+can list the enabled providers; the GitHub App key and AWS credentials stay on the worker only.
 
 ## Two database roles
 
@@ -200,6 +203,15 @@ with `OWNERSHIP_UNKNOWN` (the denial detail reads like `parent aws/111122223333 
   discovery) applies it. The account is only one of an IAM edge's parents: the user or role and the policy it names
   must also be discovered and selected `MANAGEABLE` (an EKS edge likewise needs its IAM principal), and the denial
   detail names whichever parent is still missing.
+
+  Config may tighten, never loosen. `excluded` is applied even over an admin `MANAGEABLE` (the audit reason says it
+  overrode an admin selection). `manageable` is applied only when the root has no selection or its current selection
+  came from config; it never overrides an admin `EXCLUDED`. In that case the admin's choice is kept, `migrate` logs a
+  WARN, one `resource.selection_conflict` audit event is written per distinct file sha256 (repeated syncs with the same
+  file add nothing), and `leasegate doctor` WARNs listing the conflicting roots. To hand a root back to config, an admin
+  sets it to the config's value (there is no clear endpoint). The only stuck case is admin `EXCLUDED` against config
+  `manageable`, which a human resolves deliberately (the admin selects `MANAGEABLE`, or the file drops or changes the
+  entry).
 
 A resource carrying the scope's protect tag stays protected whatever is selected.
 

@@ -315,3 +315,87 @@ func TestApplyFileRootSelection(t *testing.T) {
 		t.Fatalf("excluded must not be eligible: %v", err)
 	}
 }
+
+// Config may tighten, never loosen: excluded overrides an admin MANAGEABLE (audited as an override); manageable
+// never overrides an admin EXCLUDED (one conflict audit per file sha, however many syncs).
+func TestApplyFileRootSelectionAsymmetry(t *testing.T) {
+	pool := pgtest.Migrated(t)
+	ctx := context.Background()
+	q := db.New(pool)
+	withSel := func(sel string) string {
+		return strings.Replace(base, "scope_key: \"111122223333\"\n", "scope_key: \"111122223333\"\n  root_selection: "+sel+"\n", 1)
+	}
+	run := func(raw string) scopes.Result {
+		t.Helper()
+		specs, sum, err := scopes.Parse([]byte(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := scopes.ApplyFile(ctx, pool, specs, sum, time.Now().UTC())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	n := func(query string) (c int) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, query).Scan(&c); err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	selected := func() string {
+		var s *string
+		_ = pool.QueryRow(ctx, `SELECT admin_selection FROM protected_resources WHERE key = 'aws/111122223333'`).Scan(&s)
+		if s == nil {
+			return "<null>"
+		}
+		return *s
+	}
+	r, err := q.UpsertResource(ctx, db.UpsertResourceParams{Provider: "aws", Key: "aws/111122223333", Kind: "resource",
+		ParentKeys: []string{}, ProviderIds: []byte(`{}`), Metadata: []byte(`{"scope":"111122223333"}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.UpsertTagObservation(ctx, db.UpsertTagObservationParams{ResourceID: r.ID, Key: r.Key, TagEvidence: []byte(`{}`),
+		ObservedAt: time.Now(), EvidenceDigest: "sha256:acct"}); err != nil {
+		t.Fatal(err)
+	}
+	admin, err := q.UpsertIdentity(ctx, db.UpsertIdentityParams{Issuer: "https://idp", Subject: "admin", ConnectorID: "x", Email: "a@example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	adminSelect := func(sel string) {
+		t.Helper()
+		reason, now := "admin decision", time.Now()
+		if _, err := q.SetAdminSelection(ctx, db.SetAdminSelectionParams{Key: r.Key, Selection: &sel, SelectedBy: &admin.ID,
+			SelectionReason: &reason, SelectedAt: &now}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const conflicts = `SELECT count(*) FROM audit_events WHERE action = 'resource.selection_conflict'`
+	const overrides = `SELECT count(*) FROM audit_events WHERE action = 'resource.selected' AND reason LIKE '%overrode an admin selection%'`
+
+	// admin EXCLUDED + config manageable: kept, one conflict audit across two syncs.
+	adminSelect("EXCLUDED")
+	for i := range 2 {
+		if res := run(withSel("manageable")); res.SelectionsApplied != 0 || len(res.SelectionConflicts) != 1 || selected() != "EXCLUDED" {
+			t.Fatalf("sync %d: %+v sel=%s", i, res, selected())
+		}
+	}
+	if c := n(conflicts); c != 1 {
+		t.Fatalf("conflict audits: %d, want 1", c)
+	}
+	// admin MANAGEABLE + config excluded: applied, audited as an override.
+	adminSelect("MANAGEABLE")
+	if res := run(withSel("excluded")); res.SelectionsApplied != 1 || selected() != "EXCLUDED" || n(overrides) != 1 {
+		t.Fatalf("override: %+v sel=%s overrides=%d", res, selected(), n(overrides))
+	}
+	// config-origin EXCLUDED + config manageable: config may change its own value; then idempotent.
+	if res := run(withSel("manageable")); res.SelectionsApplied != 1 || selected() != "MANAGEABLE" {
+		t.Fatalf("config-origin: %+v sel=%s", res, selected())
+	}
+	if res := run(withSel("manageable")); res.SelectionsApplied != 0 || len(res.SelectionConflicts) != 0 {
+		t.Fatalf("idempotent: %+v", res)
+	}
+}
