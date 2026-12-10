@@ -50,16 +50,80 @@ capabilities:
 
 {{/* Environment shared by api, worker and migrate (config contract: internal/config). Values only reference Secrets. */}}
 {{- define "leasegate.env" -}}
-{{- $reserved := list "LEASEGATE_EMAIL_ENABLED" "LEASEGATE_EMAIL_SMTP_ADDR" "LEASEGATE_EMAIL_FROM" "LEASEGATE_EMAIL_USERNAME" "LEASEGATE_EMAIL_PASSWORD" "LEASEGATE_EMAIL_START_TLS" "LEASEGATE_SLACK_ENABLED" "LEASEGATE_SLACK_SIGNING_SECRET" "LEASEGATE_SLACK_BOT_TOKEN" "LEASEGATE_SLACK_ENDPOINT" "LEASEGATE_JIRA_ENABLED" "LEASEGATE_JIRA_WEBHOOK_SECRET" "LEASEGATE_JIRA_BASE_URL" "LEASEGATE_JIRA_API_USER" "LEASEGATE_JIRA_API_TOKEN" "LEASEGATE_JIRA_CATALOG_FIELD" "LEASEGATE_JIRA_DURATION_FIELD" "LEASEGATE_JIRA_REASON_FIELD" "LEASEGATE_JIRA_PROJECT_KEY" "LEASEGATE_JIRA_STATUS_TRACKING" "LEASEGATE_ENV" "LEASEGATE_PROVIDERS_MODE" "LEASEGATE_DATABASE_URL" "LEASEGATE_PUBLIC_URL" "LEASEGATE_OIDC_ISSUER" "LEASEGATE_OIDC_CLIENT_ID" "LEASEGATE_OIDC_CLIENT_SECRET" "LEASEGATE_OIDC_REDIRECT_URL" "LEASEGATE_METRICS_ADDR" "LEASEGATE_LOG_LEVEL" "LEASEGATE_SESSION_INSECURE_DEV_COOKIES" "LEASEGATE_SESSION_AUDIT_PSEUDONYM_KEY" "LEASEGATE_DIRECTORY_MODE" "LEASEGATE_DIRECTORY_STATIC_FILE" "LEASEGATE_DIRECTORY_SERVICE_ACCOUNT_FILE" "LEASEGATE_DIRECTORY_ADMIN_SUBJECT" "LEASEGATE_DIRECTORY_BASE_URL" "LEASEGATE_HTTP_ADDR" "LEASEGATE_SHUTDOWN_TIMEOUT" "LEASEGATE_PROVIDERS_MOCK_STATE_PATH" "LEASEGATE_PROVIDERS_AWS_ENABLED" "LEASEGATE_PROVIDERS_AWS_ACCOUNT_ID" "LEASEGATE_PROVIDERS_AWS_REGION" "LEASEGATE_PROVIDERS_AWS_ENDPOINT" "LEASEGATE_PROVIDERS_AWS_ALLOW_CUSTOM_ENDPOINT" "LEASEGATE_PROVIDERS_EKS_ENABLED" "LEASEGATE_PROVIDERS_EKS_ACCOUNT_ID" "LEASEGATE_PROVIDERS_EKS_REGIONS" "LEASEGATE_PROVIDERS_EKS_ENDPOINT" "LEASEGATE_PROVIDERS_GITHUB_ENABLED" "LEASEGATE_PROVIDERS_GITHUB_APP_ID" "LEASEGATE_PROVIDERS_GITHUB_PRIVATE_KEY" "LEASEGATE_PROVIDERS_GITHUB_ENDPOINT" "LEASEGATE_GITHUB_LINK_CLIENT_ID" "LEASEGATE_GITHUB_LINK_CLIENT_SECRET" "LEASEGATE_GITHUB_LINK_AUTH_ENDPOINT" "LEASEGATE_GITHUB_LINK_ENDPOINT" "LEASEGATE_AUTH_ALLOWED_DOMAINS" "LEASEGATE_AUTH_ALLOWED_CONNECTORS" "LEASEGATE_AUTH_ALLOWED_USERS" "LEASEGATE_AUTH_ALLOWED_GROUPS" "LEASEGATE_AUTH_ADMIN_USERS" "LEASEGATE_AUTH_ADMIN_GROUPS" "LEASEGATE_AUTH_APPROVER_USERS" "LEASEGATE_AUTH_APPROVER_GROUPS" "LEASEGATE_AUTH_AUDITOR_USERS" "LEASEGATE_AUTH_AUDITOR_GROUPS" "LEASEGATE_AUTH_SELF_APPROVE_USERS" "LEASEGATE_AUTH_ALLOW_ANY_DOMAIN_USER" -}}
+{{- $reserved := list "LEASEGATE_EMAIL_ENABLED" "LEASEGATE_EMAIL_SMTP_ADDR" "LEASEGATE_EMAIL_FROM" "LEASEGATE_EMAIL_USERNAME" "LEASEGATE_EMAIL_PASSWORD" "LEASEGATE_EMAIL_START_TLS" "LEASEGATE_SLACK_ENABLED" "LEASEGATE_SLACK_SIGNING_SECRET" "LEASEGATE_SLACK_BOT_TOKEN" "LEASEGATE_SLACK_ENDPOINT" "LEASEGATE_JIRA_ENABLED" "LEASEGATE_JIRA_WEBHOOK_SECRET" "LEASEGATE_JIRA_BASE_URL" "LEASEGATE_JIRA_API_USER" "LEASEGATE_JIRA_API_TOKEN" "LEASEGATE_JIRA_CATALOG_FIELD" "LEASEGATE_JIRA_DURATION_FIELD" "LEASEGATE_JIRA_REASON_FIELD" "LEASEGATE_JIRA_PROJECT_KEY" "LEASEGATE_JIRA_STATUS_TRACKING" "LEASEGATE_ENV" "LEASEGATE_PROVIDERS_MODE" "LEASEGATE_DATABASE_URL" "LEASEGATE_DATABASE_APP_ROLE" "LEASEGATE_DATABASE_ALLOW_OWNER_ROLE" "LEASEGATE_SCOPES_FILE" "LEASEGATE_OIDC_MODE" "LEASEGATE_OIDC_REQUIRE_HOSTED_DOMAIN" "LEASEGATE_PUBLIC_URL" "LEASEGATE_OIDC_ISSUER" "LEASEGATE_OIDC_CLIENT_ID" "LEASEGATE_OIDC_CLIENT_SECRET" "LEASEGATE_OIDC_REDIRECT_URL" "LEASEGATE_METRICS_ADDR" "LEASEGATE_LOG_LEVEL" "LEASEGATE_SESSION_INSECURE_DEV_COOKIES" "LEASEGATE_SESSION_AUDIT_PSEUDONYM_KEY" "LEASEGATE_DIRECTORY_MODE" "LEASEGATE_DIRECTORY_STATIC_FILE" "LEASEGATE_DIRECTORY_SERVICE_ACCOUNT_FILE" "LEASEGATE_DIRECTORY_ADMIN_SUBJECT" "LEASEGATE_DIRECTORY_BASE_URL" "LEASEGATE_HTTP_ADDR" "LEASEGATE_SHUTDOWN_TIMEOUT" "LEASEGATE_PROVIDERS_MOCK_STATE_PATH" "LEASEGATE_PROVIDERS_AWS_ENABLED" "LEASEGATE_PROVIDERS_AWS_ACCOUNT_ID" "LEASEGATE_PROVIDERS_AWS_REGION" "LEASEGATE_PROVIDERS_AWS_ENDPOINT" "LEASEGATE_PROVIDERS_AWS_ALLOW_CUSTOM_ENDPOINT" "LEASEGATE_PROVIDERS_EKS_ENABLED" "LEASEGATE_PROVIDERS_EKS_ACCOUNT_ID" "LEASEGATE_PROVIDERS_EKS_REGIONS" "LEASEGATE_PROVIDERS_EKS_ENDPOINT" "LEASEGATE_PROVIDERS_GITHUB_ENABLED" "LEASEGATE_PROVIDERS_GITHUB_APP_ID" "LEASEGATE_PROVIDERS_GITHUB_PRIVATE_KEY" "LEASEGATE_PROVIDERS_GITHUB_ENDPOINT" "LEASEGATE_GITHUB_LINK_CLIENT_ID" "LEASEGATE_GITHUB_LINK_CLIENT_SECRET" "LEASEGATE_GITHUB_LINK_AUTH_ENDPOINT" "LEASEGATE_GITHUB_LINK_ENDPOINT" "LEASEGATE_AUTH_ALLOWED_DOMAINS" "LEASEGATE_AUTH_ALLOWED_CONNECTORS" "LEASEGATE_AUTH_ALLOWED_USERS" "LEASEGATE_AUTH_ALLOWED_GROUPS" "LEASEGATE_AUTH_ADMIN_USERS" "LEASEGATE_AUTH_ADMIN_GROUPS" "LEASEGATE_AUTH_APPROVER_USERS" "LEASEGATE_AUTH_APPROVER_GROUPS" "LEASEGATE_AUTH_AUDITOR_USERS" "LEASEGATE_AUTH_AUDITOR_GROUPS" "LEASEGATE_AUTH_SELF_APPROVE_USERS" "LEASEGATE_AUTH_ALLOW_ANY_DOMAIN_USER" -}}
 {{- /* NAME_FILE would also override a reserved NAME (config reads both), so reserve the _FILE form too. */ -}}
 {{- if and (eq .Values.env "production") (eq .Values.directory.mode "static") }}{{ fail "directory.mode=static is not allowed with env=production" }}{{ end }}
 - name: LEASEGATE_ENV
   value: {{ .Values.env | quote }}
+{{- /* component (api|worker|migrate) comes from a merged dict; the migrate Job may use a separate owner-role Secret. */ -}}
+{{- $comp := .component | default "" }}
+{{- $db := .Values.database }}
+{{- $dbSecret := required "database.existingSecret is required" $db.existingSecret }}
+{{- $dbKey := $db.urlKey }}
+{{- if eq $comp "migrate" }}{{ $dbSecret = $db.migrate.existingSecret | default $dbSecret }}{{ $dbKey = $db.migrate.urlKey | default $dbKey }}{{ end }}
 - name: LEASEGATE_DATABASE_URL
   valueFrom:
     secretKeyRef:
-      name: {{ required "database.existingSecret is required" .Values.database.existingSecret }}
-      key: {{ .Values.database.urlKey }}
+      name: {{ $dbSecret }}
+      key: {{ $dbKey }}
+{{- if and (eq $comp "migrate") $db.appRole }}
+- name: LEASEGATE_DATABASE_APP_ROLE
+  value: {{ $db.appRole | quote }}
+{{- end }}
+{{- if and (ne $comp "migrate") $db.allowOwnerRole }}
+- name: LEASEGATE_DATABASE_ALLOW_OWNER_ROLE
+  value: "true"
+{{- end }}
+{{- if and (eq $comp "migrate") .Values.scopes }}
+- name: LEASEGATE_SCOPES_FILE
+  value: /etc/leasegate/scopes.yaml
+{{- end }}
+- name: LEASEGATE_OIDC_MODE
+  value: {{ .Values.oidc.mode | quote }}
+{{- if not (kindIs "invalid" .Values.oidc.requireHostedDomain) }}
+- name: LEASEGATE_OIDC_REQUIRE_HOSTED_DOMAIN
+  value: {{ .Values.oidc.requireHostedDomain | toString | quote }}
+{{- end }}
+{{- with .Values.providers.mode }}
+- name: LEASEGATE_PROVIDERS_MODE
+  value: {{ . | quote }}
+{{- end }}
+{{- $p := .Values.providers }}
+{{- if eq $comp "worker" }}
+{{- with $p.aws }}{{ if .enabled }}
+- name: LEASEGATE_PROVIDERS_AWS_ENABLED
+  value: "true"
+- name: LEASEGATE_PROVIDERS_AWS_ACCOUNT_ID
+  value: {{ .accountId | quote }}
+- name: LEASEGATE_PROVIDERS_AWS_REGION
+  value: {{ .region | quote }}
+{{- end }}{{ end }}
+{{- with $p.eks }}{{ if .enabled }}
+- name: LEASEGATE_PROVIDERS_EKS_ENABLED
+  value: "true"
+- name: LEASEGATE_PROVIDERS_EKS_ACCOUNT_ID
+  value: {{ .accountId | quote }}
+- name: LEASEGATE_PROVIDERS_EKS_REGIONS
+  value: {{ join "," .regions | quote }}
+{{- end }}{{ end }}
+{{- with $p.github }}{{ if .enabled }}
+- name: LEASEGATE_PROVIDERS_GITHUB_ENABLED
+  value: "true"
+- name: LEASEGATE_PROVIDERS_GITHUB_APP_ID
+  value: {{ .appId | quote }}
+- name: LEASEGATE_PROVIDERS_GITHUB_PRIVATE_KEY_FILE
+  value: {{ printf "/var/run/leasegate/github/%s" .privateKey.key | quote }}
+{{- end }}{{ end }}
+{{- end }}
+{{- with .Values.githubLink }}{{ if and $comp (eq $comp "api") .clientId }}
+- name: LEASEGATE_GITHUB_LINK_CLIENT_ID
+  value: {{ .clientId | quote }}
+- name: LEASEGATE_GITHUB_LINK_CLIENT_SECRET
+  valueFrom:
+    secretKeyRef:
+      name: {{ required "githubLink.clientSecret.existingSecret is required with githubLink.clientId" .clientSecret.existingSecret }}
+      key: {{ .clientSecret.key }}
+{{- end }}{{ end }}
 - name: LEASEGATE_PUBLIC_URL
   value: {{ required "publicUrl is required" .Values.publicUrl | quote }}
 - name: LEASEGATE_METRICS_ADDR
@@ -85,9 +149,11 @@ capabilities:
 - name: LEASEGATE_OIDC_REDIRECT_URL
   value: {{ required "dex.redirectUrl is required" .Values.dex.redirectUrl | quote }}
 {{- range $k, $env := dict "allowedDomains" "ALLOWED_DOMAINS" "allowedConnectors" "ALLOWED_CONNECTORS" "allowedUsers" "ALLOWED_USERS" "allowedGroups" "ALLOWED_GROUPS" "adminUsers" "ADMIN_USERS" "adminGroups" "ADMIN_GROUPS" "approverUsers" "APPROVER_USERS" "approverGroups" "APPROVER_GROUPS" "auditorUsers" "AUDITOR_USERS" "auditorGroups" "AUDITOR_GROUPS" "selfApproveUsers" "SELF_APPROVE_USERS" }}
+{{- if not (and (eq $k "allowedConnectors") (eq $.Values.oidc.mode "google")) }}
 {{- with index $.Values.auth $k }}
 - name: LEASEGATE_AUTH_{{ $env }}
   value: {{ join "," . | quote }}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- if .Values.auth.allowAnyDomainUser }}
@@ -124,10 +190,17 @@ capabilities:
 {{- end }}
 {{- end }}
 
-{{/* Optional volumes: Google service-account key Secret, static directory ConfigMap (staging), trusted CA Secret. */}}
+{{/* Optional volumes: Google service-account key Secret, static directory ConfigMap (staging), trusted CA Secret,
+GitHub App key Secret (worker only), scopes ConfigMap (migrate only). Needs the merged .component. */}}
+{{- define "leasegate.hasVolumes" -}}
+{{- $d := .Values.directory -}}
+{{- if or $d.serviceAccount.existingSecret (eq $d.mode "static") .Values.trustedCA.existingSecret (include "leasegate.ghKey" .) (include "leasegate.scopesMount" .) }}yes{{ end -}}
+{{- end }}
+{{- define "leasegate.ghKey" -}}{{ if and (eq (.component | default "") "worker") .Values.providers.github.enabled }}{{ required "providers.github.privateKey.existingSecret is required with providers.github.enabled" .Values.providers.github.privateKey.existingSecret }}{{ end }}{{- end }}
+{{- define "leasegate.scopesMount" -}}{{ if and (eq (.component | default "") "migrate") .Values.scopes }}yes{{ end }}{{- end }}
 {{- define "leasegate.volumes" -}}
 {{- $d := .Values.directory }}
-{{- if or $d.serviceAccount.existingSecret (eq $d.mode "static") .Values.trustedCA.existingSecret }}
+{{- if include "leasegate.hasVolumes" . }}
 volumes:
   {{- with $d.serviceAccount.existingSecret }}
   - name: directory-sa
@@ -141,11 +214,19 @@ volumes:
   - name: trusted-ca
     secret: {secretName: {{ . | quote }}, items: [{key: {{ $.Values.trustedCA.key | quote }}, path: ca.crt}]}
   {{- end }}
+  {{- with include "leasegate.ghKey" . }}
+  - name: github-key
+    secret: {secretName: {{ . | quote }}, defaultMode: 288}
+  {{- end }}
+  {{- if include "leasegate.scopesMount" . }}
+  - name: scopes
+    configMap: {name: {{ include "leasegate.name" . }}-scopes}
+  {{- end }}
 {{- end }}
 {{- end }}
 {{- define "leasegate.volumeMounts" -}}
 {{- $d := .Values.directory }}
-{{- if or $d.serviceAccount.existingSecret (eq $d.mode "static") .Values.trustedCA.existingSecret }}
+{{- if include "leasegate.hasVolumes" . }}
 volumeMounts:
   {{- if $d.serviceAccount.existingSecret }}
   - {name: directory-sa, mountPath: /var/run/leasegate/directory, readOnly: true}
@@ -156,6 +237,12 @@ volumeMounts:
   {{- if .Values.trustedCA.existingSecret }}
   - {name: trusted-ca, mountPath: /var/run/leasegate/ca, readOnly: true}
   {{- end }}
+  {{- if include "leasegate.ghKey" . }}
+  - {name: github-key, mountPath: /var/run/leasegate/github, readOnly: true}
+  {{- end }}
+  {{- if include "leasegate.scopesMount" . }}
+  - {name: scopes, mountPath: /etc/leasegate/scopes.yaml, subPath: scopes.yaml, readOnly: true}
+  {{- end }}
 {{- end }}
 {{- end }}
 
@@ -164,8 +251,30 @@ volumeMounts:
 {{ ternary "/leasegate" "/leasegate-headless" (eq .Values.frontend.mode "embedded") }}
 {{- end }}
 
-{{/* ServiceAccount for api/worker/web. */}}
-{{- define "leasegate.sa" -}}{{ default (include "leasegate.name" .) .Values.serviceAccount.name }}{{- end }}
+{{/* Per-component ServiceAccount name (serviceAccount.<comp>.name overrides). Call with (dict "root" . "comp" "api"). */}}
+{{- define "leasegate.sa" -}}{{ (index .root.Values.serviceAccount .comp).name | default (printf "%s-%s" (include "leasegate.name" .root) .comp) }}{{- end }}
+
+{{/* Container port parsed from metrics.addr (":9090" or "host:9090"). */}}
+{{- define "leasegate.metricsPort" -}}{{ regexFind "[0-9]+$" .Values.metrics.addr | default "9090" }}{{- end }}
+
+{{/* Pod annotations: podAnnotations plus optional prometheus.io scrape hints (api, worker). */}}
+{{- define "leasegate.podAnnotations" -}}
+{{- $a := deepCopy .Values.podAnnotations }}
+{{- if .Values.metrics.prometheusAnnotations.enabled }}
+{{- $_ := set $a "prometheus.io/scrape" "true" }}
+{{- $_ := set $a "prometheus.io/port" (include "leasegate.metricsPort" .) }}
+{{- $_ := set $a "prometheus.io/path" "/metrics" }}
+{{- end }}
+{{- with $a }}{{ toYaml . }}{{ end }}
+{{- end }}
+
+{{/* ArgoCD sync-wave annotation for Deployments in migrate.mode=argocdWave. */}}
+{{- define "leasegate.deployWave" -}}
+{{- if eq .Values.migrate.mode "argocdWave" }}
+annotations:
+  argocd.argoproj.io/sync-wave: "2"
+{{- end }}
+{{- end }}
 
 {{- define "leasegate.common" -}}
 {{- with .Values.imagePullSecrets }}

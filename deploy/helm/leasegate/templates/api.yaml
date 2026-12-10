@@ -1,9 +1,11 @@
+{{- $c := merge (dict "component" "api") . }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: {{ include "leasegate.name" . }}-api
   labels: {{ include "leasegate.labels" . | nindent 4 }}
     app.kubernetes.io/component: api
+  {{- include "leasegate.deployWave" . | nindent 2 }}
 spec:
   replicas: {{ .Values.api.replicas }}
   selector:
@@ -11,14 +13,14 @@ spec:
   template:
     metadata:
       labels: {{ include "leasegate.selector" (dict "Release" .Release "component" "api") | nindent 8 }}
-      {{- with .Values.podAnnotations }}
-      annotations: {{ toYaml . | nindent 8 }}
+      {{- with include "leasegate.podAnnotations" . }}
+      annotations: {{ . | nindent 8 }}
       {{- end }}
     spec:
-      serviceAccountName: {{ include "leasegate.sa" . }}
+      serviceAccountName: {{ include "leasegate.sa" (dict "root" . "comp" "api") }}
       {{- include "leasegate.common" . | nindent 6 }}
       {{- include "leasegate.terminationGrace" . | nindent 6 }}
-      {{- include "leasegate.volumes" . | nindent 6 }}
+      {{- include "leasegate.volumes" $c | nindent 6 }}
       {{- if .Values.doctor.enabled }}
       # Fast read-only preflight (config, DB + migrations at head, policy digest, OIDC discovery, directory). Runs after
       # the pre-install/pre-upgrade migrate hook, so it fails the rollout instead of serving with a broken dependency.
@@ -28,8 +30,8 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           command: [{{ include "leasegate.binary" . | quote }}]
           args: ["doctor"]
-          env: {{ include "leasegate.env" . | nindent 12 }}
-          {{- include "leasegate.volumeMounts" . | nindent 10 }}
+          env: {{ include "leasegate.env" $c | nindent 12 }}
+          {{- include "leasegate.volumeMounts" $c | nindent 10 }}
           securityContext: {{ include "leasegate.containerSecurity" . | nindent 12 }}
           {{- with .Values.doctor.resources }}
           resources: {{ toYaml . | nindent 12 }}
@@ -41,14 +43,14 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           command: [{{ include "leasegate.binary" . | quote }}]
           args: ["serve", "-addr", ":8080"]
-          env: {{ include "leasegate.env" . | nindent 12 }}
+          env: {{ include "leasegate.env" $c | nindent 12 }}
           ports:
             - {name: http, containerPort: 8080}
-            - {name: metrics, containerPort: 9090}
+            - {name: metrics, containerPort: {{ include "leasegate.metricsPort" . }}}
           livenessProbe: {httpGet: {path: /health/live, port: http}, periodSeconds: 10, failureThreshold: 3}
           readinessProbe: {httpGet: {path: /health/ready, port: http}, periodSeconds: 5, failureThreshold: 3}
           {{- include "leasegate.lifecycle" . | nindent 10 }}
-          {{- include "leasegate.volumeMounts" . | nindent 10 }}
+          {{- include "leasegate.volumeMounts" $c | nindent 10 }}
           securityContext: {{ include "leasegate.containerSecurity" . | nindent 12 }}
           {{- with .Values.api.resources }}
           resources: {{ toYaml . | nindent 12 }}

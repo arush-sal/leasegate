@@ -1,6 +1,6 @@
 {{- if .Values.networkPolicy.enabled }}
 # Skeleton: deny everything for this release's pods, then re-open only DNS egress and, when ingressFrom is set, the serving port
-# and, when metricsFrom is set, the metrics port (9090) for Prometheus.
+# and, when metricsFrom is set, the metrics port (metrics.addr) for Prometheus.
 # Add Postgres, Dex and provider-API egress through networkPolicy.egress for your environment.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -39,7 +39,7 @@ spec:
     {{- with $np.metricsFrom }}
     - from: {{ toYaml . | nindent 8 }}
       ports:
-        - {port: 9090, protocol: TCP}
+        - {port: {{ include "leasegate.metricsPort" $ }}, protocol: TCP}
     {{- end }}
   {{- end }}
   egress:

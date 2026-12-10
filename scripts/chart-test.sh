@@ -69,4 +69,105 @@ mon="$(helm template rel $c -f $v --set metrics.podMonitor.enabled=true --set-js
 [ "$(yq -r 'select(.kind=="NetworkPolicy").spec.ingress[]? | select(.from[].namespaceSelector.matchLabels."kubernetes.io/metadata.name"=="monitoring") | .ports[].port' <<<"$mon")" = 9090 ] \
   || bad "metricsFrom does not open exactly port 9090 to the scraper"
 command -v promtool >/dev/null && { promtool check rules $c/files/prometheus-rules.yaml >/dev/null || bad "prometheus rules invalid"; }
+
+# --- Phase A: providers, per-component SAs, DB roles, scopes, OIDC mode, metrics annotations, migrate modes ---
+T() { helm template rel $c -f $v "$@"; }
+# env of container 0 (or init container with INIT=1) as NAME=value / NAME=secret:<name>:<key> lines
+E() { local sel='.containers[0]'; [ "${INIT:-}" = 1 ] && sel='.initContainers[0]'; yq -r "select(.kind==\"$2\" and (.metadata.name|test(\"$3\"))).spec.template.spec | $sel.env[] | .name + \"=\" + (.value // (\"secret:\" + .valueFrom.secretKeyRef.name + \":\" + .valueFrom.secretKeyRef.key))" <<<"$1"; }
+has() { grep -qxF -- "$2" <<<"$1"; }
+prov="$(T --set providers.mode=none --set providers.aws.enabled=true --set-string providers.aws.accountId=111122223333 --set providers.aws.region=us-east-1 \
+  --set providers.eks.enabled=true --set-string providers.eks.accountId=111122223333 --set 'providers.eks.regions={us-west-2,eu-west-1}' \
+  --set providers.github.enabled=true --set providers.github.appId=12345 --set providers.github.privateKey.existingSecret=lg-gh \
+  --set githubLink.clientId=Iv1.abc --set githubLink.clientSecret.existingSecret=lg-ghlink)"
+w="$(E "$prov" Deployment '^rel-worker$')" a="$(E "$prov" Deployment '^rel-api$')" m="$(E "$prov" Job 'migrate')" di="$(INIT=1 E "$prov" Deployment '^rel-api$')"
+for want in LEASEGATE_PROVIDERS_AWS_ENABLED=true LEASEGATE_PROVIDERS_AWS_ACCOUNT_ID=111122223333 LEASEGATE_PROVIDERS_AWS_REGION=us-east-1 \
+  LEASEGATE_PROVIDERS_EKS_ENABLED=true LEASEGATE_PROVIDERS_EKS_ACCOUNT_ID=111122223333 LEASEGATE_PROVIDERS_EKS_REGIONS=us-west-2,eu-west-1 \
+  LEASEGATE_PROVIDERS_GITHUB_ENABLED=true LEASEGATE_PROVIDERS_GITHUB_APP_ID=12345 LEASEGATE_PROVIDERS_GITHUB_PRIVATE_KEY_FILE=/var/run/leasegate/github/private-key.pem; do
+  has "$w" "$want" || bad "worker lacks $want"
+done
+grep -q 'PROVIDERS_\(AWS\|EKS\|GITHUB\)' <<<"$m$di$a" && bad "provider env leaked to api, doctor or migrate"
+grep -q 'GITHUB_LINK' <<<"$m" && bad "githubLink env leaked to migrate"
+grep -q 'GITHUB_LINK' <<<"$w" && bad "githubLink env on the worker"
+has "$a" LEASEGATE_GITHUB_LINK_CLIENT_ID=Iv1.abc && has "$a" LEASEGATE_GITHUB_LINK_CLIENT_SECRET=secret:lg-ghlink:client-secret || bad "api lacks githubLink env"
+has "$di" LEASEGATE_GITHUB_LINK_CLIENT_ID=Iv1.abc || bad "doctor init (api pod) lacks githubLink env"
+[ "$(yq -r 'select(.kind=="Deployment" and .metadata.name=="rel-worker").spec.template.spec.volumes[]?.secret.secretName' <<<"$prov")" = lg-gh ] || bad "github key Secret not mounted on worker"
+[ "$(yq -r 'select(.kind=="Deployment" or .kind=="Job").spec.template.spec.volumes[]?.secret.secretName' <<<"$prov" | grep -cx lg-gh)" = 1 ] || bad "github key Secret mounted beyond the worker"
+for n in LEASEGATE_PROVIDERS_EKS_REGIONS LEASEGATE_PROVIDERS_GITHUB_PRIVATE_KEY_FILE LEASEGATE_OIDC_MODE LEASEGATE_DATABASE_APP_ROLE LEASEGATE_DATABASE_ALLOW_OWNER_ROLE LEASEGATE_SCOPES_FILE; do
+  if T --set tuning.$n=x >/dev/null 2>&1; then bad "tuning may override $n"; fi
+done
+if T --set providers.github.enabled=true >/dev/null 2>&1; then bad "github enabled without key Secret must fail"; fi
+# Service accounts: one per component, own annotations; IRSA role only on the worker; token automount stays off.
+sas="$(T --set 'serviceAccount.worker.annotations.eks\.amazonaws\.com/role-arn=arn:aws:iam::111122223333:role/lg-worker' --set serviceAccount.api.annotations.team=x --set frontend.mode=standalone)"
+[ "$(yq -r 'select(.kind=="ServiceAccount").metadata.name' <<<"$sas" | grep -v '^---$' | sort | tr '\n' ' ')" = "rel-api rel-migrate rel-web rel-worker " ] || bad "expected SAs rel-api rel-migrate rel-web rel-worker"
+[ "$(yq -r 'select(.kind=="ServiceAccount" and .metadata.name=="rel-worker").metadata.annotations."eks.amazonaws.com/role-arn"' <<<"$sas")" = arn:aws:iam::111122223333:role/lg-worker ] || bad "worker SA lacks IRSA annotation"
+[ "$(yq -r 'select(.kind=="ServiceAccount" and .metadata.name=="rel-api").metadata.annotations.team' <<<"$sas")" = x ] || bad "api SA annotations not rendered"
+[ "$(yq -r 'select(.kind=="ServiceAccount" and .metadata.name=="rel-worker").automountServiceAccountToken' <<<"$sas")" = false ] || bad "worker SA automount must stay false"
+for dep in api worker web; do
+  [ "$(yq -r "select(.kind==\"Deployment\" and .metadata.name==\"rel-$dep\").spec.template.spec | .serviceAccountName + \" \" + (.automountServiceAccountToken|tostring)" <<<"$sas")" = "rel-$dep false" ] || bad "rel-$dep serviceAccountName/automount"
+done
+[ "$(yq -r 'select(.kind=="Job").spec.template.spec.serviceAccountName' <<<"$sas")" = rel-migrate ] || bad "migrate Job SA"
+for comp in api migrate web; do
+  if T --set frontend.mode=standalone --set "serviceAccount.$comp.annotations.eks\.amazonaws\.com/role-arn=arn:aws:iam::111122223333:role/x" >/dev/null 2>&1; then bad "IRSA role-arn allowed on $comp SA"; fi
+done
+# Database roles (C1).
+db="$(T --set database.migrate.existingSecret=lg-db-owner --set database.migrate.urlKey=owner-url --set database.appRole=leasegate_app --set database.allowOwnerRole=true)"
+m="$(E "$db" Job migrate)" a="$(E "$db" Deployment '^rel-api$')" w="$(E "$db" Deployment '^rel-worker$')" di="$(INIT=1 E "$db" Deployment '^rel-api$')"
+has "$m" LEASEGATE_DATABASE_URL=secret:lg-db-owner:owner-url && has "$m" LEASEGATE_DATABASE_APP_ROLE=leasegate_app || bad "migrate Job lacks owner URL / app role"
+grep -q ALLOW_OWNER_ROLE <<<"$m" && bad "migrate Job must not get ALLOW_OWNER_ROLE"
+for x in "$a" "$w" "$di"; do
+  has "$x" LEASEGATE_DATABASE_URL=secret:lg-db:url || bad "serving pod does not use the app DB secret"
+  has "$x" LEASEGATE_DATABASE_ALLOW_OWNER_ROLE=true || bad "serving pod lacks ALLOW_OWNER_ROLE"
+  grep -q APP_ROLE <<<"$x" && bad "serving pod got APP_ROLE"
+done
+d0="$(E "$(T)" Job migrate)"; has "$d0" LEASEGATE_DATABASE_URL=secret:lg-db:url || bad "migrate default must reuse the app secret"
+grep -q 'APP_ROLE\|ALLOW_OWNER\|SCOPES' <<<"$d0$(E "$(T)" Deployment '^rel-api$')" && bad "role/scopes env present by default"
+# Scopes (C2): verbatim ConfigMap + mount on the migrate Job only, env only when non-empty.
+sc="$(T --set-json 'scopes=[{"provider":"eks","scope_key":"aws/111122223333/eks/us-east-1/dev-cluster","protect_tag_key":"leasegate-protect"}]')"
+[ "$(yq -r 'select(.kind=="ConfigMap" and .metadata.name=="rel-scopes").data."scopes.yaml"' <<<"$sc" | yq -r '.[0].scope_key')" = aws/111122223333/eks/us-east-1/dev-cluster ] || bad "scopes ConfigMap missing/not verbatim"
+has "$(E "$sc" Job migrate)" LEASEGATE_SCOPES_FILE=/etc/leasegate/scopes.yaml || bad "migrate lacks LEASEGATE_SCOPES_FILE"
+[ "$(yq -r 'select(.kind=="Job").spec.template.spec.volumes[]?.configMap.name' <<<"$sc")" = rel-scopes ] || bad "scopes ConfigMap not mounted on migrate"
+[ "$(yq -r 'select(.kind=="Job").spec.template.spec.containers[0].volumeMounts[]? | select(.name=="scopes") | .mountPath + (.readOnly|tostring)' <<<"$sc")" = "/etc/leasegate/scopes.yamltrue" ] || bad "scopes mount"
+grep -q SCOPES <<<"$(E "$sc" Deployment '^rel-worker$')$(E "$sc" Deployment '^rel-api$')" && bad "scopes env leaked to serving pods"
+[ -z "$(yq -r 'select(.kind=="ConfigMap").metadata.name' <<<"$(T)")" ] || bad "scopes ConfigMap rendered with empty scopes"
+# OIDC mode (C3).
+has "$(E "$(T)" Deployment '^rel-api$')" LEASEGATE_OIDC_MODE=dex || bad "default oidc mode is not dex"
+for dep in '^rel-api$' '^rel-worker$'; do has "$(E "$(T --set oidc.mode=google)" Deployment "$dep")" LEASEGATE_OIDC_MODE=google || bad "$dep lacks oidc google mode"; done
+if T --set oidc.mode=saml >/dev/null 2>&1; then bad "invalid oidc.mode accepted"; fi
+# requireHostedDomain: only rendered when set (null = mode default).
+grep -q REQUIRE_HOSTED_DOMAIN <<<"$(E "$(T)" Deployment '^rel-api$')" && bad "REQUIRE_HOSTED_DOMAIN rendered by default"
+has "$(E "$(T --set oidc.requireHostedDomain=false --set oidc.mode=google)" Deployment '^rel-worker$')" LEASEGATE_OIDC_REQUIRE_HOSTED_DOMAIN=false || bad "requireHostedDomain=false not rendered"
+has "$(E "$(T --set oidc.requireHostedDomain=true)" Deployment '^rel-api$')" LEASEGATE_OIDC_REQUIRE_HOSTED_DOMAIN=true || bad "requireHostedDomain=true not rendered"
+if T --set tuning.LEASEGATE_OIDC_REQUIRE_HOSTED_DOMAIN=true >/dev/null 2>&1; then bad "tuning may override LEASEGATE_OIDC_REQUIRE_HOSTED_DOMAIN"; fi
+# google mode: the (default dex-era) allowedConnectors must not be rendered; dex mode keeps it.
+grep -q ALLOWED_CONNECTORS <<<"$(E "$(T --set oidc.mode=google)" Deployment '^rel-api$')" && bad "google mode renders ALLOWED_CONNECTORS"
+has "$(E "$(T)" Deployment '^rel-api$')" LEASEGATE_AUTH_ALLOWED_CONNECTORS=google || bad "dex mode lost ALLOWED_CONNECTORS"
+# Metrics annotations: off by default, on request; port follows metrics.addr.
+[ -z "$(yq -r 'select(.kind=="Deployment").spec.template.metadata.annotations."prometheus.io/scrape"' <<<"$(T)" | grep -v '^---$\|^$\|null')" ] || bad "prometheus annotations on by default"
+pa="$(T --set metrics.prometheusAnnotations.enabled=true --set metrics.addr=:9191 --set podAnnotations.x=y)"
+for dep in rel-api rel-worker; do
+  [ "$(yq -r "select(.kind==\"Deployment\" and .metadata.name==\"$dep\").spec.template.metadata.annotations | .\"prometheus.io/scrape\" + .\"prometheus.io/port\" + .\"prometheus.io/path\" + .x" <<<"$pa")" = "true9191/metricsy" ] || bad "$dep prometheus annotations"
+  yq -r "select(.kind==\"Deployment\" and .metadata.name==\"$dep\").spec.template.spec.containers[0].ports[] | select(.name==\"metrics\") | .containerPort" <<<"$pa" | grep -qx 9191 || bad "$dep metrics containerPort does not follow metrics.addr"
+done
+[ "$(yq -r 'select(.kind=="NetworkPolicy").spec.ingress[]? | .ports[].port' <<<"$(T --set metrics.addr=:9191 --set-json 'networkPolicy.metricsFrom=[{"podSelector":{}}]')")" = 9191 ] || bad "NetworkPolicy metrics port does not follow metrics.addr"
+# migrate.mode (C4).
+aw="$(T --set migrate.mode=argocdWave --set frontend.mode=standalone)"
+[ "$(yq -r 'select(.kind=="Job").metadata.name' <<<"$aw")" != rel-migrate ] && [[ "$(yq -r 'select(.kind=="Job").metadata.name' <<<"$aw")" =~ ^rel-migrate-[0-9a-f]{8}$ ]] || bad "argocdWave Job name is not hash-suffixed"
+[ "$(yq -r 'select(.kind=="Job").metadata.name' <<<"$aw")" = "$(yq -r 'select(.kind=="Job").metadata.name' <<<"$(T --set migrate.mode=argocdWave --set frontend.mode=standalone)")" ] || bad "argocdWave Job name unstable"
+[ "$(yq -r 'select(.kind=="Job").metadata.name' <<<"$aw")" != "$(yq -r 'select(.kind=="Job").metadata.name' <<<"$(T --set migrate.mode=argocdWave --set frontend.mode=standalone --set image.tag=9.9.9)")" ] || bad "argocdWave Job name ignores image"
+grep -q 'helm.sh/hook' <<<"$aw" && bad "argocdWave renders helm hooks"
+[ "$(yq -r 'select(.kind=="Job").spec.ttlSecondsAfterFinished' <<<"$aw")" = null ] || bad "argocdWave Job has a TTL"
+[ "$(yq -r 'select(.kind=="Job").metadata.annotations."argocd.argoproj.io/sync-wave"' <<<"$aw")" = 1 ] || bad "Job wave"
+[ "$(yq -r 'select(.kind=="ServiceAccount" and .metadata.name=="rel-migrate").metadata.annotations."argocd.argoproj.io/sync-wave"' <<<"$aw")" = 0 ] || bad "migrate SA wave"
+for dep in api worker web; do [ "$(yq -r "select(.kind==\"Deployment\" and .metadata.name==\"rel-$dep\").metadata.annotations.\"argocd.argoproj.io/sync-wave\"" <<<"$aw")" = 2 ] || bad "$dep Deployment wave"; done
+[ "$(yq -r 'select(.kind=="ConfigMap").metadata.annotations."argocd.argoproj.io/sync-wave"' <<<"$(T --set migrate.mode=argocdWave --set-json 'scopes=[{"a":1}]')")" = 0 ] || bad "scopes ConfigMap wave"
+yq -r 'select(.kind=="ConfigMap").metadata.annotations."helm.sh/hook"' <<<"$sc" | grep -q pre-install || bad "helmHook scopes ConfigMap must be a pre-install hook"
+[ "$(yq -r 'select(.kind=="Job").metadata.name' <<<"$(T)")" = rel-migrate ] || bad "helmHook Job name changed"
+grep -q 'argocd.argoproj.io' <<<"$(T)" && bad "argocd annotations rendered by default in helmHook mode"
+ah="$(T --set migrate.argocdHookAnnotations=true)"
+[ "$(yq -r 'select(.kind=="Job").metadata.annotations."argocd.argoproj.io/hook"' <<<"$ah")" = PreSync ] || bad "argocdHookAnnotations: hook PreSync"
+yq -r 'select(.kind=="Job").metadata.annotations."argocd.argoproj.io/hook-delete-policy"' <<<"$ah" | grep -q BeforeHookCreation || bad "argocdHookAnnotations: delete policy"
+if T --set migrate.mode=bogus >/dev/null 2>&1; then bad "invalid migrate.mode accepted"; fi
+# The shipped EKS/ArgoCD example must render (and carry IRSA only on the worker).
+ex="$(helm template leasegate $c -f deploy/examples/eks-argocd/values.yaml)" || bad "eks-argocd example does not render"
+[ "$(yq -r 'select(.kind=="ServiceAccount" and .metadata.annotations."eks.amazonaws.com/role-arn" != null).metadata.name' <<<"$ex" | grep -v '^---$')" = leasegate-worker ] || bad "eks-argocd example: IRSA not on worker only"
 exit $fail
