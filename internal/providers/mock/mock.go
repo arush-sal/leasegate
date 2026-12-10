@@ -56,6 +56,10 @@ type Provider struct {
 	// AfterPreflight runs after Preflight returned its evidence (an
 	// out-of-band write between preflight and Apply).
 	AfterPreflight func()
+	// AfterInspect runs once Inspect has taken its observation, before it
+	// returns (and before any Delay): a deterministic stand-in for sleeping
+	// to hold a caller inside its read.
+	AfterInspect func()
 
 	path string
 	mu   sync.Mutex
@@ -190,6 +194,9 @@ func (p *Provider) Inspect(_ context.Context, t providers.Target) (o providers.O
 		delay = time.Duration(s.Delay["Inspect"])
 		return nil
 	})
+	if err == nil && p.AfterInspect != nil {
+		p.AfterInspect()
+	}
 	time.Sleep(delay)
 	return
 }
