@@ -151,6 +151,26 @@ Tagging a whole cluster or account with the protect tag is a valid way to make i
 `protected_by_design: true` in the scopes file (or admin API) to silence the warning and keep the gauge at 0; doctor
 still fails if the scope has requestable catalog entries. See [IaC coexistence](#iac-coexistence) below.
 
+## Approver groups (policy data)
+
+The policy bundle names no approver group; without one every request is denied (`no approver group configured`) and
+`leasegate doctor` (the api init container) fails in production and staging. Set `policy.data` and list the same groups
+in `auth.approverGroups`:
+
+```yaml
+auth:
+  approverGroups: [platform-leads@example.com, k8s-leads@example.com]
+policy:
+  data:
+    approver_groups: ["group:platform-leads@example.com"]
+    approver_groups_by_scope:
+      aws/111122223333/eks/<region>/prod-cluster: ["group:k8s-leads@example.com"]
+```
+
+The chart renders it into the ConfigMap `<release>-policy-data`, mounts it read-only on api and worker and sets
+`LEASEGATE_POLICY_DATA_FILE`; a change rolls both Deployments (`checksum/policy-data`). Precedence, validation and the
+effective policy digest are described in [Policy](../policy/#policy-data-who-may-approve).
+
 ## OIDC: Dex or direct Google
 
 Both are first-class. `oidc.mode: dex` (env `LEASEGATE_OIDC_MODE=dex`) is the default. For direct Google sign-in, set
