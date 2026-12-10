@@ -95,7 +95,8 @@ func TestDatabaseRoles(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, err = c.Exec(ctx, "GRANT ALL ON ALL TABLES IN SCHEMA public TO "+app+"; GRANT CREATE ON SCHEMA public TO "+app)
+			_, err = c.Exec(ctx, "GRANT ALL ON ALL TABLES IN SCHEMA public TO "+app+"; GRANT CREATE ON SCHEMA public TO "+app+
+				"; GRANT CREATE ON DATABASE "+strings.TrimPrefix(mustURL(t, ownerDSN).Path, "/")+" TO "+app)
 			_ = c.Close(ctx)
 			if err != nil {
 				t.Fatal(err)
@@ -178,6 +179,7 @@ func TestDatabaseRoles(t *testing.T) {
 		`ALTER TABLE outbox ADD COLUMN x int`,
 		`DROP TABLE audit_events`,
 		`CREATE TABLE sneaky (id int)`,
+		`CREATE SCHEMA sneaky`,
 	} {
 		_, err := pool.Exec(ctx, s)
 		if err == nil || (!strings.Contains(err.Error(), "permission denied") && !strings.Contains(err.Error(), "must be owner")) {
@@ -250,4 +252,51 @@ func pgxscan(ctx context.Context, pool *pgxpool.Pool, out *[]string, sql string)
 	}
 	*out, err = pgx.CollectRows(rows, pgx.RowTo[string])
 	return err
+}
+
+func mustURL(t *testing.T, dsn string) *url.URL {
+	t.Helper()
+	u, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u
+}
+
+// An app role that owns the LeaseGate schema (or the database) could DROP SCHEMA ... CASCADE and destroy the
+// audit chain without owning a table: migrate refuses it and doctor fails in production.
+func TestSchemaOwnerAsAppRole(t *testing.T) {
+	ownerDSN, appDSN, app := twoRoles(t)
+	devEnv(t, ownerDSN, "http://127.0.0.1:1")
+	if code, out := runCmd("migrate"); code != 0 {
+		t.Fatalf("migrate: %q", out)
+	}
+	ctx := context.Background()
+	su := mustURL(t, os.Getenv(pgtest.EnvDSN))
+	su.Path = mustURL(t, ownerDSN).Path
+	c, err := pgx.Connect(ctx, su.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.Exec(ctx, "ALTER SCHEMA public OWNER TO "+app)
+	_ = c.Close(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LEASEGATE_DATABASE_APP_ROLE", app)
+	if code, out := runCmd("migrate"); code == 0 || !strings.Contains(out, "schema public") {
+		t.Fatalf("migrate with schema owner as app role: %d %q", code, out)
+	}
+	prodEnv(t, appDSN)
+	t.Setenv("LEASEGATE_DATABASE_ALLOW_OWNER_ROLE", "false")
+	_, out := runCmd("doctor")
+	for l := range strings.Lines(out) {
+		if strings.Contains(l, "database-role") {
+			if !strings.HasPrefix(l, "FAIL") || !strings.Contains(l, "schema public") {
+				t.Fatalf("doctor: %s", l)
+			}
+			return
+		}
+	}
+	t.Fatalf("no database-role line:\n%s", out)
 }

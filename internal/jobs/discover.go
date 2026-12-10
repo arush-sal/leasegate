@@ -53,6 +53,15 @@ func (w *Worker) discoverScope(ctx context.Context, s db.ApprovedProviderScope) 
 	}
 	now := w.now()
 	return w.Store.InTx(ctx, func(ctx context.Context, _ pgx.Tx, q *db.Queries) error {
+		// The selector may have changed while the provider was read (the change marks evidence stale under
+		// the same row lock): never write evidence computed with the old one.
+		cur, err := q.ScopeByKeyForUpdate(ctx, db.ScopeByKeyForUpdateParams{Provider: s.Provider, ScopeKey: s.ScopeKey})
+		if err != nil {
+			return err
+		}
+		if cur.ProtectTagKey == nil || cur.ProtectTagValue == nil || *cur.ProtectTagKey != *s.ProtectTagKey || *cur.ProtectTagValue != *s.ProtectTagValue {
+			return errors.New("the scope's protect tag changed during discovery; evidence discarded, the next discovery recomputes it")
+		}
 		for _, r := range rs {
 			parents := r.ParentKeys
 			if parents == nil {

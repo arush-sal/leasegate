@@ -16,3 +16,10 @@ FROM approved_provider_scopes s
 LEFT JOIN protected_resources p ON p.key = s.scope_key
 WHERE s.provider = 'eks' AND s.status = 'approved'
 ORDER BY s.scope_key;
+
+-- name: StaleScopeEvidence :execrows
+-- A protect-tag change makes every observation discovered under the scope with the old selector stale:
+-- observed_at goes back to the epoch so the guard fails closed (EVIDENCE_STALE) until the next discovery.
+UPDATE protected_resources p SET observed_at = 'epoch', updated_at = now()
+FROM resources r
+WHERE r.id = p.resource_id AND r.provider = @provider AND r.metadata->>'scope' = @scope_key::text;

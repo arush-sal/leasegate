@@ -86,6 +86,27 @@ func (q *Queries) ScopeByKeyForUpdate(ctx context.Context, arg ScopeByKeyForUpda
 	return i, err
 }
 
+const staleScopeEvidence = `-- name: StaleScopeEvidence :execrows
+UPDATE protected_resources p SET observed_at = 'epoch', updated_at = now()
+FROM resources r
+WHERE r.id = p.resource_id AND r.provider = $1 AND r.metadata->>'scope' = $2::text
+`
+
+type StaleScopeEvidenceParams struct {
+	Provider string
+	ScopeKey string
+}
+
+// A protect-tag change makes every observation discovered under the scope with the old selector stale:
+// observed_at goes back to the epoch so the guard fails closed (EVIDENCE_STALE) until the next discovery.
+func (q *Queries) StaleScopeEvidence(ctx context.Context, arg StaleScopeEvidenceParams) (int64, error) {
+	result, err := q.db.Exec(ctx, staleScopeEvidence, arg.Provider, arg.ScopeKey)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const updateApprovedScopeFromFile = `-- name: UpdateApprovedScopeFromFile :one
 UPDATE approved_provider_scopes SET protect_tag_key = $1, protect_tag_value = $2,
   allowed_catalogs = $3, eks_config = $4, github_config = $5, protected_by_design = $6, updated_at = now()
