@@ -46,6 +46,12 @@ func migrate(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 	}
+	if sub == "up" {
+		if err := applyScopesFile(ctx, cfg.ScopesFile, st.Pool, stdout); err != nil {
+			fmt.Fprintf(stderr, "leasegate migrate: %v\n", err)
+			return 1
+		}
+	}
 	s, err := jobs.Status(ctx, st.Pool)
 	if err != nil {
 		fmt.Fprintf(stderr, "leasegate migrate: %v\n", err)
