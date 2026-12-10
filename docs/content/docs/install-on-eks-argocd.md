@@ -4,7 +4,7 @@ weight: 10
 ---
 
 A reference deployment: one LeaseGate in namespace `leasegate` on an EKS cluster, deployed by ArgoCD from the OCI Helm
-chart (`oci://ghcr.io/arush-sal/charts/leasegate`), managing EKS clusters in several regions of one AWS account and one
+chart (`oci://ghcr.io/arush-sal/charts/leasegate`), managing EKS clusters in one or more regions of an AWS account and a
 GitHub organization. Read [Install on Kubernetes]({{< relref "install-on-kubernetes.md" >}}) first for the chart basics.
 Working example files live in `deploy/examples/eks-argocd/` (Application, values, NetworkPolicy egress).
 
@@ -87,26 +87,28 @@ The list is rendered into a ConfigMap and `leasegate migrate` upserts each scope
 API would (same validation, audited with the file's sha256). Scopes not in the file are left alone (nothing is deleted);
 unchanged scopes cause no write and no audit event.
 
-**Use a dedicated protect tag, not `Managed-By`.** The guard re-reads cluster tags before every EKS write and denies the
-grant when the cluster carries the scope's protect tag. If Terraform `default_tags` puts `Managed-By=terraform` on every
-cluster, using that as the protect tag would deny every EKS grant. A scope whose protect tag key is `Managed-By`
-(case-insensitive) is rejected unless the scope sets `allow_terraform_tag_as_protect: true`. Choose a key such as
-`leasegate:protect` that Terraform does not apply globally, and tag only what must stay untouchable. See
-[Terraform coexistence](#terraform-coexistence) below.
+**Pick a protect tag your IaC does not put on parent resources.** The guard re-reads the cluster's tags before every EKS
+write and denies the grant when the cluster carries the scope's protect tag. If your IaC applies a tag to every resource
+(for example provider-level default tags) and you choose that tag as the protect tag, every grant in that scope is denied.
+Use a dedicated key such as `leasegate:protect` and tag only what must stay untouchable. LeaseGate detects the mistake:
+`leasegate doctor` fails in production (warns elsewhere) listing the affected scopes, and the worker logs a warning and sets
+the `leasegate_scope_parent_protected` gauge. See [IaC coexistence](#iac-coexistence) below.
 
-## Google OIDC (no Dex)
+## OIDC: Dex or direct Google
 
-Set `oidc.mode: google` (env `LEASEGATE_OIDC_MODE=google`; default `dex`). The existing `dex.issuer`, `dex.clientId` and
-`dex.clientSecret` values remain the OIDC client configuration; in google mode the issuer must be
-`https://accounts.google.com` or configuration validation fails.
+Both are first-class. `oidc.mode: dex` (env `LEASEGATE_OIDC_MODE=dex`) is the default. For direct Google sign-in, set
+`oidc.mode: google` (`LEASEGATE_OIDC_MODE=google`). The existing `dex.issuer`, `dex.clientId` and `dex.clientSecret`
+values remain the OIDC client configuration in both modes; in google mode the issuer must be `https://accounts.google.com`
+or configuration validation fails.
 
 Rules in google mode:
 
 - The identity key is issuer plus Google's immutable `sub`; `email_verified` must be true.
-- A token with an `hd` (Workspace domain) claim must have `hd` in `auth.allowedDomains`.
-- A token without `hd` (consumer or vendor account) is admitted only if its email is listed exactly in `auth.allowedUsers`
-  (case-insensitive).
-- A token whose email domain is allowed but whose `hd` does not match is rejected: there is no email-suffix trust.
+- The hosted-domain (`hd`) check is optional: `oidc.requireHostedDomain` (env `LEASEGATE_OIDC_REQUIRE_HOSTED_DOMAIN`),
+  default true in google mode and false otherwise. When enabled: a token with `hd` must have it in `auth.allowedDomains`;
+  a token without `hd` (consumer account, external user or contractor) is admitted only if its email is listed exactly in
+  `auth.allowedUsers` (case-insensitive); an allowed email domain without a matching `hd` is rejected (no email-suffix
+  trust). When disabled, the normal domain and email checks apply (`email_verified` is still required).
 - `AllowedConnectors` must be empty (Dex connectors do not exist here).
 - Groups still come from the Google Directory API.
 
@@ -136,12 +138,12 @@ Endpoints the pods need, by component:
 | api | `accounts.google.com`, `oauth2.googleapis.com`, `www.googleapis.com` | OIDC login (google mode) |
 | api, worker | `admin.googleapis.com` | Directory API group lookup |
 | worker | `iam.amazonaws.com` (IAM is global) | IAM provider |
-| worker | `sts.us-east-1.amazonaws.com`, `sts.ap-southeast-2.amazonaws.com` (STS regional endpoints, one per region you use) | Credential exchange and identity checks |
-| worker | `eks.us-east-1.amazonaws.com`, `eks.ap-southeast-2.amazonaws.com` | EKS access entries |
+| worker | `sts.<region>.amazonaws.com` (STS regional endpoint, one per region you use) | Credential exchange and identity checks |
+| worker | `eks.<region>.amazonaws.com` (one per region you manage) | EKS access entries |
 | worker, api | `api.github.com` | GitHub provider and identity link |
 | both | cluster DNS (UDP and TCP 53) | Name resolution |
 
-Adjust the regions to those you manage. A ready example is `deploy/examples/eks-argocd/`.
+Use the regions you actually manage. A ready example is `deploy/examples/eks-argocd/`.
 
 ## Prometheus scraping without the operator
 
@@ -151,26 +153,38 @@ to the pods. With the NetworkPolicy on, allow your Prometheus pods through `netw
 the operator, load the plain rules file `deploy/prometheus/rules.yaml` into Prometheus (`rule_files`); `PodMonitor` and
 `PrometheusRule` stay optional (`metrics.podMonitor.enabled`, `metrics.prometheusRule.enabled`).
 
-## Terraform coexistence
+## IaC coexistence
 
-LeaseGate coexists with Terraform that manages the same AWS account. The model is described in
-[Ownership evidence](https://github.com/arush-sal/leasegate/blob/master/docs/terraform-ownership.md); this section
-is the practical checklist.
+LeaseGate coexists with infrastructure-as-code (Terraform, OpenTofu, CloudFormation, Pulumi) that manages the same
+account. The model is described in
+[Ownership evidence](https://github.com/arush-sal/leasegate/blob/master/docs/terraform-ownership.md); this is the checklist.
 
-- **Tag namespace.** LeaseGate tags use the stable prefix `leasegate:` (`leasegate:owner`, `leasegate:operation-id`) and
-  are put only on objects LeaseGate creates: its broker policies and the EKS access entries it creates. It never tags IAM
-  users or roles. Configure the AWS provider with `ignore_tags { key_prefixes = ["leasegate:"] }` so Terraform does not
-  try to remove them.
-- **Exclusive resources.** Resources that own a complete set remove anything else on the next apply, including LeaseGate
-  grants: `aws_iam_user_policy_attachments_exclusive`, `aws_iam_policy_attachment`, `aws_iam_group_membership`. Either do not
-  use them for principals LeaseGate grants to, or add `lifecycle { ignore_changes = [users] }`. The
-  `aws_iam_group_membership` with `ignore_changes = [users]` is the safe form.
-- **EKS access entries.** LeaseGate never writes an access entry created by Terraform unless an admin selected it
-  `MANAGEABLE` and it carries no protect tag. If the principal already has the same-scope association the request ends
-  `ALREADY_HAS_ACCESS` with no write; a different scope is a conflict.
-- **Migrating vendor access from Terraform to LeaseGate.** Destroy the Terraform-managed access entries first, then grant
-  through LeaseGate. Otherwise LeaseGate's entry exists and Terraform's next apply fails with `ResourceInUse`.
-- **Protect tag.** It must not be a tag Terraform puts on clusters via `default_tags` (see Declarative scopes).
+- **Tag namespace.** LeaseGate tags use the stable prefix `leasegate:` (`leasegate:owner`, `leasegate:operation-id`) and are
+  put only on objects LeaseGate creates: its broker policies and the EKS access entries it creates. It never tags IAM users
+  or roles. Terraform: set `ignore_tags { key_prefixes = ["leasegate:"] }` on the AWS provider. Pulumi: use `ignoreChanges`
+  on `tags` or a tag transformation that preserves `leasegate:` keys. CloudFormation: tag drift appears in drift detection;
+  do not manage these objects in a stack.
+- **Exclusive or authoritative resources.** Anything that owns a complete set reverts out-of-band changes, including
+  LeaseGate grants. Terraform: `aws_iam_user_policy_attachments_exclusive`, `aws_iam_policy_attachment` and
+  `aws_iam_group_membership` strip LeaseGate grants unless `lifecycle { ignore_changes = [users] }` (the
+  `aws_iam_group_membership` plus `ignore_changes = [users]` pattern is the safe form). Pulumi: the same resources need
+  `ignoreChanges`. CloudFormation: stack updates and drift remediation can revert out-of-band membership or attachments, so
+  do not manage the same group membership or policy attachments in the stack.
+- **EKS access entries.** LeaseGate never writes an entry your IaC created unless an admin selected it `MANAGEABLE` and it
+  carries no protect tag. If the principal already has the same-scope association the request ends `ALREADY_HAS_ACCESS`
+  with no write; a different scope is a conflict.
+- **Protect tag.** Not one your IaC puts on parent resources (see Declarative scopes).
+
+### Moving an edge from IaC to LeaseGate
+
+For each edge you want LeaseGate to own: remove it from IaC and apply, then grant it through LeaseGate. The order matters
+because of how each edge type fails otherwise:
+
+| Edge type | Why remove from IaC first |
+| --- | --- |
+| EKS access entry / association | If LeaseGate creates the entry while IaC still declares it, the IaC's next apply fails (`ResourceInUse` / already exists), or if IaC owns the entry LeaseGate refuses to write it. |
+| IAM group membership | An authoritative membership resource reverts to its declared members on the next apply and silently removes the LeaseGate-added user (or removes the user you just granted). |
+| IAM user managed-policy attachment | An exclusive attachment resource detaches anything not declared, so a LeaseGate grant is removed at the next apply, and re-adding it in IaC would later conflict with expiry. |
 
 ## Verifying
 

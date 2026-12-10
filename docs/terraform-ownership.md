@@ -79,21 +79,25 @@ selected (or tagged-protected through their attachment's other parents).
 | EKS tags are local to the cluster resource | Tag the cluster or the access entry; associations derive from them |
 | The access entry may not exist before a grant (the broker creates it), so it cannot be a canonical parent | Before any write the worker checks a present entry: STANDARD only; a broker-created entry (owner tag naming one of our EKS APPLY operations) must not carry the protect tag or be EXCLUDED; any other entry must be discovered, admin-selected MANAGEABLE, untagged and fresh. Revocation and entry deletion refuse a protect-tagged or EXCLUDED entry (ADR-0017) |
 
-## 5a. Coexisting with Terraform in the same account
+## 5a. Coexisting with IaC in the same account
+
+Terraform-specific advice is labelled; CloudFormation and Pulumi have the same concerns (see
+`docs/content/docs/install-on-eks-argocd.md`, "IaC coexistence").
 
 - LeaseGate tag keys use the stable prefix `leasegate:` (`leasegate:owner`, `leasegate:operation-id`), written only to objects
-  LeaseGate creates (broker policies, EKS access entries it creates). IAM users and roles are never tagged. Use provider-level
-  `ignore_tags { key_prefixes = ["leasegate:"] }`.
-- Exclusive resources (`aws_iam_user_policy_attachments_exclusive`, `aws_iam_policy_attachment`, `aws_iam_group_membership`)
-  strip LeaseGate grants on the next apply unless `lifecycle { ignore_changes = [users] }`; `aws_iam_group_membership` with
-  `ignore_changes = [users]` is the safe form.
-- A Terraform-created EKS access entry is never written unless admin-selected `MANAGEABLE` and untagged (`eksCheck`); the same
+  LeaseGate creates (broker policies, EKS access entries it creates). IAM users and roles are never tagged. Terraform:
+  `ignore_tags { key_prefixes = ["leasegate:"] }` on the AWS provider. Pulumi: `ignoreChanges` / tag transformations.
+- Exclusive resources revert LeaseGate grants. Terraform: `aws_iam_user_policy_attachments_exclusive`,
+  `aws_iam_policy_attachment`, `aws_iam_group_membership` unless `lifecycle { ignore_changes = [users] }` (membership plus
+  `ignore_changes = [users]` is the safe form). CloudFormation: drift detection and stack updates can revert out-of-band
+  changes; do not manage the same membership or attachments in the stack. Pulumi: `ignoreChanges`.
+- An IaC-created EKS access entry is never written unless admin-selected `MANAGEABLE` and untagged (`eksCheck`); the same
   scope already associated yields `ALREADY_HAS_ACCESS` with no write.
-- Migrating vendor access entries to LeaseGate: destroy the Terraform entries first, then grant through LeaseGate, else
-  Terraform hits `ResourceInUse` on its next apply.
-- The protect tag must not be one Terraform puts on clusters (for example `Managed-By` via `default_tags`): the fresh
-  protect check reads cluster tags, so every EKS grant would be denied. Declarative scopes reject `Managed-By` unless
-  `allow_terraform_tag_as_protect: true`.
+- Moving an edge (EKS access entry/association, IAM group membership, IAM user managed-policy attachment) to LeaseGate:
+  remove it from IaC and apply first, then grant through LeaseGate; otherwise IaC conflicts (`ResourceInUse`) or reverts the grant.
+- Pick a protect tag your IaC does not put on parent resources (for example the cluster). If it is present on a parent,
+  every grant in that scope is denied; `leasegate doctor` fails in production, and the worker warns and sets
+  `leasegate_scope_parent_protected`.
 
 ## 6. Open questions for the owner
 
