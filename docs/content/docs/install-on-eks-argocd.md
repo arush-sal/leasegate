@@ -42,7 +42,9 @@ serviceAccount:
       eks.amazonaws.com/role-arn: arn:aws:iam::<ACCOUNT_ID>:role/leasegate-worker
 ```
 
-<!-- TODO(phase-a): confirm exact values keys for per-component ServiceAccount annotations in the final chart -->
+Each component has its own ServiceAccount (`serviceAccount.api`, `serviceAccount.worker`, `serviceAccount.web`,
+`serviceAccount.migrate`, each with `name` and `annotations`). Rendering fails if `eks.amazonaws.com/role-arn` is set on
+any ServiceAccount other than the worker's.
 
 The chart sets `automountServiceAccountToken: false`, but the EKS pod-identity webhook injects the projected
 web-identity token into any pod whose ServiceAccount carries the annotation, regardless of that setting. So an annotation
@@ -70,7 +72,27 @@ SELECT/INSERT/UPDATE/DELETE on mutable tables, SELECT and INSERT only on append-
 usage, and default privileges for future tables. In `production` `leasegate doctor` fails if the connected role owns any
 LeaseGate table.
 
-<!-- TODO(phase-a): paste the SQL to create the owner and app roles (CloudNativePG managed roles / RDS) once the dbroles workstream finalises it -->
+Create the two roles once, as a superuser (CloudNativePG: `postgres`; RDS: the master user):
+
+```sql
+CREATE ROLE leasegate_owner LOGIN PASSWORD '<owner-password>';
+CREATE ROLE leasegate_app   LOGIN PASSWORD '<app-password>';
+-- RDS (PostgreSQL 16+): the master user must be able to SET ROLE to the owner to create its database.
+GRANT leasegate_owner TO CURRENT_USER;
+CREATE DATABASE leasegate OWNER leasegate_owner;
+-- PostgreSQL 15+: the public schema belongs to pg_database_owner, so only the owner can create tables.
+-- PostgreSQL 14 or older, connected to leasegate:
+--   ALTER SCHEMA public OWNER TO leasegate_owner; REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+-- Never make leasegate_app a superuser, rds_superuser or a member of leasegate_owner.
+```
+
+On CloudNativePG you can declare the same thing: `bootstrap.initdb: {database: leasegate, owner: leasegate_owner,
+secret: {name: leasegate-owner}}` plus `managed.roles: [{name: leasegate_app, ensure: present, login: true,
+passwordSecret: {name: leasegate-app}}]`.
+
+Then point `database.migrate.existingSecret` at the owner URL, `database.existingSecret` at the `leasegate_app` URL and
+set `database.appRole: leasegate_app`. `leasegate migrate` refuses an app role that is a superuser, owns tables or is a
+member of the owner role.
 
 ## Declarative scopes
 
@@ -81,7 +103,33 @@ hand through the admin API:
 scopes: []   # see deploy/examples/eks-argocd/ for a full example
 ```
 
-<!-- TODO(phase-a): document the final scope entry schema (fields, example for an EKS cluster) from the a-scopes workstream -->
+Each entry (unknown fields are rejected):
+
+```yaml
+scopes:
+  - provider: aws                      # aws | eks | github
+    scope_key: "111122223333"          # aws: 12-digit account id
+    protect_tag_key: example-protect   # pick a tag your IaC does not put on parent resources
+    protect_tag_value: "true"
+  - provider: eks
+    scope_key: aws/111122223333/eks/<region>/example-cluster
+    protect_tag_key: example-protect
+    protect_tag_value: "true"
+    eks:
+      allowed_policy_arns: [arn:aws:eks::aws:cluster-access-policy/AmazonEKSViewPolicy]
+      allowed_namespaces: [dev]
+      allow_cluster_scope: false
+  - provider: github
+    scope_key: github/<numeric-org-id>
+    installation_id: "<app-installation-id>"
+    protect_tag_key: example-protect
+    protect_tag_value: "true"
+    github:
+      allowed_permissions: [read, write]
+```
+
+Optional per entry: `allowed_catalogs` and `protected_by_design: true` (see below). The full field reference is the
+package documentation of `internal/scopes`.
 
 The list is rendered into a ConfigMap and `leasegate migrate` upserts each scope exactly as the admin "register scope"
 API would (same validation, audited with the file's sha256). Scopes not in the file are left alone (nothing is deleted);
@@ -117,7 +165,20 @@ Rules in google mode:
 - `AllowedConnectors` must be empty (Dex connectors do not exist here).
 - Groups still come from the Google Directory API.
 
-<!-- TODO(phase-a): Google Cloud console steps (OAuth consent screen, client type, authorized redirect URI) and the exact callback path -->
+Google Cloud console:
+
+1. APIs & Services -> OAuth consent screen: Internal (Workspace users only) or External (if external users with
+   other Google accounts must log in). Scopes `openid`, `email`, `profile`.
+2. Credentials -> Create credentials -> OAuth client ID, type "Web application".
+3. Authorized redirect URI: `<publicUrl>/auth/callback` (exact https match). No JavaScript origins are needed: the
+   code exchange happens server-side with PKCE.
+4. Store the client secret in a Kubernetes Secret and reference it from `dex.clientSecret` (the chart's OIDC client
+   settings are used in both modes); set `dex.issuer: https://accounts.google.com`, `dex.clientId` and `dex.redirectUrl: <publicUrl>/auth/callback`.
+
+Equivalent environment: `LEASEGATE_OIDC_MODE=google`, `LEASEGATE_OIDC_ISSUER=https://accounts.google.com`,
+`LEASEGATE_OIDC_REDIRECT_URL=<publicUrl>/auth/callback`, `LEASEGATE_AUTH_ALLOWED_DOMAINS` (Workspace `hd` values),
+`LEASEGATE_AUTH_ALLOWED_USERS` (exact emails; external users without `hd` go here). Leave
+`LEASEGATE_AUTH_ALLOWED_CONNECTORS` unset.
 
 ## Slack
 
