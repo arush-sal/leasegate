@@ -15,6 +15,7 @@ func TestEnabledProviders(t *testing.T) {
 	none := aws
 	none.Providers.Mode = config.ProvidersNone
 	none.Providers.Github.Enabled = true
+	none.Providers.EKS.Enabled = true
 	fake := config.Config{}
 	fake.Providers.Mode = config.ProvidersFake
 	for name, c := range map[string]struct {
@@ -23,7 +24,7 @@ func TestEnabledProviders(t *testing.T) {
 	}{
 		"nothing":     {config.Config{}, []string{}},
 		"mock only":   {mock, []string{"mock"}},
-		"real, none":  {none, []string{"aws", "github"}},
+		"real, none":  {none, []string{"aws", "eks", "github"}},
 		"fake covers": {fake, []string{"mock", "aws", "eks", "github"}},
 	} {
 		if got := enabledProviders(c.cfg); !reflect.DeepEqual(got, c.want) {

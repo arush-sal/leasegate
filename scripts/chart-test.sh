@@ -32,7 +32,7 @@ for mode in embedded standalone; do
       LEASEGATE_DIRECTORY_SERVICE_ACCOUNT_FILE=/var/run/leasegate/directory/service-account.json LEASEGATE_JOBS_GRACE=10m; do
       grep -qxF "$want" <<<"$e" || bad "$mode: $w lacks env $want"
     done
-    grep -q 'LEASEGATE_DEX_\|PROVIDERS_MODE\|INSECURE_DEV\|DIRECTORY_STATIC' <<<"$e" && bad "$mode: $w sets a stale or dev-only env"
+    grep -q 'LEASEGATE_DEX_\|INSECURE_DEV\|DIRECTORY_STATIC' <<<"$e" && bad "$mode: $w sets a stale or dev-only env"
   done
   [ "$(yq -r 'select(.kind=="Deployment" or .kind=="Job").spec.template.spec.volumes[]?.secret.secretName' <<<"$full" | grep -cx lg-sa)" = 3 ] \
     || bad "$mode: service-account Secret not mounted on api, worker and migrate"
@@ -85,7 +85,19 @@ for want in LEASEGATE_PROVIDERS_AWS_ENABLED=true LEASEGATE_PROVIDERS_AWS_ACCOUNT
   LEASEGATE_PROVIDERS_GITHUB_ENABLED=true LEASEGATE_PROVIDERS_GITHUB_APP_ID=12345 LEASEGATE_PROVIDERS_GITHUB_PRIVATE_KEY_FILE=/var/run/leasegate/github/private-key.pem; do
   has "$w" "$want" || bad "worker lacks $want"
 done
-grep -q 'PROVIDERS_\(AWS\|EKS\|GITHUB\)' <<<"$m$di$a" && bad "provider env leaked to api, doctor or migrate"
+grep -q 'PROVIDERS_\(AWS\|EKS\|GITHUB\)' <<<"$m" && bad "provider env leaked to migrate"
+for ae in "$a" "$di"; do # api and its doctor init: non-secret flags only (so /me lists the providers), never key/credentials
+  for want in LEASEGATE_PROVIDERS_AWS_ENABLED=true LEASEGATE_PROVIDERS_AWS_ACCOUNT_ID=111122223333 LEASEGATE_PROVIDERS_AWS_REGION=us-east-1 \
+    LEASEGATE_PROVIDERS_EKS_ENABLED=true LEASEGATE_PROVIDERS_EKS_REGIONS=us-west-2,eu-west-1 LEASEGATE_PROVIDERS_GITHUB_ENABLED=true LEASEGATE_PROVIDERS_MODE=none; do
+    has "$ae" "$want" || bad "api/doctor lacks $want"
+  done
+  grep -q 'PRIVATE_KEY\|ENDPOINT' <<<"$ae" && bad "github key or endpoint env on api/doctor"
+done
+# providers.mode: always explicit; mock/fake refused with a real provider unless allowMockWithReal.
+has "$(E "$(T)" Deployment '^rel-api$')" LEASEGATE_PROVIDERS_MODE=none || bad "default providers.mode not rendered as none"
+has "$(E "$(T --set env=staging --set providers.mode=mock)" Deployment '^rel-worker$')" LEASEGATE_PROVIDERS_MODE=mock || bad "mock mode not rendered"
+if T --set env=staging --set providers.mode=mock --set providers.aws.enabled=true --set-string providers.aws.accountId=111122223333 --set providers.aws.region=us-east-1 >/dev/null 2>&1; then bad "mock with a real provider must fail"; fi
+T --set env=staging --set providers.mode=mock --set providers.allowMockWithReal=true --set providers.aws.enabled=true --set-string providers.aws.accountId=111122223333 --set providers.aws.region=us-east-1 >/dev/null 2>&1 || bad "allowMockWithReal should permit mock with a real provider"
 grep -q 'GITHUB_LINK' <<<"$m" && bad "githubLink env leaked to migrate"
 grep -q 'GITHUB_LINK' <<<"$w" && bad "githubLink env on the worker"
 has "$a" LEASEGATE_GITHUB_LINK_CLIENT_ID=Iv1.abc && has "$a" LEASEGATE_GITHUB_LINK_CLIENT_SECRET=secret:lg-ghlink:client-secret || bad "api lacks githubLink env"

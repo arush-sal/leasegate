@@ -57,7 +57,10 @@ per component and refuses to render if `eks.amazonaws.com/role-arn` appears on a
 
 Enable the real providers per component under `providers.*` (`providers.mode`, `providers.aws.{enabled,accountId,region}`,
 `providers.eks.{enabled,accountId,regions}`, `providers.github.{enabled,appId,privateKey}`; `githubLink.*` for the
-GitHub identity-link login flow).
+GitHub identity-link login flow). `providers.mode` defaults to `none` and is always rendered explicitly; the chart refuses
+`mock` or `fake` while a real provider is enabled unless `providers.allowMockWithReal: true` (staging/dev only). The
+non-secret settings (enabled flags, account ids, regions, GitHub App id) render on both the api and the worker so the api
+can list the enabled providers; the GitHub App key and AWS credentials stay on the worker only.
 
 ## Two database roles
 

@@ -88,12 +88,14 @@ capabilities:
 - name: LEASEGATE_OIDC_REQUIRE_HOSTED_DOMAIN
   value: {{ .Values.oidc.requireHostedDomain | toString | quote }}
 {{- end }}
-{{- with .Values.providers.mode }}
-- name: LEASEGATE_PROVIDERS_MODE
-  value: {{ . | quote }}
-{{- end }}
 {{- $p := .Values.providers }}
-{{- if eq $comp "worker" }}
+{{- $mode := $p.mode | default "none" }}
+{{- if and (has $mode (list "mock" "fake")) (or $p.aws.enabled $p.eks.enabled $p.github.enabled) (not $p.allowMockWithReal) }}
+{{- fail (printf "providers.mode=%s with a real provider (aws/eks/github) enabled; use mode none, or set providers.allowMockWithReal=true (staging/dev only)" $mode) }}
+{{- end }}
+- name: LEASEGATE_PROVIDERS_MODE
+  value: {{ $mode | quote }}
+{{- if has $comp (list "api" "worker") }}
 {{- with $p.aws }}{{ if .enabled }}
 - name: LEASEGATE_PROVIDERS_AWS_ENABLED
   value: "true"
@@ -115,8 +117,10 @@ capabilities:
   value: "true"
 - name: LEASEGATE_PROVIDERS_GITHUB_APP_ID
   value: {{ .appId | quote }}
+{{- if eq $comp "worker" }}
 - name: LEASEGATE_PROVIDERS_GITHUB_PRIVATE_KEY_FILE
   value: {{ printf "/var/run/leasegate/github/%s" .privateKey.key | quote }}
+{{- end }}
 {{- end }}{{ end }}
 {{- end }}
 {{- with .Values.githubLink }}{{ if and $comp (eq $comp "api") .clientId }}

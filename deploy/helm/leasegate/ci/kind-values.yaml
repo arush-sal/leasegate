@@ -2,6 +2,7 @@
 # cookies, HSTS, required secrets) but runs the mock provider and the static directory (ADR-0021). The script creates the
 # referenced Secrets/ConfigMap and sets image.repository/tag to the locally built image (pullPolicy Never).
 env: staging
+providers: {mode: mock}   # no real providers here (the chart refuses mock with a real one)
 image: {pullPolicy: Never}
 publicUrl: https://leasegate.test
 database: {existingSecret: leasegate-db, allowOwnerRole: true}   # kind: one role owns the schema

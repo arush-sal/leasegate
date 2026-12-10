@@ -673,11 +673,13 @@
       "properties": {
         "mode": {
           "enum": [
-            "",
             "none",
             "mock",
             "fake"
           ]
+        },
+        "allowMockWithReal": {
+          "type": "boolean"
         },
         "aws": {
           "type": "object",

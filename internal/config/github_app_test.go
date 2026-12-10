@@ -47,11 +47,14 @@ func TestGithubAppProvider(t *testing.T) {
 		c.Providers.Github.Endpoint != "http://127.0.0.1:9999" {
 		t.Fatalf("local endpoint: %v", err)
 	}
+	// The API process runs with the flag and app id but without the key (worker-only secret).
+	if _, err := config.Load(env(ghEnv(map[string]string{"LEASEGATE_PROVIDERS_GITHUB_PRIVATE_KEY_FILE": ""}))); err != nil {
+		t.Fatalf("enabled without a key must load (api process): %v", err)
+	}
 	prod := map[string]string{"LEASEGATE_ENV": "production", "LEASEGATE_PROVIDERS_GITHUB_ENDPOINT": "http://127.0.0.1:9999"}
 	for name, kv := range map[string]map[string]string{
 		"no app id":             {"LEASEGATE_PROVIDERS_GITHUB_APP_ID": ""},
 		"bad app id":            {"LEASEGATE_PROVIDERS_GITHUB_APP_ID": "app"},
-		"no key":                {"LEASEGATE_PROVIDERS_GITHUB_PRIVATE_KEY_FILE": ""},
 		"bad key":               {"LEASEGATE_PROVIDERS_GITHUB_PRIVATE_KEY_FILE": "", "LEASEGATE_PROVIDERS_GITHUB_PRIVATE_KEY": "not-a-key"},
 		"non-loopback endpoint": {"LEASEGATE_PROVIDERS_GITHUB_ENDPOINT": "https://ghe.example.com"},
 		"endpoint outside dev":  prod,
