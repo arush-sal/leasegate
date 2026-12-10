@@ -5,20 +5,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"io"
 	"net/http"
 	"os"
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/arush-sal/leasegate/internal/config"
 	"github.com/arush-sal/leasegate/internal/jobs"
-	"github.com/arush-sal/leasegate/internal/policy"
 	"github.com/arush-sal/leasegate/internal/scopes"
 	"github.com/arush-sal/leasegate/internal/storage/postgres"
 	"github.com/arush-sal/leasegate/internal/storage/postgres/db"
-	"github.com/arush-sal/leasegate/policies"
 )
 
 // doctor checks the deployment and exits 1 on any failure: configuration
@@ -64,7 +63,20 @@ func doctor(_ []string, stdout, _ io.Writer) int {
 			report("scopes", err)
 		}
 	}
-	report("policy", checkPolicy(ctx, cfg))
+	eng, err := loadPolicy(ctx, cfg)
+	report("policy", err)
+	if err == nil {
+		fmt.Fprintf(stdout, "INFO policy: bundle %s effective %s\n", eng.BundleDigest(), eng.Digest())
+		fails, warns := policyDataFindings(cfg, eng.Overlay())
+		for _, w := range warns {
+			fmt.Fprintf(stdout, "WARN policy-data: %s\n", w)
+		}
+		if len(fails) > 0 {
+			report("policy-data", errors.New(strings.Join(fails, "; ")))
+		} else if len(warns) == 0 {
+			report("policy-data", nil)
+		}
+	}
 	report("oidc", checkOIDC(ctx, cfg.OIDC.Issuer))
 	report("directory", checkDirectory(cfg))
 	if failed {
@@ -106,17 +118,6 @@ func checkDatabaseRole(ctx context.Context, cfg config.Config, st *postgres.Stor
 		return
 	}
 	fmt.Fprintf(stdout, "WARN database-role: %s\n", msg)
-}
-
-func checkPolicy(ctx context.Context, cfg config.Config) error {
-	eng, err := policy.Load(ctx, policies.Bundle, cfg.Policy.EvalTimeout)
-	if err != nil {
-		return err
-	}
-	if policyDigest != "none" && eng.Digest() != policyDigest {
-		return fmt.Errorf("embedded digest %s != build digest %s", eng.Digest(), policyDigest)
-	}
-	return nil
 }
 
 func checkOIDC(ctx context.Context, issuer string) error {

@@ -385,3 +385,12 @@ func TestScopesFile(t *testing.T) {
 		t.Fatalf("%q %v", c.ScopesFile, err)
 	}
 }
+
+func TestPolicyDataFile(t *testing.T) {
+	e := dev()
+	e["LEASEGATE_POLICY_DATA_FILE"] = "/etc/leasegate/policy-data/policy-data.yaml"
+	c, err := config.Load(env(e))
+	if err != nil || c.Policy.DataFile != "/etc/leasegate/policy-data/policy-data.yaml" {
+		t.Fatalf("%q %v", c.Policy.DataFile, err)
+	}
+}

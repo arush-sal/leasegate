@@ -9,7 +9,6 @@ import (
 	"github.com/arush-sal/leasegate/internal/domain"
 	"github.com/arush-sal/leasegate/internal/guard"
 	"github.com/arush-sal/leasegate/internal/policy"
-	"github.com/arush-sal/leasegate/policies"
 )
 
 func TestGitHubKindsAndHardChecks(t *testing.T) {
@@ -38,7 +37,7 @@ func TestGitHubKindsAndHardChecks(t *testing.T) {
 			}
 			store.parents[tc.key] = parents
 			store.evidence[tc.key] = ev(guard.ConfirmedNonTerraform, time.Hour)
-			a := authorizer(t, load(t, policies.Bundle), store)
+			a := authorizer(t, bundled(t), store)
 			d, err := a.Authorize(context.Background(), requester, policy.Request{Action: policy.ActionRequestCreate, Provider: "github", ResourceKeys: parents, EdgeKey: tc.key,
 				Entitlement: policy.Entitlement{Kind: tc.kind, Permission: tc.perm, GitHub: tc.detail}, DurationSeconds: 3600, Reason: "debug"})
 			if !errors.Is(err, tc.want) {

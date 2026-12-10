@@ -17,6 +17,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/arush-sal/leasegate/internal/api"
+	"github.com/arush-sal/leasegate/internal/audit"
 	"github.com/arush-sal/leasegate/internal/auth"
 	"github.com/arush-sal/leasegate/internal/auth/oidc"
 	authpolicy "github.com/arush-sal/leasegate/internal/auth/policy"
@@ -70,13 +71,11 @@ func serve(args []string, stdout, stderr io.Writer) int {
 		return fail(err)
 	}
 	defer store.Pool.Close()
-	engine, err := policy.Load(ctx, policies.Bundle, cfg.Policy.EvalTimeout)
+	engine, err := loadPolicy(ctx, cfg)
 	if err != nil {
 		return fail(err)
 	}
-	if policyDigest != "none" && engine.Digest() != policyDigest {
-		return fail(fmt.Errorf("embedded policy digest %s != build digest %s", engine.Digest(), policyDigest))
-	}
+	startPolicy(ctx, cfg, store, engine, audit.OriginAPI, log)
 	// IAM and EKS edges are requestable before they exist: their parents come from the key grammar.
 	g, err := guard.New(guard.DerivedParents{Store: postgres.NewGuardStore(db.New(store.Pool)), Derive: deriveParents},
 		cfg.Guard.EvidenceTTL, nil)
@@ -117,7 +116,7 @@ func serve(args []string, stdout, stderr io.Writer) int {
 		DefaultDuration: cfg.Policy.DefaultRequestDuration, WritesPerMinute: cfg.RateLimit.WritesPerActorPerMinute,
 		EvidenceTTL: cfg.Guard.EvidenceTTL, Catalog: catalog,
 		PublicURL: strings.TrimRight(cfg.PublicURL.String(), "/"), ApprovalTimeout: cfg.Approval.Timeout,
-		EmergencyMaxPerDay: cfg.Emergency.MaxPerDay, ProvidersMode: cfg.Providers.Mode,
+		EmergencyMaxPerDay: cfg.Emergency.MaxPerDay, ProvidersMode: cfg.Providers.Mode, EnabledProviders: enabledProviders(cfg),
 		AdminConfig: api.AdminConfig{PolicyDigest: engine.Digest(),
 			ApprovalReminderSeconds: int64(cfg.Approval.ReminderEvery / time.Second),
 			Channels: api.ChannelsState{Slack: cfg.Slack.Enabled, Jira: cfg.Jira.Enabled, Email: cfg.Email.Enabled,
@@ -201,4 +200,25 @@ func newSessions(ctx context.Context, cfg config.Config, store *postgres.Store, 
 	mux := http.NewServeMux()
 	m.Routes(mux)
 	return m, mux, nil
+}
+
+// enabledProviders lists what the request chooser may offer: mock only in mock/fake mode, the
+// real providers when enabled (fake mode stands in for all of them).
+func enabledProviders(cfg config.Config) []string {
+	fake := cfg.Providers.Mode == config.ProvidersFake
+	out := []string{}
+	for _, p := range []struct {
+		name string
+		on   bool
+	}{
+		{"mock", cfg.Providers.Mode == config.ProvidersMock || fake},
+		{"aws", cfg.Providers.AWS.Enabled || fake},
+		{"eks", cfg.Providers.EKS.Enabled || fake},
+		{"github", cfg.Providers.Github.Enabled || fake},
+	} {
+		if p.on {
+			out = append(out, p.name)
+		}
+	}
+	return out
 }

@@ -44,6 +44,7 @@ export class ApiError extends Error {
     readonly status: number,
     readonly code: string,
     message: string,
+    readonly detail: string = "",
   ) {
     super(message);
   }
@@ -66,14 +67,16 @@ export async function api<T>(method: "GET" | "POST", path: string, o: { csrf?: s
   if (!res.ok) {
     let code = "";
     let message = `HTTP ${res.status}`;
+    let detail = "";
     try {
-      const b = (await res.json()) as { code?: string; message?: string };
+      const b = (await res.json()) as { code?: string; message?: string; detail?: string };
       code = b.code ?? "";
+      detail = b.detail ?? "";
       message = b.message ?? message;
     } catch {
       /* non-JSON error body */
     }
-    throw new ApiError(res.status, code, message);
+    throw new ApiError(res.status, code, message, detail);
   }
   return (await res.json()) as T;
 }

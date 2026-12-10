@@ -83,6 +83,7 @@ type Config struct {
 	Policy struct {
 		EvalTimeout, MaxRoleAge time.Duration
 		DefaultRequestDuration  time.Duration // FLOW-001
+		DataFile                string        // LEASEGATE_POLICY_DATA_FILE: policy data overlay (approver groups), YAML or JSON
 	}
 	Jobs struct {
 		Grace, ReconcileEvery, OverdueEvery, JobTimeout, RescueAfter, DiscardedRetention, VerifyTimeout, InviteTTL time.Duration

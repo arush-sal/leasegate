@@ -147,3 +147,10 @@ it.each([true, false])('displays identity emails when available: %s', async emai
   expect(screen.getByText(emails ? 'beneficiary@example.com' : '87654321...')).toBeInTheDocument();
   expect(screen.getByText(emails ? 'approver@example.com' : '11223344...')).toBeInTheDocument();
 });
+
+it("shows who may approve", async () => {
+  stub({ "GET /api/v1/requests/r1": json(200, { ...mock, required_approvers: ["group:approvers@example.com", "user:sub-1"] }) });
+  render(<RequestDetail id="r1" csrf="c" canApprove={false} onBack={() => {}} />);
+  expect(await screen.findByText("Approvers")).toBeInTheDocument();
+  expect(screen.getByText("approvers@example.com, user:sub-1")).toBeInTheDocument();
+});

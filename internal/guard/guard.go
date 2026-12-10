@@ -202,7 +202,7 @@ func (g *Guard) check(ctx context.Context, op Operation, path checkPath) (Snapsh
 
 	keys := sortedSet(slices.Concat(parents, op.ResourceKeys, []string{op.EdgeKey}))
 	var tfErr error
-	snap.Terraform, snap.EvidenceDigest, tfErr = g.terraform(ctx, keys)
+	snap.Terraform, snap.EvidenceDigest, tfErr = g.terraform(ctx, keys, op.EdgeKey)
 	tfErr = errors.Join(tfErr, scopeErr)
 
 	edgeRec, ok, err := g.store.Edge(ctx, op.EdgeKey)
@@ -253,38 +253,45 @@ func sortedSet(s []string) []string { return slices.Compact(slices.Sorted(slices
 // CONFIRMED_NON_TF evidence. It covers resources a mutation reaches beyond its
 // canonical parents, such as every repository an existing GitHub team reaches.
 func (g *Guard) CheckResources(ctx context.Context, keys []string) error {
-	_, _, err := g.terraform(ctx, keys)
+	_, _, err := g.terraform(ctx, keys, "")
 	return err
 }
 
 // terraform classifies every key and returns the worst status, an evidence
-// digest, and the most severe error (protected > unknown > stale).
-func (g *Guard) terraform(ctx context.Context, keys []string) (TerraformStatus, string, error) {
+// digest, and the errors joined most severe first (protected, unknown, stale). The edge's own key is
+// not reported as a finding: its class is derived from its parents, which are.
+func (g *Guard) terraform(ctx context.Context, keys []string, edgeKey string) (TerraformStatus, string, error) {
 	now := g.now()
 	h := sha256.New()
 	var protected, unknown, stale []error
 	for _, k := range keys {
 		e, ok, err := g.store.TerraformEvidence(ctx, k)
+		kind := func(r FindingReason) FindingReason {
+			if k == edgeKey {
+				return ""
+			}
+			return r
+		}
 		switch {
 		case err != nil:
-			unknown = append(unknown, fmt.Errorf("%w: %q: %w", ErrOwnershipUnknown, k, err))
+			unknown = append(unknown, &keyError{k, "", fmt.Errorf("%w: %q: %w", ErrOwnershipUnknown, k, err)})
 		case !ok:
-			unknown = append(unknown, fmt.Errorf("%w: %q: no evidence", ErrOwnershipUnknown, k))
+			unknown = append(unknown, &keyError{k, kind(ReasonNotDiscovered), fmt.Errorf("%w: %q: no evidence", ErrOwnershipUnknown, k)})
 		case e.Status == ProtectedTerraform:
-			protected = append(protected, fmt.Errorf("%w: %q", ErrProtectedTerraform, k))
+			protected = append(protected, &keyError{k, kind(ReasonProtected), fmt.Errorf("%w: %q", ErrProtectedTerraform, k)})
 		case e.Status != ConfirmedNonTerraform:
-			unknown = append(unknown, fmt.Errorf("%w: %q: status %q", ErrOwnershipUnknown, k, e.Status))
+			unknown = append(unknown, &keyError{k, kind(ReasonNoSelection), fmt.Errorf("%w: %q: status %q", ErrOwnershipUnknown, k, e.Status)})
 		case e.VerifiedAt.After(now) || now.Sub(e.VerifiedAt) > g.ttl:
-			stale = append(stale, fmt.Errorf("%w: %q verified %s", ErrEvidenceStale, k, e.VerifiedAt.Format(time.RFC3339)))
+			stale = append(stale, &keyError{k, kind(ReasonStale), fmt.Errorf("%w: %q verified %s", ErrEvidenceStale, k, e.VerifiedAt.Format(time.RFC3339))})
 		}
 		fmt.Fprintf(h, "%s %s %s\n", k, e.Status, e.Digest)
 	}
 	digest := fmt.Sprintf("sha256:%x", h.Sum(nil))
 	switch {
 	case len(protected) > 0:
-		return ProtectedTerraform, digest, errors.Join(protected...)
+		return ProtectedTerraform, digest, errors.Join(slices.Concat(protected, unknown, stale)...)
 	case len(unknown) > 0:
-		return Unknown, digest, errors.Join(unknown...)
+		return Unknown, digest, errors.Join(slices.Concat(unknown, stale)...)
 	case len(stale) > 0:
 		return Unknown, digest, errors.Join(stale...)
 	}

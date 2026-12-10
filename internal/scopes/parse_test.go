@@ -52,3 +52,26 @@ func TestProtectedByDesignParses(t *testing.T) {
 		t.Fatalf("%v %+v", err, specs)
 	}
 }
+
+func TestRootSelectionParses(t *testing.T) {
+	const eksEntry = "- provider: eks\n  scope_key: aws/111122223333/eks/us-east-1/p\n  protect_tag_key: k\n  protect_tag_value: v\n  eks: {allow_cluster_scope: true, allowed_policy_arns: [arn:aws:eks::aws:cluster-access-policy/AmazonEKSViewPolicy]}\n"
+	const aws = "- provider: aws\n  scope_key: \"111122223333\"\n  protect_tag_key: k\n  protect_tag_value: v\n"
+	for _, in := range []string{aws + "  root_selection: manageable\n", aws + "  root_selection: excluded\n", eksEntry + "  root_selection: manageable\n"} {
+		specs, _, err := Parse([]byte(in))
+		if err != nil || specs[0].RootSelection == "" {
+			t.Fatalf("%v %+v", err, specs)
+		}
+	}
+	if specs, _, err := Parse([]byte(aws)); err != nil || specs[0].RootSelection != "" {
+		t.Fatalf("omitted: %v %+v", err, specs)
+	}
+	for in, want := range map[string]string{
+		aws + "  root_selection: MANAGEABLE\n": "root_selection",
+		aws + "  root_selection: yes\n":        "root_selection",
+		"- provider: github\n  scope_key: github/987654\n  installation_id: \"1\"\n  protect_tag_key: k\n  protect_tag_value: v\n  github: {allowed_permissions: [read]}\n  root_selection: manageable\n": "only for provider aws and eks",
+	} {
+		if _, _, err := Parse([]byte(in)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: err=%v want %q", in, err, want)
+		}
+	}
+}

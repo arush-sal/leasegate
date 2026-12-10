@@ -58,10 +58,12 @@ func TestOutOfBandEdgeNeverAdopted(t *testing.T) {
 		// Appears between the APPLY step's readback and the write: the write
 		// was sent but the provider reports the edge already there.
 		"during apply": {func(e *jobstest.Env, edge string) {
-			e.Mock.AfterPreflight = func() {
-				e.Mock.AfterPreflight = nil
-				e.Mock.Delay("Inspect", time.Second)
-				go func() { time.Sleep(300 * time.Millisecond); e.Mock.Seed(edge, expectedAttrs(e)) }()
+			// Synchronous: BeforeApply runs after the APPLY step's readback
+			// saw the edge absent and the write marker is persisted, right
+			// before the provider write. No timing involved.
+			e.Mock.BeforeApply = func(providers.Operation) {
+				e.Mock.BeforeApply = nil
+				e.Mock.Seed(edge, expectedAttrs(e))
 			}
 		}, 1, "AMBIGUOUS"},
 	} {
@@ -197,17 +199,25 @@ func TestRecoveryClaimsOperation(t *testing.T) {
 		t.Fatalf("op %s, want SENT (write marker persisted before Apply)", s)
 	}
 	opID := uuid.MustParse(e.Str(`SELECT id::text FROM provider_operations WHERE grant_id = $1`, g.ID))
-	e.Mock.Delay("Inspect", 500*time.Millisecond)
+	// Hold the job inside its readback (it has claimed the op) until the
+	// recovery attempt has returned: explicit sync, no sleeps.
+	inRead, release := make(chan struct{}), make(chan struct{})
+	e.Mock.AfterInspect = func() {
+		e.Mock.AfterInspect = nil
+		close(inRead)
+		<-release
+	}
 	var wg sync.WaitGroup
 	errs := make([]error, 2)
 	wg.Go(func() { errs[0] = w.Provision(ctx, g.ID) })
-	wg.Go(func() { time.Sleep(50 * time.Millisecond); errs[1] = w.Recover(ctx, opID) })
+	<-inRead
+	errs[1] = w.Recover(ctx, opID)
+	close(release)
 	wg.Wait()
 	var snooze *river.JobSnoozeError
 	if !errors.As(errs[1], &snooze) {
 		t.Fatalf("concurrent recovery got %v, want a snooze (op claimed by the running job)", errs[1])
 	}
-	e.Mock.Delay("Inspect", 0)
 	if err := drive(t, w, g.ID); err != nil {
 		t.Fatal(err)
 	}

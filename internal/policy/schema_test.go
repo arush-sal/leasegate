@@ -11,7 +11,6 @@ import (
 	"github.com/open-policy-agent/opa/v1/rego"
 
 	"github.com/arush-sal/leasegate/internal/policy"
-	"github.com/arush-sal/leasegate/policies"
 )
 
 // matchSchema validates doc with OPA's json.match_schema builtin (no extra
@@ -79,7 +78,7 @@ func TestFixturesMatchInputSchema(t *testing.T) {
 }
 
 func TestDecisionsMatchDecisionSchema(t *testing.T) {
-	e := load(t, policies.Bundle)
+	e := bundled(t)
 	for _, tc := range []struct {
 		fixture string
 		ep      policy.Entrypoint

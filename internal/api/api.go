@@ -90,6 +90,7 @@ type Deps struct {
 	ApprovalTimeout    time.Duration // FLOW-002 PENDING_APPROVAL deadline; <= 0 means 24h
 	EmergencyMaxPerDay int           // FLOW-004 emergency grants per beneficiary per 24 h; <= 0 means 3
 	AdminConfig        AdminConfig   // GET /admin/config: non-secret effective configuration
+	EnabledProviders   []string      // providers served by this deployment (GET /me enabled_providers); "mock" only in mock/fake mode
 	ProvidersMode      string        // "mock" or "fake" serves GET /mock/requestables (never production); anything else 404s it
 }
 

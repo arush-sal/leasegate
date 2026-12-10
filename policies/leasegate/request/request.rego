@@ -19,11 +19,30 @@ default decision := {
 decision := {
 	"allow": true,
 	"requires_approval": true,
-	"required_approvers": [lib.limits.approver_group],
+	"required_approvers": lib.required_approvers,
 	"max_duration_seconds": lib.provider_max_seconds,
 	"constraints": {"allowed_github_permissions": lib.limits.allowed_github_permissions},
 	"reasons": ["requested entitlement is allowed"],
 } if {
+	allowed
+	count(lib.required_approvers) > 0
+}
+
+# An allowed request that no approver group could approve is denied up front
+# (configure approver_groups in the policy data overlay).
+decision := {
+	"allow": false,
+	"requires_approval": false,
+	"required_approvers": [],
+	"max_duration_seconds": 0,
+	"constraints": {},
+	"reasons": ["no approver group configured"],
+} if {
+	allowed
+	count(lib.required_approvers) == 0
+}
+
+allowed if {
 	lib.valid_input
 	lib.has_role("requester")
 	lib.terraform_non_tf

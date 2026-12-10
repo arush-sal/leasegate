@@ -10,7 +10,7 @@ afterEach(() => {
 });
 
 const me = (mappings: Me["identity_mappings"]): Me =>
-  ({ identity_id: "i", issuer: "x", subject: "s", email: "a@e.com", roles: ["requester"], groups: [], groups_verified_at: "", csrf_token: "tok", identity_mappings: mappings }) as Me;
+  ({ identity_id: "i", issuer: "x", subject: "s", email: "a@e.com", roles: ["requester"], groups: [], groups_verified_at: "", csrf_token: "tok", enabled_providers: ["aws"], catalog_available: false, identity_mappings: mappings }) as Me;
 const mapped = me([{ provider: "aws", principal_key: "aws/111122223333/iam/user/alice", status: "active" }]);
 
 const group = {

@@ -20,6 +20,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/iam"
 	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/arush-sal/leasegate/internal/audit"
 	"github.com/arush-sal/leasegate/internal/channels/jira"
 	"github.com/arush-sal/leasegate/internal/channels/slack"
 	"github.com/arush-sal/leasegate/internal/config"
@@ -38,7 +39,6 @@ import (
 	"github.com/arush-sal/leasegate/internal/scopes"
 	"github.com/arush-sal/leasegate/internal/storage/postgres"
 	"github.com/arush-sal/leasegate/internal/storage/postgres/db"
-	"github.com/arush-sal/leasegate/policies"
 )
 
 // worker runs River jobs, the overdue detector and the outbox dispatcher,
@@ -89,15 +89,12 @@ func worker(args []string, _, stderr io.Writer) int {
 		}
 	}
 
-	engine, err := policy.Load(ctx, policies.Bundle, cfg.Policy.EvalTimeout)
+	engine, err := loadPolicy(ctx, cfg)
 	if err != nil {
 		log.Error("policy", "error", err)
 		return 1
 	}
-	if policyDigest != "none" && engine.Digest() != policyDigest {
-		log.Error("policy", "error", fmt.Sprintf("embedded policy digest %s != build digest %s", engine.Digest(), policyDigest))
-		return 1
-	}
+	startPolicy(ctx, cfg, st, engine, audit.OriginWorker, log)
 	authz := jobs.PolicyAuthorizer{Store: st, Authz: &policy.Authorizer{Engine: engine, Guard: g, MaxRoleAge: cfg.Policy.MaxRoleAge}}
 	var devFakes *devfakes.Fakes
 	prov, err := providerRegistry(ctx, cfg, db.New(st.Pool))

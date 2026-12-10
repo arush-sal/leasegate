@@ -129,6 +129,22 @@ has "$(E "$sc" Job migrate)" LEASEGATE_SCOPES_FILE=/etc/leasegate/scopes.yaml ||
 [ "$(yq -r 'select(.kind=="Job").spec.template.spec.containers[0].volumeMounts[]? | select(.name=="scopes") | .mountPath + (.readOnly|tostring)' <<<"$sc")" = "/etc/leasegate/scopes.yamltrue" ] || bad "scopes mount"
 grep -q SCOPES <<<"$(E "$sc" Deployment '^rel-worker$')$(E "$sc" Deployment '^rel-api$')" && bad "scopes env leaked to serving pods"
 [ -z "$(yq -r 'select(.kind=="ConfigMap").metadata.name' <<<"$(T)")" ] || bad "scopes ConfigMap rendered with empty scopes"
+# Policy data (rc.3 R1): ConfigMap mounted read-only on api (and its doctor init) and worker only; env only when non-empty.
+pd="$(T --set-json 'policy.data={"approver_groups":["group:approvers@example.com"],"approver_groups_by_provider":{"eks":["group:k8s@example.com"]}}')"
+[ "$(yq -r 'select(.kind=="ConfigMap" and .metadata.name=="rel-policy-data").data."policy-data.yaml"' <<<"$pd" | yq -r '.approver_groups[0]')" = group:approvers@example.com ] || bad "policy-data ConfigMap missing/not verbatim"
+for x in "$(E "$pd" Deployment '^rel-api$')" "$(E "$pd" Deployment '^rel-worker$')" "$(INIT=1 E "$pd" Deployment '^rel-api$')"; do
+  has "$x" LEASEGATE_POLICY_DATA_FILE=/etc/leasegate/policy-data/policy-data.yaml || bad "api/worker/doctor lacks LEASEGATE_POLICY_DATA_FILE"
+done
+grep -q POLICY_DATA <<<"$(E "$pd" Job migrate)" && bad "policy data env leaked to migrate"
+for dep in rel-api rel-worker; do
+  [ "$(yq -r "select(.kind==\"Deployment\" and .metadata.name==\"$dep\").spec.template.spec.containers[0].volumeMounts[]? | select(.name==\"policy-data\") | .mountPath + (.readOnly|tostring)" <<<"$pd")" = "/etc/leasegate/policy-datatrue" ] || bad "$dep policy-data mount"
+  [ -n "$(yq -r "select(.kind==\"Deployment\" and .metadata.name==\"$dep\").spec.template.metadata.annotations.\"checksum/policy-data\" // \"\"" <<<"$pd")" ] || bad "$dep lacks checksum/policy-data"
+done
+grep -q POLICY_DATA <<<"$(E "$(T)" Deployment '^rel-api$')$(E "$(T)" Deployment '^rel-worker$')" && bad "policy data env rendered by default"
+if T --set tuning.LEASEGATE_POLICY_DATA_FILE=x >/dev/null 2>&1; then bad "tuning may override LEASEGATE_POLICY_DATA_FILE"; fi
+for bad_data in '{"approver_group":"group:a@example.com"}' '{"approver_groups":["a@example.com"]}' '{"approver_groups_by_scope":{"111122223333":[]}}' '{"approver_groups_by_provider":{"gcp":["group:a@example.com"]}}'; do
+  if T --set-json "policy.data=$bad_data" >/dev/null 2>&1; then bad "invalid policy.data accepted: $bad_data"; fi
+done
 # OIDC mode (C3).
 has "$(E "$(T)" Deployment '^rel-api$')" LEASEGATE_OIDC_MODE=dex || bad "default oidc mode is not dex"
 for dep in '^rel-api$' '^rel-worker$'; do has "$(E "$(T --set oidc.mode=google)" Deployment "$dep")" LEASEGATE_OIDC_MODE=google || bad "$dep lacks oidc google mode"; done

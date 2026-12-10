@@ -9,7 +9,6 @@ import (
 	"github.com/arush-sal/leasegate/internal/guard"
 	"github.com/arush-sal/leasegate/internal/iampolicy"
 	"github.com/arush-sal/leasegate/internal/policy"
-	"github.com/arush-sal/leasegate/policies"
 )
 
 const (
@@ -51,7 +50,7 @@ func awsRequest(iam *policy.IAMContext) policy.Request {
 // Input schema 3 carries the IAM review to Rego; the bundle allows a clean
 // review and denies escalation (non-admin), a full wildcard and a missing review.
 func TestIAMRequestPolicy(t *testing.T) {
-	a := authorizer(t, load(t, policies.Bundle), awsStore())
+	a := authorizer(t, bundled(t), awsStore())
 	full := review(true, iampolicy.WarnWildcardAction)
 	full.Review.Analyses[0].Analysis.Services = []iampolicy.ServiceSummary{{Service: "*", Actions: []string{"*"}, Wildcard: true}}
 	for _, tc := range []struct {
@@ -87,7 +86,7 @@ func TestIAMRequestPolicy(t *testing.T) {
 // An approval of an aws request needs the review; one that requires
 // acknowledgment needs it acknowledged (Go hard check, then Rego).
 func TestIAMApprovalNeedsAcknowledgment(t *testing.T) {
-	a := authorizer(t, load(t, policies.Bundle), awsStore())
+	a := authorizer(t, bundled(t), awsStore())
 	ap := func(iam *policy.IAMContext) policy.Approval {
 		x := approval(policy.ActionApprovalApprove)
 		x.Provider, x.ResourceKeys, x.EdgeKey = "aws", []string{awsUser, awsPolicy, awsAcct}, awsEdge
@@ -122,7 +121,7 @@ func TestIAMApprovalNeedsAcknowledgment(t *testing.T) {
 }
 
 func TestIAMProvisionNeedsAcknowledgedReview(t *testing.T) {
-	a := authorizer(t, load(t, policies.Bundle), awsStore())
+	a := authorizer(t, bundled(t), awsStore())
 	p := func(iam *policy.IAMContext) policy.Provision {
 		return policy.Provision{GrantID: "g", RequestID: "r", Provider: "aws", ResourceKeys: []string{awsUser, awsPolicy, awsAcct},
 			EdgeKey: awsEdge, Entitlement: policy.Entitlement{Kind: "iam_user_policy", Permission: "attach"},
@@ -140,7 +139,7 @@ func TestIAMProvisionNeedsAcknowledgedReview(t *testing.T) {
 }
 
 func TestAuthorizeConfiguration(t *testing.T) {
-	bundled := authorizer(t, load(t, policies.Bundle), safeStore())
+	bundled := authorizer(t, bundled(t), safeStore())
 	allow := authorizer(t, load(t, bundle(allowAll)), safeStore())
 	cfg := policy.Configuration{Action: policy.ActionResourceSelect, Provider: "aws", TargetKey: awsUser, Setting: "MANAGEABLE", Reason: "reviewed"}
 	with := func(f func(*policy.Configuration)) policy.Configuration { c := cfg; f(&c); return c }

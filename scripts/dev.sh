@@ -60,6 +60,7 @@ dev_env() {
   export LEASEGATE_AUTH_ALLOWED_DOMAINS=example.com LEASEGATE_AUTH_ALLOWED_CONNECTORS=local
   export LEASEGATE_AUTH_ADMIN_GROUPS=admins@example.com LEASEGATE_AUTH_APPROVER_GROUPS=platform-approvers@example.com
   export LEASEGATE_AUTH_AUDITOR_GROUPS=auditors@example.com
+  export LEASEGATE_POLICY_DATA_FILE="$root/tests/fixtures/dev/policy-data.yaml"
   # Requesters are engineers only: privileged groups log in without the requester role, so carol stays a read-only auditor.
   export LEASEGATE_AUTH_ALLOWED_GROUPS=engineers@example.com
   export LEASEGATE_LOG_LEVEL="${LEASEGATE_LOG_LEVEL:-debug}"

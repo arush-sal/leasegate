@@ -119,6 +119,10 @@ type Resource struct {
 	Provider     string   `json:"provider"`
 	ResourceKeys []string `json:"resource_keys"`
 	EdgeKey      string   `json:"edge_key"`
+	// ScopeKey and CatalogID are server-derived and select the approver
+	// list (ScopeKeyOf; the catalog item the request was made from).
+	ScopeKey  string `json:"scope_key,omitempty"`
+	CatalogID string `json:"catalog_id,omitempty"`
 }
 
 // Entitlement is the requested access (same shape as domain.Entitlement).
@@ -162,7 +166,7 @@ type Constraints struct {
 type Decision struct {
 	ID                 string      `json:"decision_id"`
 	Entrypoint         Entrypoint  `json:"entrypoint"`
-	PolicyRevision     string      `json:"policy_revision"` // bundle digest, set by Go
+	PolicyRevision     string      `json:"policy_revision"` // effective digest (bundle + policy data), set by Go
 	Code               Code        `json:"code"`
 	Allow              bool        `json:"allow"`
 	RequiresApproval   bool        `json:"requires_approval"`
@@ -190,25 +194,48 @@ var githubPermissions = []string{"read", "triage", "write", "maintain", "admin"}
 
 // Engine holds prepared queries for one immutable bundle. Safe for concurrent use.
 type Engine struct {
-	queries map[Entrypoint]rego.PreparedEvalQuery
-	digest  string
-	timeout time.Duration
+	queries      map[Entrypoint]rego.PreparedEvalQuery
+	digest       string // effective: bundle + overlay
+	bundleDigest string
+	overlay      Overlay
+	timeout      time.Duration
 }
 
-// Load compiles fsys in strict mode, prepares every entrypoint and records the
-// bundle digest. Any problem is an error; callers must not fall back to a
-// permissive policy (a nil *Engine denies everything).
-func Load(ctx context.Context, fsys fs.FS, timeout time.Duration) (*Engine, error) {
+// Option configures Load.
+type Option func(*Overlay)
+
+// WithData merges the operator's policy data overlay into data.data.limits.
+func WithData(o Overlay) Option { return func(dst *Overlay) { *dst = o } }
+
+// Load compiles fsys in strict mode, merges the policy data overlay, prepares
+// every entrypoint and records the bundle and effective digests. Any problem
+// is an error; callers must not fall back to a permissive policy (a nil
+// *Engine denies everything).
+func Load(ctx context.Context, fsys fs.FS, timeout time.Duration, opts ...Option) (*Engine, error) {
 	if timeout <= 0 {
 		return nil, errors.New("policy: evaluation timeout must be positive")
 	}
-	digest, err := Digest(fsys)
+	var overlay Overlay
+	for _, o := range opts {
+		o(&overlay)
+	}
+	if err := overlay.validate(); err != nil {
+		return nil, err
+	}
+	bundleDigest, err := Digest(fsys)
+	if err != nil {
+		return nil, err
+	}
+	digest, err := effectiveDigest(bundleDigest, overlay)
 	if err != nil {
 		return nil, err
 	}
 	res, err := loader.NewFileLoader().WithFS(fsys).WithRegoVersion(ast.RegoV1).All([]string{"."})
 	if err != nil {
 		return nil, fmt.Errorf("policy: load bundle: %w", err)
+	}
+	if err := overlay.merge(res.Documents); err != nil {
+		return nil, err
 	}
 	compiler := ast.NewCompiler().WithStrict(true)
 	compiler.Compile(res.ParsedModules())
@@ -220,7 +247,8 @@ func Load(ctx context.Context, fsys fs.FS, timeout time.Duration) (*Engine, erro
 		return nil, err
 	}
 
-	e := &Engine{queries: map[Entrypoint]rego.PreparedEvalQuery{}, digest: digest, timeout: timeout}
+	e := &Engine{queries: map[Entrypoint]rego.PreparedEvalQuery{}, digest: digest, bundleDigest: bundleDigest,
+		overlay: overlay, timeout: timeout}
 	for _, ep := range entrypoints {
 		ref, err := ast.ParseRef(string(ep))
 		if err != nil {
@@ -296,12 +324,30 @@ func Digest(fsys fs.FS) (string, error) {
 	return fmt.Sprintf("sha256:%x", manifest.Sum(nil)), nil
 }
 
-// Digest returns the bundle digest recorded in every decision.
+// Digest returns the effective policy digest recorded in every decision:
+// the bundle digest without an overlay, else "sha256:" + hex sha256 of
+// "<bundle digest>\n<Overlay.Canonical()>".
 func (e *Engine) Digest() string {
 	if e == nil {
 		return ""
 	}
 	return e.digest
+}
+
+// BundleDigest is the embedded bundle's digest (release pinning, POLICY_DIGEST).
+func (e *Engine) BundleDigest() string {
+	if e == nil {
+		return ""
+	}
+	return e.bundleDigest
+}
+
+// Overlay is the policy data merged at load.
+func (e *Engine) Overlay() Overlay {
+	if e == nil {
+		return Overlay{}
+	}
+	return e.overlay
 }
 
 // Evaluate runs one entrypoint. It never returns an error and never panics:

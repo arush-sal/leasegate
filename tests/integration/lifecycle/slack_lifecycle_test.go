@@ -49,7 +49,7 @@ func newChannelLifecycle(t *testing.T) *channelLifecycle {
 	t.Helper()
 	ctx := context.Background()
 	e := jobstest.New(t, "")
-	engine, err := policy.Load(ctx, policies.Bundle, 2*time.Second)
+	engine, err := policy.Load(ctx, policies.Bundle, 2*time.Second, policy.WithData(policy.Overlay{ApproverGroups: []string{"group:platform-approvers@example.com"}}))
 	if err != nil {
 		t.Fatal(err)
 	}

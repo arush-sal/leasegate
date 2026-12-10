@@ -57,7 +57,7 @@ func TestEKSRequestApproveActiveExpireRevoked(t *testing.T) {
 	f.AddEntry("nodes", aliceARN, "EC2_LINUX", nil)
 	f.AddCluster("infra", eks.AuthModeAPI, map[string]string{jobstest.ProtectKey: jobstest.ProtectValue})
 
-	engine, err := policy.Load(ctx, policies.Bundle, 2*time.Second)
+	engine, err := policy.Load(ctx, policies.Bundle, 2*time.Second, policy.WithData(policy.Overlay{ApproverGroups: []string{"group:platform-approvers@example.com"}}))
 	if err != nil {
 		t.Fatal(err)
 	}

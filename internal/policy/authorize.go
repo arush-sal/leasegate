@@ -105,6 +105,8 @@ type Request struct {
 	// EmergencyRecent is the server-counted emergency requests for the
 	// beneficiary in the last 24 h (emergency.create; FLOW-004).
 	EmergencyRecent int `json:"-"`
+	// CatalogID is the catalog item the server matched the request to (selects approvers); never decoded.
+	CatalogID string `json:"-"`
 }
 
 // DecodeRequest strictly decodes a caller body: unknown or miscased fields
@@ -267,7 +269,8 @@ func (a *Authorizer) Authorize(ctx context.Context, actor Actor, req Request) (D
 	info := RequestInfo{RequesterSub: actor.GoogleSub, BeneficiarySub: beneficiary.GoogleSub,
 		RequiredApprovers: []string{}, RequestedDurationSeconds: req.DurationSeconds}
 	in := Input{Action: req.Action, Actor: actor, Beneficiary: beneficiary, Request: info,
-		Resource: Resource{Provider: req.Provider, EdgeKey: req.EdgeKey}, Entitlement: req.Entitlement,
+		Resource: Resource{Provider: req.Provider, EdgeKey: req.EdgeKey, ScopeKey: ScopeKeyOf(req.Provider, req.EdgeKey),
+			CatalogID: req.CatalogID}, Entitlement: req.Entitlement,
 		DurationSeconds: req.DurationSeconds, Reason: req.Reason, IAM: req.IAM}
 	if op.Emergency {
 		in.Emergency = &EmergencyContext{RecentCount: req.EmergencyRecent}

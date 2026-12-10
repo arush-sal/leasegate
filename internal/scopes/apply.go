@@ -34,6 +34,10 @@ type Result struct {
 	// Skipped lists github scopes whose org is not discovered yet; they are applied by the
 	// first run after discovery.
 	Skipped []string
+	// SelectionsApplied counts root_selection values written; SelectionsPending lists root resources not
+	// discovered yet (no observation to select): a later run applies them.
+	SelectionsApplied int
+	SelectionsPending []string
 }
 
 // ApplyFile reads nothing; it applies parsed specs in one transaction: aws
@@ -68,7 +72,63 @@ func ApplyFile(ctx context.Context, pool *pgxpool.Pool, specs []Spec, sum string
 			res.Unchanged++
 		}
 	}
+	// Root selections come last: they need nothing the scope writes above, and never block a scope.
+	for _, s := range sorted {
+		if s.RootSelection == "" {
+			continue
+		}
+		wrote, err := a.selectRoot(ctx, s)
+		switch {
+		case errors.Is(err, errNotDiscovered):
+			res.SelectionsPending = append(res.SelectionsPending, s.RootKey())
+		case err != nil:
+			return Result{}, fmt.Errorf("scope %s %s: root_selection: %w", s.Provider, s.ScopeKey, err)
+		case wrote:
+			res.SelectionsApplied++
+		}
+	}
 	return res, tx.Commit(ctx)
+}
+
+var errNotDiscovered = errors.New("root resource not discovered yet")
+
+type selectionAudit struct {
+	Selection      *string `json:"admin_selection"`
+	Reason         *string `json:"selection_reason"`
+	EvidenceDigest string  `json:"evidence_digest"`
+	TagProtected   bool    `json:"tag_protected"`
+}
+
+// selectRoot applies the admin ownership selection to the scope's root resource exactly as the admin API
+// does (SetAdminSelection, audited as resource.selected), but with the system identity and origin config.
+// It reports false when the stored selection already equals the file's.
+func (a *applier) selectRoot(ctx context.Context, s Spec) (bool, error) {
+	key, want := s.RootKey(), s.SelectionValue()
+	cur, err := a.q.ProtectedStateForUpdate(ctx, key)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, errNotDiscovered
+	} else if err != nil {
+		return false, err
+	}
+	if cur.AdminSelection != nil && *cur.AdminSelection == want {
+		return false, nil
+	}
+	sysID, err := a.system(ctx)
+	if err != nil {
+		return false, err
+	}
+	reason := "scopes file root_selection (sha256:" + a.sum + ")"
+	upd, err := a.q.SetAdminSelection(ctx, db.SetAdminSelectionParams{Key: key, Selection: &want, SelectedBy: &sysID,
+		SelectionReason: &reason, SelectedAt: &a.now})
+	if err != nil {
+		return false, err
+	}
+	e := audit.Event{EntityType: "resource", EntityID: cur.ResourceID, Action: "resource.selected", ActorID: &sysID, ActorKind: domain.ActorSystem,
+		Origin: audit.OriginConfig, OccurredAt: a.now, Reason: "declarative scopes file sha256:" + a.sum,
+		Before: selectionAudit{cur.AdminSelection, cur.SelectionReason, cur.EvidenceDigest, cur.TagProtected},
+		After:  selectionAudit{upd.AdminSelection, upd.SelectionReason, upd.EvidenceDigest, upd.TagProtected}}
+	_, err = audit.Append(ctx, a.q, e)
+	return err == nil, err
 }
 
 type applier struct {
