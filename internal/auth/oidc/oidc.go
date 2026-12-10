@@ -1,4 +1,6 @@
-// Package oidc is LeaseGate's confidential OIDC client (Dex in production).
+// Package oidc is LeaseGate's confidential OIDC client: Dex, or Google
+// directly (LEASEGATE_OIDC_MODE=google, where sub is Google's immutable
+// account id and there are no federated claims).
 //
 // Flow: AuthStart (state, nonce, PKCE S256) -> browser -> Complete (code
 // exchange with code_verifier, then ID token verification). The caller keeps
@@ -50,11 +52,20 @@ type Config struct {
 	ClientSecret string
 	RedirectURL  string
 	Scopes       []string // "openid" is always included; default adds email, profile, federated:id
+	// HostedDomainHint is sent as Google's "hd" authorize parameter to narrow
+	// the account chooser. UI hint only: the hd claim in the token is what
+	// policy checks.
+	HostedDomainHint string
 }
+
+// GoogleScopes are the scopes for direct Google login (LEASEGATE_OIDC_MODE=google);
+// federated:id is Dex-only.
+var GoogleScopes = []string{"email", "profile"}
 
 // Client starts authorization-code flows and verifies ID tokens for one issuer.
 type Client struct {
 	issuer   string
+	hdHint   string
 	oauth    oauth2.Config
 	verifier *gooidc.IDTokenVerifier
 }
@@ -70,10 +81,10 @@ type AuthRequest struct {
 // Identity is the trusted result of a verified login. It deliberately has no
 // groups: group membership is never taken from the token (see package policy).
 type Identity struct {
-	Subject         string // iss-scoped, Dex-encoded
+	Subject         string // iss-scoped: Dex-encoded in dex mode, Google's immutable sub in google mode
 	Email           string
 	HostedDomain    string // Google "hd" if the issuer forwards it; "" otherwise
-	Connector       string // federated_claims.connector_id; policy pins it (needs scope federated:id)
+	Connector       string // federated_claims.connector_id; policy pins it (needs scope federated:id); "" in google mode
 	UpstreamSubject string // federated_claims.user_id
 }
 
@@ -89,6 +100,7 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 	}
 	return &Client{
 		issuer: cfg.Issuer,
+		hdHint: cfg.HostedDomainHint,
 		oauth: oauth2.Config{
 			ClientID: cfg.ClientID, ClientSecret: cfg.ClientSecret, RedirectURL: cfg.RedirectURL,
 			Endpoint: p.Endpoint(), Scopes: append([]string{gooidc.ScopeOpenID}, scopes...),
@@ -109,8 +121,12 @@ func (c *Client) AuthStart() (AuthRequest, error) {
 		return AuthRequest{}, errors.New("rand failure")
 	}
 	v := oauth2.GenerateVerifier()
+	opts := []oauth2.AuthCodeOption{oauth2.S256ChallengeOption(v), oauth2.SetAuthURLParam("nonce", nonce)}
+	if c.hdHint != "" {
+		opts = append(opts, oauth2.SetAuthURLParam("hd", c.hdHint))
+	}
 	return AuthRequest{
-		URL:   c.oauth.AuthCodeURL(state, oauth2.S256ChallengeOption(v), oauth2.SetAuthURLParam("nonce", nonce)),
+		URL:   c.oauth.AuthCodeURL(state, opts...),
 		State: state, Nonce: nonce, Verifier: v,
 	}, nil
 }
