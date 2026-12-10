@@ -1,7 +1,7 @@
 # Requirements trace
 
 Authoritative ledger: spec section 2 (local handoff file, not committed). This file
-tracks status per phase. Status values: `NOT STARTED`, `SPIKE` (Phase 0 proof only),
+tracks status per phase (statuses below are as of the Phase 0-5 work; `v0.1.0-rc.1` is released and real providers exist, but sandbox gates stay `PENDING-SANDBOX`). Status values: `NOT STARTED`, `SPIKE` (Phase 0 proof only),
 `DOCUMENTED` (research/design, no code), `PENDING-SANDBOX` (needs owner-authorized
 tenant), `DONE`.
 
