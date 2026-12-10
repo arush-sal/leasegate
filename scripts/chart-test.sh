@@ -76,12 +76,12 @@ T() { helm template rel $c -f $v "$@"; }
 E() { local sel='.containers[0]'; [ "${INIT:-}" = 1 ] && sel='.initContainers[0]'; yq -r "select(.kind==\"$2\" and (.metadata.name|test(\"$3\"))).spec.template.spec | $sel.env[] | .name + \"=\" + (.value // (\"secret:\" + .valueFrom.secretKeyRef.name + \":\" + .valueFrom.secretKeyRef.key))" <<<"$1"; }
 has() { grep -qxF -- "$2" <<<"$1"; }
 prov="$(T --set providers.mode=none --set providers.aws.enabled=true --set-string providers.aws.accountId=111122223333 --set providers.aws.region=us-east-1 \
-  --set providers.eks.enabled=true --set-string providers.eks.accountId=111122223333 --set 'providers.eks.regions={us-east-1,ap-southeast-2}' \
+  --set providers.eks.enabled=true --set-string providers.eks.accountId=111122223333 --set 'providers.eks.regions={us-west-2,eu-west-1}' \
   --set providers.github.enabled=true --set providers.github.appId=12345 --set providers.github.privateKey.existingSecret=lg-gh \
   --set githubLink.clientId=Iv1.abc --set githubLink.clientSecret.existingSecret=lg-ghlink)"
 w="$(E "$prov" Deployment '^rel-worker$')" a="$(E "$prov" Deployment '^rel-api$')" m="$(E "$prov" Job 'migrate')" di="$(INIT=1 E "$prov" Deployment '^rel-api$')"
 for want in LEASEGATE_PROVIDERS_AWS_ENABLED=true LEASEGATE_PROVIDERS_AWS_ACCOUNT_ID=111122223333 LEASEGATE_PROVIDERS_AWS_REGION=us-east-1 \
-  LEASEGATE_PROVIDERS_EKS_ENABLED=true LEASEGATE_PROVIDERS_EKS_ACCOUNT_ID=111122223333 LEASEGATE_PROVIDERS_EKS_REGIONS=us-east-1,ap-southeast-2 \
+  LEASEGATE_PROVIDERS_EKS_ENABLED=true LEASEGATE_PROVIDERS_EKS_ACCOUNT_ID=111122223333 LEASEGATE_PROVIDERS_EKS_REGIONS=us-west-2,eu-west-1 \
   LEASEGATE_PROVIDERS_GITHUB_ENABLED=true LEASEGATE_PROVIDERS_GITHUB_APP_ID=12345 LEASEGATE_PROVIDERS_GITHUB_PRIVATE_KEY_FILE=/var/run/leasegate/github/private-key.pem; do
   has "$w" "$want" || bad "worker lacks $want"
 done
@@ -122,8 +122,8 @@ done
 d0="$(E "$(T)" Job migrate)"; has "$d0" LEASEGATE_DATABASE_URL=secret:lg-db:url || bad "migrate default must reuse the app secret"
 grep -q 'APP_ROLE\|ALLOW_OWNER\|SCOPES' <<<"$d0$(E "$(T)" Deployment '^rel-api$')" && bad "role/scopes env present by default"
 # Scopes (C2): verbatim ConfigMap + mount on the migrate Job only, env only when non-empty.
-sc="$(T --set-json 'scopes=[{"provider":"eks","scope_key":"aws/111122223333/eks/us-east-1/dev-use1","protect_tag_key":"leasegate-protect"}]')"
-[ "$(yq -r 'select(.kind=="ConfigMap" and .metadata.name=="rel-scopes").data."scopes.yaml"' <<<"$sc" | yq -r '.[0].scope_key')" = aws/111122223333/eks/us-east-1/dev-use1 ] || bad "scopes ConfigMap missing/not verbatim"
+sc="$(T --set-json 'scopes=[{"provider":"eks","scope_key":"aws/111122223333/eks/us-east-1/dev-cluster","protect_tag_key":"leasegate-protect"}]')"
+[ "$(yq -r 'select(.kind=="ConfigMap" and .metadata.name=="rel-scopes").data."scopes.yaml"' <<<"$sc" | yq -r '.[0].scope_key')" = aws/111122223333/eks/us-east-1/dev-cluster ] || bad "scopes ConfigMap missing/not verbatim"
 has "$(E "$sc" Job migrate)" LEASEGATE_SCOPES_FILE=/etc/leasegate/scopes.yaml || bad "migrate lacks LEASEGATE_SCOPES_FILE"
 [ "$(yq -r 'select(.kind=="Job").spec.template.spec.volumes[]?.configMap.name' <<<"$sc")" = rel-scopes ] || bad "scopes ConfigMap not mounted on migrate"
 [ "$(yq -r 'select(.kind=="Job").spec.template.spec.containers[0].volumeMounts[]? | select(.name=="scopes") | .mountPath + (.readOnly|tostring)' <<<"$sc")" = "/etc/leasegate/scopes.yamltrue" ] || bad "scopes mount"
@@ -133,6 +133,11 @@ grep -q SCOPES <<<"$(E "$sc" Deployment '^rel-worker$')$(E "$sc" Deployment '^re
 has "$(E "$(T)" Deployment '^rel-api$')" LEASEGATE_OIDC_MODE=dex || bad "default oidc mode is not dex"
 for dep in '^rel-api$' '^rel-worker$'; do has "$(E "$(T --set oidc.mode=google)" Deployment "$dep")" LEASEGATE_OIDC_MODE=google || bad "$dep lacks oidc google mode"; done
 if T --set oidc.mode=saml >/dev/null 2>&1; then bad "invalid oidc.mode accepted"; fi
+# requireHostedDomain: only rendered when set (null = mode default).
+grep -q REQUIRE_HOSTED_DOMAIN <<<"$(E "$(T)" Deployment '^rel-api$')" && bad "REQUIRE_HOSTED_DOMAIN rendered by default"
+has "$(E "$(T --set oidc.requireHostedDomain=false --set oidc.mode=google)" Deployment '^rel-worker$')" LEASEGATE_OIDC_REQUIRE_HOSTED_DOMAIN=false || bad "requireHostedDomain=false not rendered"
+has "$(E "$(T --set oidc.requireHostedDomain=true)" Deployment '^rel-api$')" LEASEGATE_OIDC_REQUIRE_HOSTED_DOMAIN=true || bad "requireHostedDomain=true not rendered"
+if T --set tuning.LEASEGATE_OIDC_REQUIRE_HOSTED_DOMAIN=true >/dev/null 2>&1; then bad "tuning may override LEASEGATE_OIDC_REQUIRE_HOSTED_DOMAIN"; fi
 # Metrics annotations: off by default, on request; port follows metrics.addr.
 [ -z "$(yq -r 'select(.kind=="Deployment").spec.template.metadata.annotations."prometheus.io/scrape"' <<<"$(T)" | grep -v '^---$\|^$\|null')" ] || bad "prometheus annotations on by default"
 pa="$(T --set metrics.prometheusAnnotations.enabled=true --set metrics.addr=:9191 --set podAnnotations.x=y)"

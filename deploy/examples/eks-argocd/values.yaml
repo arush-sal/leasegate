@@ -1,5 +1,5 @@
-# Example: LeaseGate on EKS, deployed by ArgoCD, managing EKS clusters in two regions of ONE AWS account.
-# All names (example.com, 111122223333, dev-use1, prod-apse2, ...) are placeholders: replace them.
+# Example: LeaseGate on EKS, deployed by ArgoCD, managing EKS clusters in one or more regions of an AWS account.
+# All names (example.com, 111122223333, dev-cluster, prod-cluster, regions) are placeholders: replace them.
 # Used by application.yaml (inline) or as `helm template leasegate deploy/helm/leasegate -f values.yaml`.
 env: production
 publicUrl: https://leasegate.example.com
@@ -18,7 +18,11 @@ database:
   allowOwnerRole: false   # doctor fails in production if the app role owns tables
 
 # Direct Google OIDC (no Dex). dex.* is simply the OIDC client config in both modes.
-oidc: {mode: google}
+oidc:
+  mode: google
+  # requireHostedDomain: null = mode default (true for google). When on, the token's hd claim must be in
+  # auth.allowedDomains; tokens without hd are admitted only if the email is in auth.allowedUsers.
+  requireHostedDomain: null
 dex:
   issuer: https://accounts.google.com
   clientId: 1234567890-example.apps.googleusercontent.com
@@ -29,7 +33,7 @@ session:
 auth:
   allowedConnectors: []            # must be empty in google mode
   allowedDomains: [example.com]    # checked against the token's hd claim
-  allowedUsers: [contractor@gmail.example]   # accounts without hd (consumer/vendor) must be listed exactly
+  allowedUsers: [contractor@example.net]   # external users (no hd claim) must be listed exactly when requireHostedDomain is on
   adminGroups: [leasegate-admins@example.com]
   approverGroups: [platform-leads@example.com]
   auditorGroups: [security@example.com]
@@ -40,8 +44,8 @@ directory:
 
 # Providers: the worker is the only pod that gets these (and the only SA with an IAM role).
 providers:
-  aws: {enabled: true, accountId: "111122223333", region: us-east-1}
-  eks: {enabled: true, accountId: "111122223333", regions: [us-east-1, ap-southeast-2]}
+  aws: {enabled: true, accountId: "111122223333", region: us-west-2}
+  eks: {enabled: true, accountId: "111122223333", regions: [us-west-2, eu-west-1]}   # example regions: list any number
   github:
     enabled: true
     appId: "123456"
@@ -78,15 +82,16 @@ networkPolicy:
         - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: databases}}
           podSelector: {matchLabels: {cnpg.io/cluster: leasegate-pg}}
       ports: [{port: 5432, protocol: TCP}]
-    # accounts.google.com, oauth2/www/admin.googleapis.com, sts/iam/eks.<region>.amazonaws.com (us-east-1, ap-southeast-2)
+    # accounts.google.com, oauth2/www/admin.googleapis.com, sts/iam/eks.<region>.amazonaws.com (your configured regions)
     # and api.github.com, all HTTPS. Not expressible per host; see the note above.
     - to:
         - ipBlock: {cidr: 0.0.0.0/0, except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16]}
       ports: [{port: 443, protocol: TCP}]
 
 # Declarative per-environment allowlists, applied by `leasegate migrate` (upsert only; unlisted scopes are left alone).
-# Dedicated protect tag: a cluster carrying leasegate-protect=true is not grantable. Never use a tag Terraform puts on
-# everything (e.g. Managed-By) as the protect tag: every grant would be denied (rejected unless explicitly overridden).
+# Dedicated protect tag: a principal carrying leasegate-protect=true is not grantable. Never use a tag your IaC puts on
+# everything as the protect tag: every grant in the scope would be denied. Pick a protect tag your IaC does not put on
+# parent resources (the cluster itself).
 scopes:
   - provider: aws
     scope_key: "111122223333"
@@ -94,7 +99,7 @@ scopes:
     protect_tag_value: "true"
   # Staging: broad (cluster scope allowed, edit access).
   - provider: eks
-    scope_key: aws/111122223333/eks/us-east-1/dev-use1
+    scope_key: aws/111122223333/eks/us-west-2/dev-cluster
     protect_tag_key: leasegate-protect
     protect_tag_value: "true"
     eks:
@@ -105,7 +110,7 @@ scopes:
       allow_cluster_scope: true
   # Production: narrow (read-only, named namespaces, no cluster scope).
   - provider: eks
-    scope_key: aws/111122223333/eks/ap-southeast-2/prod-apse2
+    scope_key: aws/111122223333/eks/eu-west-1/prod-cluster
     protect_tag_key: leasegate-protect
     protect_tag_value: "true"
     eks:

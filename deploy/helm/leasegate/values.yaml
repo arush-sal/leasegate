@@ -88,6 +88,9 @@ database:
 # https://accounts.google.com and auth.allowedConnectors must be empty (config validation enforces both).
 oidc:
   mode: dex   # dex | google
+  # Require the Google `hd` claim to match auth.allowedDomains (no hd => only exact auth.allowedUsers). null = mode default
+  # (true for google, false for dex); set explicitly to override. Rendered only when set.
+  requireHostedDomain: null
 
 # External OIDC provider (Dex, or Google when oidc.mode=google). Go is the confidential OIDC client.
 dex:

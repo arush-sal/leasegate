@@ -769,6 +769,12 @@
             "dex",
             "google"
           ]
+        },
+        "requireHostedDomain": {
+          "type": [
+            "boolean",
+            "null"
+          ]
         }
       }
     },
