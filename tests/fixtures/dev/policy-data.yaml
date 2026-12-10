@@ -1,0 +1,3 @@
+# Dev policy data overlay (LEASEGATE_POLICY_DATA_FILE): who may approve.
+# The embedded policy bundle names no approver group.
+approver_groups: ["group:platform-approvers@example.com"]

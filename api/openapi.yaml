@@ -167,6 +167,10 @@ components:
           type: string
           format: uuid
           description: Configuration writes only; the resource, scope or identity mapping changed.
+        required_approvers:
+          type: array
+          items: {type: string}
+          description: Request create only; who may approve a PENDING_APPROVAL request ("group:<email>" or "user:<sub>").
     Operation:
       type: object
       required: [operation_id, operation_type, created_at, state]

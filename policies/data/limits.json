@@ -14,7 +14,10 @@
       "triage",
       "write"
     ],
-    "approver_group": "group:platform-approvers@example.com",
+    "approver_groups": [],
+    "approver_groups_by_provider": {},
+    "approver_groups_by_scope": {},
+    "approver_groups_by_catalog": {},
     "aws": {
       "entitlements": {
         "iam_user_policy": "attach",

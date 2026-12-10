@@ -206,7 +206,7 @@ func (s *server) submit(ctx context.Context, p session.Principal, o op, b create
 	}
 	d, err := s.d.Authz.Authorize(ctx, p.Actor(), policy.Request{Action: action, Provider: b.Provider, ResourceKeys: keys,
 		EdgeKey: b.EdgeKey, Entitlement: b.Entitlement, DurationSeconds: duration, Reason: b.Reason, Beneficiary: ben, IAM: iam,
-		EmergencyRecent: recent})
+		EmergencyRecent: recent, CatalogID: s.catalogID(ctx, b, benID)})
 	if emergency { // FLOW-004 Go cap, independent of OPA
 		err = errors.Join(err, guard.CheckEmergency(time.Duration(duration)*time.Second, recent, s.d.EmergencyMaxPerDay))
 	}
@@ -292,6 +292,25 @@ func (s *server) submit(ctx context.Context, p session.Principal, o op, b create
 			Payload: map[string]any{"request_id": req.ID, "status": req.Status, "required_approvers": approvers, "emergency": emergency}})
 		return acc, err
 	})
+}
+
+// catalogID names the catalog item whose request edge for the beneficiary is
+// exactly this request ("" if none): it selects approver_groups_by_catalog.
+func (s *server) catalogID(ctx context.Context, b createBody, beneficiary uuid.UUID) string {
+	if !isAWS(b.Provider) || len(s.d.Catalog) == 0 {
+		return ""
+	}
+	user, err := awsPrincipal(ctx, db.New(s.d.Store.Pool), beneficiary)
+	if err != nil {
+		return ""
+	}
+	for _, it := range s.d.Catalog {
+		edge, ent, ok := iamRequestEdge(it.TargetKey, user)
+		if ok && !it.Emergency && edge == b.EdgeKey && ent.Kind == b.Entitlement.Kind && ent.Permission == b.Entitlement.Permission {
+			return it.ID
+		}
+	}
+	return ""
 }
 
 func (s *server) recentEmergencies(ctx context.Context, q *db.Queries, beneficiary uuid.UUID) (int, error) {

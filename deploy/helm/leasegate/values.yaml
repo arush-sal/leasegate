@@ -180,6 +180,18 @@ githubLink:
   clientId: ""
   clientSecret: {existingSecret: "", key: client-secret}
 
+# Policy data overlay (docs: policy.md), merged into the embedded policy by api and worker. Who may approve:
+# required_approvers is the most specific non-empty list (catalog item > scope > provider > global approver_groups).
+# Every "group:" listed here must also be in auth.approverGroups (or auth.adminGroups); doctor fails otherwise in
+# production and staging, and fails when approver_groups is empty. Example:
+#   data:
+#     approver_groups: ["group:approvers@example.com"]
+#     approver_groups_by_provider: {eks: ["group:k8s-approvers@example.com"]}
+#     approver_groups_by_scope: {"111122223333": ["group:acct-approvers@example.com"]}
+#     approver_groups_by_catalog: {read-logs: ["group:logs-approvers@example.com"]}
+policy:
+  data: {}
+
 # Declarative provider scopes (per-environment allowlists), applied by `leasegate migrate` (never deleted when removed).
 # Rendered verbatim into a ConfigMap, mounted on the migrate Job only. Schema: see docs. Empty = nothing rendered.
 scopes: []

@@ -11,7 +11,6 @@ import (
 
 	"github.com/arush-sal/leasegate/internal/guard"
 	"github.com/arush-sal/leasegate/internal/policy"
-	"github.com/arush-sal/leasegate/policies"
 )
 
 var (
@@ -95,7 +94,7 @@ func TestAuthorizeApprovalGoHardChecks(t *testing.T) {
 
 // T-28 with the real bundle: OPA itself requires approver authority.
 func TestAuthorizeApprovalRealPolicy(t *testing.T) {
-	a := authorizer(t, load(t, policies.Bundle), safeStore())
+	a := authorizer(t, bundled(t), safeStore())
 	ctx := context.Background()
 
 	d, err := a.AuthorizeApproval(ctx, approver, approval(policy.ActionApprovalApprove))
@@ -153,7 +152,7 @@ func provision() policy.Provision {
 // The worker preflight decision re-runs the guard and the current policy.
 func TestAuthorizeProvision(t *testing.T) {
 	ctx := context.Background()
-	embedded := load(t, policies.Bundle)
+	embedded := bundled(t)
 
 	d, snap, err := authorizer(t, embedded, safeStore()).AuthorizeProvision(ctx, requester, provision())
 	if err != nil || !d.Allow || d.Entrypoint != policy.EntrypointProvision || snap.Terraform != guard.ConfirmedNonTerraform || snap.Edge != guard.EdgeAbsent {
@@ -215,7 +214,7 @@ func TestAuthorizeProvision(t *testing.T) {
 // ID-004: only an admin with a fresh role check may request for someone else.
 func TestAuthorizeOnBehalf(t *testing.T) {
 	ctx := context.Background()
-	for _, e := range []*policy.Engine{load(t, bundle(allowAll)), load(t, policies.Bundle)} {
+	for _, e := range []*policy.Engine{load(t, bundle(allowAll)), bundled(t)} {
 		a := authorizer(t, e, safeStore())
 		other := withReq(githubRead(), func(r *policy.Request) { r.Beneficiary = policy.Principal{GoogleSub: "sub-someone-else"} })
 		if _, err := a.Authorize(ctx, requester, other); !errors.Is(err, policy.ErrOnBehalfRequiresAdmin) {
@@ -243,7 +242,7 @@ func TestAuthorizeOnBehalf(t *testing.T) {
 func TestDecisionRecord(t *testing.T) {
 	ctx := context.Background()
 	actorID := uuid.New()
-	embedded := load(t, policies.Bundle)
+	embedded := bundled(t)
 
 	d, err := authorizer(t, embedded, safeStore()).Authorize(ctx, requester, githubRead())
 	r := d.Record(&actorID, err)
@@ -291,7 +290,7 @@ func TestDecisionRecord(t *testing.T) {
 // edge, a plain grant onto a shareable edge, and a share on a protected target.
 func TestAuthorizeProvisionShare(t *testing.T) {
 	ctx := context.Background()
-	embedded := load(t, policies.Bundle)
+	embedded := bundled(t)
 	share := provision()
 	share.Share = true
 	shareable := guard.Edge{BrokerCreated: true, Removable: true, Shareable: true}

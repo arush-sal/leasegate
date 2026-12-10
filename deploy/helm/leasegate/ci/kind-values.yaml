@@ -19,6 +19,10 @@ auth:
   adminGroups: [admins@example.com]
   approverGroups: [platform-approvers@example.com]
   auditorGroups: [auditors@example.com]
+# Who may approve (doctor fails staging without approver groups); the group is also in auth.approverGroups.
+policy:
+  data:
+    approver_groups: ["group:platform-approvers@example.com"]
 ingress:
   enabled: true
   className: traefik

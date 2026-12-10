@@ -770,6 +770,8 @@ export interface components {
              * @description Configuration writes only; the resource, scope or identity mapping changed.
              */
             entity_id?: string;
+            /** @description Request create only; who may approve a PENDING_APPROVAL request ("group:<email>" or "user:<sub>"). */
+            required_approvers?: string[];
         };
         Operation: {
             /** Format: uuid */

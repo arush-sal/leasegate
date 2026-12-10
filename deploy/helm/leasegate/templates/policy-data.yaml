@@ -1,0 +1,12 @@
+{{- if .Values.policy.data }}
+# Policy data overlay (approver groups), merged into the embedded policy at process start; read by api (and its doctor
+# init container) and worker via LEASEGATE_POLICY_DATA_FILE. Pods roll on change (checksum/policy-data annotation).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "leasegate.name" . }}-policy-data
+  labels: {{ include "leasegate.labels" . | nindent 4 }}
+data:
+  policy-data.yaml: |
+    {{- toYaml .Values.policy.data | nindent 4 }}
+{{- end }}

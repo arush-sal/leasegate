@@ -246,7 +246,7 @@ func TestEvaluateRecordsDecision(t *testing.T) {
 }
 
 func TestEvaluateConcurrent(t *testing.T) {
-	e := load(t, policies.Bundle)
+	e := bundled(t)
 	in := readFixture(t, "allow/request/github_read")
 	var wg sync.WaitGroup
 	for range 32 {
@@ -285,7 +285,7 @@ func strictInput(b []byte) (policy.Input, error) {
 // TestFixtures runs the shared Rego fixtures through the embedded bundle.
 // allow/deny must decode strictly into policy.Input; malformed must not.
 func TestFixtures(t *testing.T) {
-	e := load(t, policies.Bundle)
+	e := bundled(t)
 	entrypoints := map[string]policy.Entrypoint{
 		"request":       policy.EntrypointRequest,
 		"emergency":     policy.EntrypointEmergency,

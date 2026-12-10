@@ -3,9 +3,22 @@
 # description: Input validation and helpers shared by every LeaseGate entrypoint.
 package leasegate.lib
 
-# limits is reviewed, embedded data (policies/data/limits.json). It is NOT yet
-# schema-validated at load (ADR-0002), so safety caps are also hard-coded here and in Go.
+# limits is reviewed, embedded data (policies/data/limits.json) merged at load
+# with the operator's policy data overlay (LEASEGATE_POLICY_DATA_FILE). Go
+# validates the overlay strictly and lets it only tighten the embedded caps;
+# safety caps are also hard-coded here and in Go.
 limits := data.data.limits
+
+# required_approvers: the most specific non-empty approver list wins and
+# replaces the others: catalog item > scope > provider > global
+# approver_groups. Empty when none resolves (request.create then denies).
+required_approvers := limits.approver_groups_by_catalog[input.resource.catalog_id] if {
+	count(limits.approver_groups_by_catalog[input.resource.catalog_id]) > 0
+} else := limits.approver_groups_by_scope[input.resource.scope_key] if {
+	count(limits.approver_groups_by_scope[input.resource.scope_key]) > 0
+} else := limits.approver_groups_by_provider[input.resource.provider] if {
+	count(limits.approver_groups_by_provider[input.resource.provider]) > 0
+} else := limits.approver_groups
 
 # emergency_hard_cap_seconds is the spec 7.1 emergency ceiling; data can lower it, never raise it.
 emergency_hard_cap_seconds := 3600
