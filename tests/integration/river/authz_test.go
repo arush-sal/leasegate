@@ -75,7 +75,7 @@ func snapshotGrantFor(t *testing.T, e *jobstest.Env, edge string, roles []string
 // (the worker's own hard guard denies a non-admin one before OPA runs).
 func TestPolicyAuthorizerProvision(t *testing.T) {
 	e := jobstest.New(t, "")
-	engine, err := policy.Load(ctx, policies.Bundle, 2*time.Second)
+	engine, err := policy.Load(ctx, policies.Bundle, 2*time.Second, policy.WithData(policy.Overlay{ApproverGroups: []string{"group:platform-approvers@example.com"}}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +206,7 @@ func TestWorkerGuardAdminFromRecordedDecision(t *testing.T) {
 // externally owned (OBSERVED) edge is still denied ALREADY_HAS_ACCESS.
 func TestSharedEdgePolicyAuthorizer(t *testing.T) {
 	e := jobstest.New(t, "")
-	engine, err := policy.Load(ctx, policies.Bundle, 2*time.Second)
+	engine, err := policy.Load(ctx, policies.Bundle, 2*time.Second, policy.WithData(policy.Overlay{ApproverGroups: []string{"group:platform-approvers@example.com"}}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -288,7 +288,7 @@ func TestShareRequiresExpectedPostState(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := jobstest.New(t, "")
-			engine, err := policy.Load(ctx, policies.Bundle, 2*time.Second)
+			engine, err := policy.Load(ctx, policies.Bundle, 2*time.Second, policy.WithData(policy.Overlay{ApproverGroups: []string{"group:platform-approvers@example.com"}}))
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -9,7 +9,6 @@ import (
 
 	"github.com/arush-sal/leasegate/internal/guard"
 	"github.com/arush-sal/leasegate/internal/policy"
-	"github.com/arush-sal/leasegate/policies"
 )
 
 var now = time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)
@@ -237,7 +236,7 @@ func TestAllowAllPolicyStillBlocked(t *testing.T) {
 
 // TestRealPolicyAndGuard runs the embedded bundle; T-29 must be denied in both OPA and Go.
 func TestRealPolicyAndGuard(t *testing.T) {
-	e := load(t, policies.Bundle)
+	e := bundled(t)
 
 	d, err := authorizer(t, e, safeStore()).Authorize(context.Background(), requester, githubRead())
 	if err != nil || !d.Allow || !d.RequiresApproval {

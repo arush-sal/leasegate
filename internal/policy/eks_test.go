@@ -9,7 +9,6 @@ import (
 	"github.com/arush-sal/leasegate/internal/domain"
 	"github.com/arush-sal/leasegate/internal/guard"
 	"github.com/arush-sal/leasegate/internal/policy"
-	"github.com/arush-sal/leasegate/policies"
 )
 
 const (
@@ -40,7 +39,7 @@ func eksRequest(perm string, ns ...string) policy.Request {
 // Input schema 4 carries entitlement.eks; Rego and the Go hard check both
 // require the EKS kind with an exact, bounded scope (EKS-001, OPA).
 func TestEKSRequestPolicy(t *testing.T) {
-	bundled := authorizer(t, load(t, policies.Bundle), eksStore())
+	bundled := authorizer(t, bundled(t), eksStore())
 	allow := authorizer(t, load(t, bundle(allowAll)), eksStore())
 	many := make([]string, 26)
 	for i := range many {
@@ -102,7 +101,7 @@ func TestEKSHardCheckOnApprovalAndProvision(t *testing.T) {
 }
 
 func TestEKSConfiguration(t *testing.T) {
-	a := authorizer(t, load(t, policies.Bundle), safeStore())
+	a := authorizer(t, bundled(t), safeStore())
 	for _, tc := range []struct {
 		name string
 		cfg  policy.Configuration
