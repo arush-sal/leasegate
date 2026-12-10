@@ -1,6 +1,6 @@
 module github.com/arush-sal/leasegate/tools/act
 
-go 1.27.4
+go 1.27.5
 
 tool github.com/nektos/act
 

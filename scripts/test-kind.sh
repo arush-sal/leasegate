@@ -14,9 +14,9 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 # Pinned dependencies (bump together; digests verified at pull time).
-KIND_NODE=kindest/node:v1.36.1@sha256:3489c7674813ba5d8b1a9977baea8a6e553784dab7b84759d1014dbd78f7ebd5
-TRAEFIK_CHART=oci://ghcr.io/traefik/helm/traefik TRAEFIK_VERSION=43.0.0
-TRAEFIK_IMAGE_TAG=v3.8.0@sha256:00c9734983e74ae35a1fc18eaee9e9da13f3dde95c4e45b3b8c3b60e0dbd2d17
+KIND_NODE=kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed
+TRAEFIK_CHART=oci://ghcr.io/traefik/helm/traefik TRAEFIK_VERSION=43.1.0
+TRAEFIK_IMAGE_TAG=v3.8.1@sha256:e7db1d52872c35deece0a5094549bd49ff8f63f940b88b92b9fc6a48a80c729a
 CM_CHART=oci://quay.io/jetstack/charts/cert-manager CM_VERSION=v1.21.3
 CM_DIGESTS=(--set image.digest=sha256:9f4f96a33c7774cef24466fcd85031997531a03a8d117f151126baa8d1290dcc
   --set webhook.image.digest=sha256:055ac8e9de6a0ba6763794838fe38944acc650f68ebe1b01dd8be079e580f458

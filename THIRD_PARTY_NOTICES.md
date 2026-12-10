@@ -17,7 +17,7 @@ minified web bundle strips license comments, so notices must be shipped separate
 
 | Component | License | Copyright |
 |---|---|---|
-| Go standard library and runtime (go1.27.4) | BSD-3-Clause | Copyright 2009 The Go Authors |
+| Go standard library and runtime (go1.27.5) | BSD-3-Clause | Copyright 2009 The Go Authors |
 
 ## Go modules linked into the binary (38)
 
