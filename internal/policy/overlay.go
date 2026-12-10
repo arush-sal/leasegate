@@ -100,6 +100,9 @@ func validApprovers(where string, list []string) error {
 		if !ok || (kind != "group" && kind != "user") || id == "" || strings.ContainsAny(id, " \t\r\n") {
 			return fmt.Errorf("policy data: %s: %q must be group:<email> or user:<google_sub>", where, a)
 		}
+		if kind == "group" && id != strings.ToLower(id) {
+			return fmt.Errorf("policy data: %s: %q must be lowercase (groups are matched lowercased)", where, a)
+		}
 		if seen[a] {
 			return fmt.Errorf("policy data: %s: duplicate %q", where, a)
 		}

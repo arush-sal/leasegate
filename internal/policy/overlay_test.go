@@ -256,3 +256,10 @@ func TestAuthorizeResolvesScopeAndCatalogApprovers(t *testing.T) {
 		t.Fatalf("catalog: %+v %v", d.RequiredApprovers, err)
 	}
 }
+
+// Group names are compared lowercased everywhere else, so a mixed-case overlay group could never match an approver.
+func TestParseOverlayRejectsMixedCaseGroup(t *testing.T) {
+	if _, err := policy.ParseOverlay([]byte(`approver_groups: ["group:Approvers@Example.com"]`)); err == nil {
+		t.Fatal("mixed-case group accepted")
+	}
+}

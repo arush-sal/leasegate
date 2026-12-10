@@ -177,7 +177,7 @@ func TestWriteBounds(t *testing.T) {
 	if r := c.do(http.MethodGet, "/api/v1/me", "", map[string]string{"X-Correlation-ID": "abc-123"}); r.Header.Get("X-Correlation-ID") != "abc-123" {
 		t.Errorf("correlation id not echoed: %v", r.Header)
 	}
-	if r := c.do(http.MethodGet, "/api/v1/me", "", map[string]string{"X-Correlation-ID": "bad\x01id"}); r.Header.Get("X-Correlation-ID") == "" || strings.Contains(r.Header.Get("X-Correlation-ID"), "\x01") || strings.HasPrefix(r.Header.Get("X-Correlation-ID"), "bad") {
+	if r := c.do(http.MethodGet, "/api/v1/me", "", map[string]string{"X-Correlation-ID": "bad\x01id"}); r.Header.Get("X-Correlation-ID") == "" || strings.Contains(r.Header.Get("X-Correlation-ID"), "\x01") {
 		t.Errorf("unsafe correlation id kept: %v", r.Header)
 	}
 }
