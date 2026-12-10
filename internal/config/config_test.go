@@ -126,6 +126,11 @@ func TestRejects(t *testing.T) {
 		"bad level":             {map[string]string{"LEASEGATE_LOG_LEVEL": "loud"}, "LEASEGATE_LOG_LEVEL"},
 		"bad env":               {map[string]string{"LEASEGATE_ENV": "qa"}, "LEASEGATE_ENV"},
 		"no database":           {map[string]string{"LEASEGATE_DATABASE_URL": ""}, "LEASEGATE_DATABASE_URL"},
+		"app role injection":    {map[string]string{"LEASEGATE_DATABASE_APP_ROLE": `x"; DROP TABLE y; --`}, "LEASEGATE_DATABASE_APP_ROLE"},
+		"app role uppercase":    {map[string]string{"LEASEGATE_DATABASE_APP_ROLE": "LeaseGate"}, "LEASEGATE_DATABASE_APP_ROLE"},
+		"app role too long":     {map[string]string{"LEASEGATE_DATABASE_APP_ROLE": strings.Repeat("a", 64)}, "LEASEGATE_DATABASE_APP_ROLE"},
+		"app role reserved":     {map[string]string{"LEASEGATE_DATABASE_APP_ROLE": "pg_monitor"}, "LEASEGATE_DATABASE_APP_ROLE"},
+		"bad allow owner role":  {map[string]string{"LEASEGATE_DATABASE_ALLOW_OWNER_ROLE": "maybe"}, "LEASEGATE_DATABASE_ALLOW_OWNER_ROLE"},
 		"relative public url":   {map[string]string{"LEASEGATE_PUBLIC_URL": "/x"}, "LEASEGATE_PUBLIC_URL"},
 		"evidence ttl > 24h":    {map[string]string{"LEASEGATE_GUARD_EVIDENCE_TTL": "25h"}, "LEASEGATE_GUARD_EVIDENCE_TTL"},
 		"job timeout >= rescue": {map[string]string{"LEASEGATE_JOBS_JOB_TIMEOUT": "2m"}, "LEASEGATE_JOBS_JOB_TIMEOUT"},
@@ -155,6 +160,19 @@ func TestRejects(t *testing.T) {
 	e["LEASEGATE_SESSION_INSECURE_DEV_COOKIES"] = "true"
 	if _, err := config.Load(env(e)); err != nil {
 		t.Errorf("insecure cookies on dev loopback: %v", err)
+	}
+}
+
+func TestDatabaseRoles(t *testing.T) {
+	c, err := config.Load(env(dev()))
+	if err != nil || c.DatabaseAppRole != "" || c.DatabaseAllowOwnerRole {
+		t.Fatalf("defaults: %q %v %v", c.DatabaseAppRole, c.DatabaseAllowOwnerRole, err)
+	}
+	e := dev()
+	e["LEASEGATE_DATABASE_APP_ROLE"] = "leasegate_app"
+	e["LEASEGATE_DATABASE_ALLOW_OWNER_ROLE"] = "true"
+	if c, err = config.Load(env(e)); err != nil || c.DatabaseAppRole != "leasegate_app" || !c.DatabaseAllowOwnerRole {
+		t.Fatalf("set: %q %v %v", c.DatabaseAppRole, c.DatabaseAllowOwnerRole, err)
 	}
 }
 
