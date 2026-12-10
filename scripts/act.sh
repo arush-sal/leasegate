@@ -10,7 +10,7 @@
 # path on the host (bind-mounted mktemp files), so the job containers use --network host and a shared $work/tmp.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-image="catthehacker/ubuntu:act-latest@sha256:fc96e68f607a38291c8057b4280aeba5e7164994c7262c09b15dc81cd786f1f1"
+image="catthehacker/ubuntu:act-latest@sha256:db781e887cc8caf5b0bc42ae9b8101b2a882c8fd1c29070b64d73b3cd5a7fd39"
 docker image inspect "$image" >/dev/null 2>&1 || docker pull "$image"
 work="$(mktemp -d)"
 cleanup() {

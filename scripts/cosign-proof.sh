@@ -6,7 +6,7 @@
 # Writes dist/checksums.txt.cosign-proof.bundle and dist/cosign-proof.pub (proof record only).
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
-registry_image=registry:3@sha256:82f6ff4a7f982960c8aa51617fea3aabc485df6e55cce80d22deb1de36f1bc3c
+registry_image=registry:3@sha256:66d78699d82f4e3d727920a71d4eea2fca96629a9179a92e3e5374c93283fdf5
 command -v cosign >/dev/null || { echo "cosign not on PATH" >&2; exit 1; }
 [ -s dist/checksums.txt ] || { echo "dist/checksums.txt missing; run make snapshot first" >&2; exit 1; }
 key="$(mktemp -d)"
