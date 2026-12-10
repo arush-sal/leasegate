@@ -50,7 +50,7 @@ capabilities:
 
 {{/* Environment shared by api, worker and migrate (config contract: internal/config). Values only reference Secrets. */}}
 {{- define "leasegate.env" -}}
-{{- $reserved := list "LEASEGATE_EMAIL_ENABLED" "LEASEGATE_EMAIL_SMTP_ADDR" "LEASEGATE_EMAIL_FROM" "LEASEGATE_EMAIL_USERNAME" "LEASEGATE_EMAIL_PASSWORD" "LEASEGATE_EMAIL_START_TLS" "LEASEGATE_SLACK_ENABLED" "LEASEGATE_SLACK_SIGNING_SECRET" "LEASEGATE_SLACK_BOT_TOKEN" "LEASEGATE_SLACK_ENDPOINT" "LEASEGATE_JIRA_ENABLED" "LEASEGATE_JIRA_WEBHOOK_SECRET" "LEASEGATE_JIRA_BASE_URL" "LEASEGATE_JIRA_API_USER" "LEASEGATE_JIRA_API_TOKEN" "LEASEGATE_JIRA_CATALOG_FIELD" "LEASEGATE_JIRA_DURATION_FIELD" "LEASEGATE_JIRA_REASON_FIELD" "LEASEGATE_JIRA_PROJECT_KEY" "LEASEGATE_JIRA_STATUS_TRACKING" "LEASEGATE_ENV" "LEASEGATE_PROVIDERS_MODE" "LEASEGATE_DATABASE_URL" "LEASEGATE_DATABASE_APP_ROLE" "LEASEGATE_DATABASE_ALLOW_OWNER_ROLE" "LEASEGATE_SCOPES_FILE" "LEASEGATE_OIDC_MODE" "LEASEGATE_OIDC_REQUIRE_HOSTED_DOMAIN" "LEASEGATE_PUBLIC_URL" "LEASEGATE_OIDC_ISSUER" "LEASEGATE_OIDC_CLIENT_ID" "LEASEGATE_OIDC_CLIENT_SECRET" "LEASEGATE_OIDC_REDIRECT_URL" "LEASEGATE_METRICS_ADDR" "LEASEGATE_LOG_LEVEL" "LEASEGATE_SESSION_INSECURE_DEV_COOKIES" "LEASEGATE_SESSION_AUDIT_PSEUDONYM_KEY" "LEASEGATE_DIRECTORY_MODE" "LEASEGATE_DIRECTORY_STATIC_FILE" "LEASEGATE_DIRECTORY_SERVICE_ACCOUNT_FILE" "LEASEGATE_DIRECTORY_ADMIN_SUBJECT" "LEASEGATE_DIRECTORY_BASE_URL" "LEASEGATE_HTTP_ADDR" "LEASEGATE_SHUTDOWN_TIMEOUT" "LEASEGATE_PROVIDERS_MOCK_STATE_PATH" "LEASEGATE_PROVIDERS_AWS_ENABLED" "LEASEGATE_PROVIDERS_AWS_ACCOUNT_ID" "LEASEGATE_PROVIDERS_AWS_REGION" "LEASEGATE_PROVIDERS_AWS_ENDPOINT" "LEASEGATE_PROVIDERS_AWS_ALLOW_CUSTOM_ENDPOINT" "LEASEGATE_PROVIDERS_EKS_ENABLED" "LEASEGATE_PROVIDERS_EKS_ACCOUNT_ID" "LEASEGATE_PROVIDERS_EKS_REGIONS" "LEASEGATE_PROVIDERS_EKS_ENDPOINT" "LEASEGATE_PROVIDERS_GITHUB_ENABLED" "LEASEGATE_PROVIDERS_GITHUB_APP_ID" "LEASEGATE_PROVIDERS_GITHUB_PRIVATE_KEY" "LEASEGATE_PROVIDERS_GITHUB_ENDPOINT" "LEASEGATE_GITHUB_LINK_CLIENT_ID" "LEASEGATE_GITHUB_LINK_CLIENT_SECRET" "LEASEGATE_GITHUB_LINK_AUTH_ENDPOINT" "LEASEGATE_GITHUB_LINK_ENDPOINT" "LEASEGATE_AUTH_ALLOWED_DOMAINS" "LEASEGATE_AUTH_ALLOWED_CONNECTORS" "LEASEGATE_AUTH_ALLOWED_USERS" "LEASEGATE_AUTH_ALLOWED_GROUPS" "LEASEGATE_AUTH_ADMIN_USERS" "LEASEGATE_AUTH_ADMIN_GROUPS" "LEASEGATE_AUTH_APPROVER_USERS" "LEASEGATE_AUTH_APPROVER_GROUPS" "LEASEGATE_AUTH_AUDITOR_USERS" "LEASEGATE_AUTH_AUDITOR_GROUPS" "LEASEGATE_AUTH_SELF_APPROVE_USERS" "LEASEGATE_AUTH_ALLOW_ANY_DOMAIN_USER" -}}
+{{- $reserved := list "LEASEGATE_EMAIL_ENABLED" "LEASEGATE_EMAIL_SMTP_ADDR" "LEASEGATE_EMAIL_FROM" "LEASEGATE_EMAIL_USERNAME" "LEASEGATE_EMAIL_PASSWORD" "LEASEGATE_EMAIL_START_TLS" "LEASEGATE_SLACK_ENABLED" "LEASEGATE_SLACK_SIGNING_SECRET" "LEASEGATE_SLACK_BOT_TOKEN" "LEASEGATE_SLACK_ENDPOINT" "LEASEGATE_JIRA_ENABLED" "LEASEGATE_JIRA_WEBHOOK_SECRET" "LEASEGATE_JIRA_BASE_URL" "LEASEGATE_JIRA_API_USER" "LEASEGATE_JIRA_API_TOKEN" "LEASEGATE_JIRA_CATALOG_FIELD" "LEASEGATE_JIRA_DURATION_FIELD" "LEASEGATE_JIRA_REASON_FIELD" "LEASEGATE_JIRA_PROJECT_KEY" "LEASEGATE_JIRA_STATUS_TRACKING" "LEASEGATE_ENV" "LEASEGATE_PROVIDERS_MODE" "LEASEGATE_DATABASE_URL" "LEASEGATE_DATABASE_APP_ROLE" "LEASEGATE_DATABASE_ALLOW_OWNER_ROLE" "LEASEGATE_SCOPES_FILE" "LEASEGATE_POLICY_DATA_FILE" "LEASEGATE_OIDC_MODE" "LEASEGATE_OIDC_REQUIRE_HOSTED_DOMAIN" "LEASEGATE_PUBLIC_URL" "LEASEGATE_OIDC_ISSUER" "LEASEGATE_OIDC_CLIENT_ID" "LEASEGATE_OIDC_CLIENT_SECRET" "LEASEGATE_OIDC_REDIRECT_URL" "LEASEGATE_METRICS_ADDR" "LEASEGATE_LOG_LEVEL" "LEASEGATE_SESSION_INSECURE_DEV_COOKIES" "LEASEGATE_SESSION_AUDIT_PSEUDONYM_KEY" "LEASEGATE_DIRECTORY_MODE" "LEASEGATE_DIRECTORY_STATIC_FILE" "LEASEGATE_DIRECTORY_SERVICE_ACCOUNT_FILE" "LEASEGATE_DIRECTORY_ADMIN_SUBJECT" "LEASEGATE_DIRECTORY_BASE_URL" "LEASEGATE_HTTP_ADDR" "LEASEGATE_SHUTDOWN_TIMEOUT" "LEASEGATE_PROVIDERS_MOCK_STATE_PATH" "LEASEGATE_PROVIDERS_AWS_ENABLED" "LEASEGATE_PROVIDERS_AWS_ACCOUNT_ID" "LEASEGATE_PROVIDERS_AWS_REGION" "LEASEGATE_PROVIDERS_AWS_ENDPOINT" "LEASEGATE_PROVIDERS_AWS_ALLOW_CUSTOM_ENDPOINT" "LEASEGATE_PROVIDERS_EKS_ENABLED" "LEASEGATE_PROVIDERS_EKS_ACCOUNT_ID" "LEASEGATE_PROVIDERS_EKS_REGIONS" "LEASEGATE_PROVIDERS_EKS_ENDPOINT" "LEASEGATE_PROVIDERS_GITHUB_ENABLED" "LEASEGATE_PROVIDERS_GITHUB_APP_ID" "LEASEGATE_PROVIDERS_GITHUB_PRIVATE_KEY" "LEASEGATE_PROVIDERS_GITHUB_ENDPOINT" "LEASEGATE_GITHUB_LINK_CLIENT_ID" "LEASEGATE_GITHUB_LINK_CLIENT_SECRET" "LEASEGATE_GITHUB_LINK_AUTH_ENDPOINT" "LEASEGATE_GITHUB_LINK_ENDPOINT" "LEASEGATE_AUTH_ALLOWED_DOMAINS" "LEASEGATE_AUTH_ALLOWED_CONNECTORS" "LEASEGATE_AUTH_ALLOWED_USERS" "LEASEGATE_AUTH_ALLOWED_GROUPS" "LEASEGATE_AUTH_ADMIN_USERS" "LEASEGATE_AUTH_ADMIN_GROUPS" "LEASEGATE_AUTH_APPROVER_USERS" "LEASEGATE_AUTH_APPROVER_GROUPS" "LEASEGATE_AUTH_AUDITOR_USERS" "LEASEGATE_AUTH_AUDITOR_GROUPS" "LEASEGATE_AUTH_SELF_APPROVE_USERS" "LEASEGATE_AUTH_ALLOW_ANY_DOMAIN_USER" -}}
 {{- /* NAME_FILE would also override a reserved NAME (config reads both), so reserve the _FILE form too. */ -}}
 {{- if and (eq .Values.env "production") (eq .Values.directory.mode "static") }}{{ fail "directory.mode=static is not allowed with env=production" }}{{ end }}
 - name: LEASEGATE_ENV
@@ -77,6 +77,10 @@ capabilities:
 {{- if and (eq $comp "migrate") .Values.scopes }}
 - name: LEASEGATE_SCOPES_FILE
   value: /etc/leasegate/scopes.yaml
+{{- end }}
+{{- if include "leasegate.policyDataMount" . }}
+- name: LEASEGATE_POLICY_DATA_FILE
+  value: /etc/leasegate/policy-data/policy-data.yaml
 {{- end }}
 - name: LEASEGATE_OIDC_MODE
   value: {{ .Values.oidc.mode | quote }}
@@ -194,9 +198,11 @@ capabilities:
 GitHub App key Secret (worker only), scopes ConfigMap (migrate only). Needs the merged .component. */}}
 {{- define "leasegate.hasVolumes" -}}
 {{- $d := .Values.directory -}}
-{{- if or $d.serviceAccount.existingSecret (eq $d.mode "static") .Values.trustedCA.existingSecret (include "leasegate.ghKey" .) (include "leasegate.scopesMount" .) }}yes{{ end -}}
+{{- if or $d.serviceAccount.existingSecret (eq $d.mode "static") .Values.trustedCA.existingSecret (include "leasegate.ghKey" .) (include "leasegate.scopesMount" .) (include "leasegate.policyDataMount" .) }}yes{{ end -}}
 {{- end }}
 {{- define "leasegate.ghKey" -}}{{ if and (eq (.component | default "") "worker") .Values.providers.github.enabled }}{{ required "providers.github.privateKey.existingSecret is required with providers.github.enabled" .Values.providers.github.privateKey.existingSecret }}{{ end }}{{- end }}
+{{- /* policy.data (approver groups) is evaluated by api (and its doctor init container) and worker. */ -}}
+{{- define "leasegate.policyDataMount" -}}{{ if and (has (.component | default "") (list "api" "worker")) .Values.policy.data }}yes{{ end }}{{- end }}
 {{- define "leasegate.scopesMount" -}}{{ if and (eq (.component | default "") "migrate") .Values.scopes }}yes{{ end }}{{- end }}
 {{- define "leasegate.volumes" -}}
 {{- $d := .Values.directory }}
@@ -222,6 +228,10 @@ volumes:
   - name: scopes
     configMap: {name: {{ include "leasegate.name" . }}-scopes}
   {{- end }}
+  {{- if include "leasegate.policyDataMount" . }}
+  - name: policy-data
+    configMap: {name: {{ include "leasegate.name" . }}-policy-data}
+  {{- end }}
 {{- end }}
 {{- end }}
 {{- define "leasegate.volumeMounts" -}}
@@ -243,6 +253,9 @@ volumeMounts:
   {{- if include "leasegate.scopesMount" . }}
   - {name: scopes, mountPath: /etc/leasegate/scopes.yaml, subPath: scopes.yaml, readOnly: true}
   {{- end }}
+  {{- if include "leasegate.policyDataMount" . }}
+  - {name: policy-data, mountPath: /etc/leasegate/policy-data, readOnly: true}
+  {{- end }}
 {{- end }}
 {{- end }}
 
@@ -260,6 +273,10 @@ volumeMounts:
 {{/* Pod annotations: podAnnotations plus optional prometheus.io scrape hints (api, worker). */}}
 {{- define "leasegate.podAnnotations" -}}
 {{- $a := deepCopy .Values.podAnnotations }}
+{{- with .Values.policy.data }}
+{{- /* policy data is read at process start: roll api and worker when it changes. */ -}}
+{{- $_ := set $a "checksum/policy-data" (toJson . | sha256sum) }}
+{{- end }}
 {{- if .Values.metrics.prometheusAnnotations.enabled }}
 {{- $_ := set $a "prometheus.io/scrape" "true" }}
 {{- $_ := set $a "prometheus.io/port" (include "leasegate.metricsPort" .) }}

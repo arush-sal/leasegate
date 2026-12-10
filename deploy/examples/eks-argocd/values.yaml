@@ -37,6 +37,11 @@ auth:
   adminGroups: [leasegate-admins@example.com]
   approverGroups: [platform-leads@example.com]
   auditorGroups: [security@example.com]
+# Who may approve (docs: policy.md). Every group here must also be in auth.approverGroups (or auth.adminGroups);
+# doctor fails production and staging otherwise, and when approver_groups is empty.
+policy:
+  data:
+    approver_groups: ["group:platform-leads@example.com"]
 directory:
   mode: google
   adminSubject: workspace-admin@example.com

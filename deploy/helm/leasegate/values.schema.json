@@ -787,6 +787,76 @@
       "items": {
         "type": "object"
       }
+    },
+    "policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "approver_groups": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^(group|user):\\S+$"
+              },
+              "uniqueItems": true
+            },
+            "approver_groups_by_provider": {
+              "type": "object",
+              "propertyNames": {
+                "enum": [
+                  "aws",
+                  "eks",
+                  "github",
+                  "mock"
+                ]
+              },
+              "additionalProperties": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^(group|user):\\S+$"
+                },
+                "uniqueItems": true,
+                "minItems": 1
+              }
+            },
+            "approver_groups_by_scope": {
+              "type": "object",
+              "propertyNames": {
+                "minLength": 1
+              },
+              "additionalProperties": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^(group|user):\\S+$"
+                },
+                "uniqueItems": true,
+                "minItems": 1
+              }
+            },
+            "approver_groups_by_catalog": {
+              "type": "object",
+              "propertyNames": {
+                "minLength": 1
+              },
+              "additionalProperties": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^(group|user):\\S+$"
+                },
+                "uniqueItems": true,
+                "minItems": 1
+              }
+            }
+          }
+        }
+      }
     }
   }
 }
