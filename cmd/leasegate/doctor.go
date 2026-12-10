@@ -73,18 +73,34 @@ func doctor(_ []string, stdout, _ io.Writer) int {
 	return 0
 }
 
-// checkDatabaseRole fails production when the connected role can act as a table owner: it could
-// ALTER TABLE ... DISABLE TRIGGER and rewrite the append-only audit chain. Elsewhere it warns.
+// checkDatabaseRole fails production when the connected role can act as the owner of the database, the
+// LeaseGate schema or any object in it: it could disable the append-only audit triggers or DROP SCHEMA ...
+// CASCADE. Elsewhere it warns. A role that can CREATE in the schema or database is always a warning.
 func checkDatabaseRole(ctx context.Context, cfg config.Config, st *postgres.Store, stdout io.Writer, report func(string, error)) {
-	owned, err := jobs.OwnerTables(ctx, st.Pool, "")
-	if err != nil || len(owned) == 0 {
+	create, err := jobs.CreatePrivileges(ctx, st.Pool, "")
+	if err != nil {
 		report("database-role", err)
 		return
 	}
-	msg := fmt.Sprintf("the connected database role owns or can act as the owner of %d LeaseGate tables (e.g. %s), so it "+
-		"could disable the append-only audit triggers; connect api/worker as a DML-only role (create it, run leasegate migrate "+
-		"as the owner with LEASEGATE_DATABASE_APP_ROLE=<role>, point LEASEGATE_DATABASE_URL at <role>) or set "+
-		"LEASEGATE_DATABASE_ALLOW_OWNER_ROLE=true to accept the risk", len(owned), owned[0])
+	owned, err := jobs.OwnerRisks(ctx, st.Pool, "")
+	if err != nil {
+		report("database-role", err)
+		return
+	}
+	if len(owned) == 0 {
+		if len(create) > 0 {
+			fmt.Fprintf(stdout, "WARN database-role: the connected database role can CREATE in %s (directly, through a role or "+
+				"through PUBLIC); run leasegate migrate as the schema owner with LEASEGATE_DATABASE_APP_ROLE=<role> to revoke it\n",
+				strings.Join(create, ", "))
+			return
+		}
+		report("database-role", nil)
+		return
+	}
+	msg := jobs.OwnerError("the connected database role", owned) + ", so it could disable the append-only audit triggers or " +
+		"drop the schema; connect api/worker as a DML-only role (create it, run leasegate migrate as the owner with " +
+		"LEASEGATE_DATABASE_APP_ROLE=<role>, point LEASEGATE_DATABASE_URL at <role>) or set " +
+		"LEASEGATE_DATABASE_ALLOW_OWNER_ROLE=true to accept the risk"
 	if cfg.Env == config.EnvProduction && !cfg.DatabaseAllowOwnerRole {
 		report("database-role", errors.New(msg))
 		return
