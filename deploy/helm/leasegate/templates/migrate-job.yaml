@@ -3,9 +3,9 @@
 {{- $wave := eq .Values.migrate.mode "argocdWave" }}
 {{- $argoHook := and (not $wave) .Values.migrate.argocdHookAnnotations }}
 {{- $sa := .Values.serviceAccount.migrate }}
-{{- /* argocdWave: a Job's spec is immutable and ArgoCD renders with Release.Revision always 1, so the name carries a hash of
-everything the Job depends on (image, migrate/database/scopes values). A change creates a new Job; the old one is pruned. */ -}}
-{{- $hash := printf "%s|%s|%s|%s|%s" (include "leasegate.image" .) (toJson .Values.migrate) (toJson .Values.database) (toJson .Values.scopes) .Values.oidc.mode | sha256sum | trunc 8 }}
+{{- /* argocdWave: a Job spec is immutable and ArgoCD renders with Release.Revision always 1, so the name carries a hash of the
+rendered Job spec (every pod-template input) plus scopes. Any effective change creates a new Job; the old one is pruned. */ -}}
+{{- $hash := printf "%s|%s" (include "leasegate.migrateJobSpec" $c) (toJson .Values.scopes) | sha256sum | trunc 8 }}
 {{- $jobName := ternary (printf "%s-migrate-%s" (include "leasegate.name" .) $hash) (printf "%s-migrate" (include "leasegate.name" .)) $wave }}
 {{- if .Values.scopes }}
 # Declarative provider scopes (rendered verbatim from values.scopes); read by `leasegate migrate` via LEASEGATE_SCOPES_FILE.
@@ -79,29 +79,36 @@ metadata:
     {{- end }}
     {{- end }}
 spec:
-  backoffLimit: {{ .Values.migrate.backoffLimit }}
-  {{- /* No TTL under ArgoCD sync-waves: TTL deletion would show OutOfSync and selfHeal would re-create (and re-run) the Job. */}}
-  {{- if not $wave }}
-  ttlSecondsAfterFinished: 3600
-  {{- end }}
-  template:
-    metadata:
-      labels: {{ include "leasegate.selector" (dict "Release" .Release "component" "migrate") | nindent 8 }}
-    spec:
-      restartPolicy: Never
-      serviceAccountName: {{ include "leasegate.sa" (dict "root" . "comp" "migrate") }}
-      {{- include "leasegate.common" . | nindent 6 }}
-      {{- include "leasegate.volumes" $c | nindent 6 }}
-      containers:
-        - name: migrate
-          image: {{ include "leasegate.image" . | quote }}
-          imagePullPolicy: {{ .Values.image.pullPolicy }}
-          command: [{{ include "leasegate.binary" . | quote }}]
-          args: ["migrate"]
-          env: {{ include "leasegate.env" $c | nindent 12 }}
-          {{- include "leasegate.volumeMounts" $c | nindent 10 }}
-          securityContext: {{ include "leasegate.containerSecurity" . | nindent 12 }}
-          {{- with .Values.migrate.resources }}
-          resources: {{ toYaml . | nindent 12 }}
-          {{- end }}
+  {{- include "leasegate.migrateJobSpec" $c | nindent 2 }}
+{{- end }}
+
+{{- define "leasegate.migrateJobSpec" -}}
+{{- $c := . }}
+{{- $wave := eq .Values.migrate.mode "argocdWave" }}
+backoffLimit: {{ .Values.migrate.backoffLimit }}
+activeDeadlineSeconds: {{ .Values.migrate.activeDeadlineSeconds }}
+{{- /* No TTL under ArgoCD sync-waves: TTL deletion would show OutOfSync and selfHeal would re-create (and re-run) the Job. */}}
+{{- if not $wave }}
+ttlSecondsAfterFinished: 3600
+{{- end }}
+template:
+  metadata:
+    labels: {{ include "leasegate.selector" (dict "Release" .Release "component" "migrate") | nindent 6 }}
+  spec:
+    restartPolicy: Never
+    serviceAccountName: {{ include "leasegate.sa" (dict "root" . "comp" "migrate") }}
+    {{- include "leasegate.common" . | nindent 4 }}
+    {{- include "leasegate.volumes" $c | nindent 4 }}
+    containers:
+      - name: migrate
+        image: {{ include "leasegate.image" . | quote }}
+        imagePullPolicy: {{ .Values.image.pullPolicy }}
+        command: [{{ include "leasegate.binary" . | quote }}]
+        args: ["migrate"]
+        env: {{ include "leasegate.env" $c | nindent 10 }}
+        {{- include "leasegate.volumeMounts" $c | nindent 8 }}
+        securityContext: {{ include "leasegate.containerSecurity" . | nindent 10 }}
+        {{- with .Values.migrate.resources }}
+        resources: {{ toYaml . | nindent 10 }}
+        {{- end }}
 {{- end }}

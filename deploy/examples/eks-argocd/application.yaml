@@ -3,7 +3,9 @@
 #
 # Order within one sync (migrate.mode: argocdWave):
 #   wave 0  ServiceAccounts, scopes ConfigMap, and YOUR ExternalSecrets (they must carry
-#           argocd.argoproj.io/sync-wave: "0" or lower, or the migrate Job starts without its Secrets)
+#           argocd.argoproj.io/sync-wave: "0" or lower, or the migrate Job starts without its Secrets;
+#           note a wave-0 ExternalSecret can report Healthy before its Secret exists, so migrate.activeDeadlineSeconds
+#           (default 900) is the backstop: the Job fails and the sync errors instead of hanging)
 #   wave 1  migrate Job (hash-named; waited on until Complete)
 #   wave 2  api / worker / web Deployments
 apiVersion: argoproj.io/v1alpha1
