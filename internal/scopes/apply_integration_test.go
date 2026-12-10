@@ -4,11 +4,14 @@ package scopes_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/arush-sal/leasegate/internal/guard"
 	"github.com/arush-sal/leasegate/internal/scopes"
+	"github.com/arush-sal/leasegate/internal/storage/postgres"
 	"github.com/arush-sal/leasegate/internal/storage/postgres/db"
 	"github.com/arush-sal/leasegate/internal/storage/postgres/pgtest"
 )
@@ -171,5 +174,57 @@ func TestApplyFileSkipsUndiscoveredGitHub(t *testing.T) {
 	}
 	if r, err := scopes.ApplyFile(ctx, pool, specs, sum, time.Now().UTC()); err != nil || len(r.Skipped) != 0 || r.Created != 1 || r.Unchanged != 2 {
 		t.Fatalf("after discovery: %+v %v", r, err)
+	}
+}
+
+// Changing a scope's protect tag through the file invalidates the ownership evidence discovered with the
+// old selector: a MANAGEABLE resource under the scope fails closed (EVIDENCE_STALE) until rediscovery.
+func TestApplyFileProtectTagChangeStalesEvidence(t *testing.T) {
+	pool := pgtest.Migrated(t)
+	ctx := context.Background()
+	run := func(raw string) {
+		t.Helper()
+		specs, sum, err := scopes.Parse([]byte(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := scopes.ApplyFile(ctx, pool, specs, sum, time.Now().UTC()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run(base)
+	q := db.New(pool)
+	observe := func(key string) {
+		t.Helper()
+		r, err := q.UpsertResource(ctx, db.UpsertResourceParams{Provider: "aws", Key: key, Kind: "resource",
+			ParentKeys: []string{}, ProviderIds: []byte(`{}`), Metadata: []byte(`{"scope":"111122223333"}`)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := q.UpsertTagObservation(ctx, db.UpsertTagObservationParams{ResourceID: r.ID, Key: key,
+			TagEvidence: []byte(`{}`), ObservedAt: time.Now(), EvidenceDigest: "sha256:" + key}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const key = "aws/111122223333/iam/user/bob"
+	observe(key)
+	if _, err := pool.Exec(ctx, `UPDATE protected_resources SET admin_selection = 'MANAGEABLE', selected_by = (SELECT id FROM identities LIMIT 1),
+		selected_at = now(), selection_reason = 'reviewed' WHERE key = $1`, key); err != nil {
+		t.Fatal(err)
+	}
+	g, err := guard.New(postgres.NewGuardStore(q), guard.MaxEvidenceTTL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.CheckResources(ctx, []string{key}); err != nil {
+		t.Fatalf("before change: %v", err)
+	}
+	run(strings.Replace(base, `protect_tag_value: "true"`, `protect_tag_value: "yes"`, 1)) // the aws scope only
+	if err := g.CheckResources(ctx, []string{key}); !errors.Is(err, guard.ErrEvidenceStale) {
+		t.Fatalf("after protect tag change: want EVIDENCE_STALE, got %v", err)
+	}
+	observe(key) // rediscovery with the new selector
+	if err := g.CheckResources(ctx, []string{key}); err != nil {
+		t.Fatalf("after rediscovery: %v", err)
 	}
 }

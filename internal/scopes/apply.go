@@ -209,6 +209,12 @@ func (a *applier) apply(ctx context.Context, s Spec) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if !missing && (deref(cur.ProtectTagKey) != s.ProtectTagKey || deref(cur.ProtectTagValue) != s.ProtectTagValue) {
+		// Evidence computed with the old selector must not keep a resource eligible: fail closed until rediscovery.
+		if _, err := a.q.StaleScopeEvidence(ctx, db.StaleScopeEvidenceParams{Provider: s.Provider, ScopeKey: s.ScopeKey}); err != nil {
+			return "", err
+		}
+	}
 	e := audit.Event{EntityType: "scope", EntityID: sc.ID, Action: action, ActorID: &sysID, ActorKind: domain.ActorSystem,
 		Origin: audit.OriginConfig, After: view(sc, a.sum), OccurredAt: a.now, Reason: "declarative scopes file sha256:" + a.sum}
 	if !missing {
@@ -221,4 +227,11 @@ func (a *applier) apply(ctx context.Context, s Spec) (string, error) {
 		return "created", nil
 	}
 	return "updated", nil
+}
+
+func deref(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
 }
