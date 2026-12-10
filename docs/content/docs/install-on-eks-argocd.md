@@ -91,8 +91,13 @@ unchanged scopes cause no write and no audit event.
 write and denies the grant when the cluster carries the scope's protect tag. If your IaC applies a tag to every resource
 (for example provider-level default tags) and you choose that tag as the protect tag, every grant in that scope is denied.
 Use a dedicated key such as `leasegate:protect` and tag only what must stay untouchable. LeaseGate detects the mistake:
-`leasegate doctor` fails in production (warns elsewhere) listing the affected scopes, and the worker logs a warning and sets
-the `leasegate_scope_parent_protected` gauge. See [IaC coexistence](#iac-coexistence) below.
+the worker logs a warning and sets the `leasegate_scope_parent_protected` gauge, and the grant preflight denial names the
+parent resource. `leasegate doctor` warns, and **fails** (in production) only when such a scope also has requestable
+catalog entries, which is the real misconfiguration.
+
+Tagging a whole cluster or account with the protect tag is a valid way to make it fully off-limits. Mark that scope
+`protected_by_design: true` in the scopes file (or admin API) to silence the warning and keep the gauge at 0; doctor
+still fails if the scope has requestable catalog entries. See [IaC coexistence](#iac-coexistence) below.
 
 ## OIDC: Dex or direct Google
 

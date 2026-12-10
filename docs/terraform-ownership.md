@@ -96,8 +96,9 @@ Terraform-specific advice is labelled; CloudFormation and Pulumi have the same c
 - Moving an edge (EKS access entry/association, IAM group membership, IAM user managed-policy attachment) to LeaseGate:
   remove it from IaC and apply first, then grant through LeaseGate; otherwise IaC conflicts (`ResourceInUse`) or reverts the grant.
 - Pick a protect tag your IaC does not put on parent resources (for example the cluster). If it is present on a parent,
-  every grant in that scope is denied; `leasegate doctor` fails in production, and the worker warns and sets
-  `leasegate_scope_parent_protected`.
+  every grant in that scope is denied; the worker warns and sets `leasegate_scope_parent_protected`, and
+  `leasegate doctor` warns (fails in production only if the scope also has requestable catalog entries). Tagging a whole
+  cluster or account on purpose is valid: mark the scope `protected_by_design: true` to silence the warning and gauge.
 
 ## 6. Open questions for the owner
 
