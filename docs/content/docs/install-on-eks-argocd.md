@@ -233,7 +233,29 @@ Rules in google mode:
   rejected (fail closed). Either add that domain to `auth.allowedDomains` (this admits the whole domain, subject to the
   user and group rules) or set `oidc.requireHostedDomain=false`. When disabled, the normal domain and email checks apply (`email_verified` is still required).
 - `AllowedConnectors` must be empty (Dex connectors do not exist here).
-- Groups still come from the Google Directory API.
+- Groups still come from the Google Directory API. If no rule uses groups at all (`auth.*Groups` empty and no `group:`
+  approver in `policy.data`), set `directory.mode: none`: no service account or domain-wide delegation is needed, also in
+  production. Configuration validation refuses `none` together with any `auth.*Groups`, and `leasegate doctor` fails
+  when `policy.data` names a group.
+- Domain-wide requesters plus exact external users: list your own domains in `auth.requesterDomains` (a subset of
+  `auth.allowedDomains`). Any account whose signed `hd` is in that list logs in as requester, in addition to
+  `auth.allowedUsers` / `auth.allowedGroups`. Other domains in `auth.allowedDomains` (for example a contractor's own
+  Workspace) admit only their exact `allowedUsers` entries. `requesterDomains` is never matched on the email suffix and
+  requires `oidc.requireHostedDomain: true`. Example:
+
+  ```yaml
+  oidc: {mode: google, requireHostedDomain: true}
+  directory: {mode: none}
+  auth:
+    allowedDomains: [example.com, contractor.example]
+    requesterDomains: [example.com]
+    allowedUsers: [alice@contractor.example]
+    adminUsers: [admin@example.com]
+    approverUsers: [lead@example.com]
+  policy:
+    data:
+      approver_groups: ["user:lead@example.com"]
+  ```
 
 Google Cloud console:
 

@@ -208,4 +208,10 @@ if T --set serviceAccount.api.name=same --set serviceAccount.worker.name=same >/
 [ "$(yq -r 'select(.kind=="Job").spec.activeDeadlineSeconds' <<<"$(T)")" = 900 ] || bad "helmHook Job default activeDeadlineSeconds"
 [ "$(yq -r 'select(.kind=="Job").spec.activeDeadlineSeconds' <<<"$(T --set migrate.mode=argocdWave --set migrate.activeDeadlineSeconds=120)")" = 120 ] || bad "argocdWave Job activeDeadlineSeconds"
 if T --set migrate.activeDeadlineSeconds=0 >/dev/null 2>&1; then bad "activeDeadlineSeconds=0 accepted"; fi
+# rc.5: directory mode none, requester domains, user:<email> approvers.
+dn="$(T --set directory.mode=none --set-json 'auth.requesterDomains=["example.com"]' --set-json 'policy.data={"approver_groups":["user:lead@example.com"]}')" || bad "directory none / requesterDomains / user principal did not render"
+has "$(E "$dn" Deployment '^rel-api$')" LEASEGATE_DIRECTORY_MODE=none || bad "directory mode none not rendered"
+has "$(E "$dn" Deployment '^rel-api$')" LEASEGATE_AUTH_REQUESTER_DOMAINS=example.com || bad "requesterDomains not rendered"
+grep -q REQUESTER_DOMAINS <<<"$(E "$(T)" Deployment '^rel-api$')" && bad "requesterDomains rendered by default"
+if T --set tuning.LEASEGATE_AUTH_REQUESTER_DOMAINS=x >/dev/null 2>&1; then bad "tuning may override LEASEGATE_AUTH_REQUESTER_DOMAINS"; fi
 exit $fail
