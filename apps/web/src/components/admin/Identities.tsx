@@ -98,7 +98,7 @@ export function Identities({ csrf, selfId }: { csrf: string; selfId: string }) {
               <div className="min-w-0 space-y-1">
                 <p className="flex flex-wrap items-center gap-2">
                   <span className="break-all font-medium">{i.email}</span>
-                  <Badge tone={i.status === "active" ? "success" : "danger"}>{i.status}</Badge>
+                  <Badge term={`identity.${i.status}`} tone={i.status === "active" ? "success" : "danger"}>{i.status}</Badge>
                 </p>
                 {i.status === "disabled" && (i.disabled_reason || i.disabled_at) && (
                   <p className="text-xs text-muted-foreground">Disabled{i.disabled_at && <> <RelativeTime value={i.disabled_at} /></>}{i.disabled_reason && <>: {i.disabled_reason}</>}</p>

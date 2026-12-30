@@ -74,7 +74,7 @@ export function GrantItem({ g, csrf, canManage, refresh, detail = false, admin =
           <div className="min-w-0 space-y-1">
             <p className="flex flex-wrap items-center gap-2 font-medium">
               {access}
-              {g.emergency && <Badge tone="danger"><Zap aria-hidden className="size-3" />Emergency</Badge>}
+              {g.emergency && <Badge term="emergency" tone="danger"><Zap aria-hidden className="size-3" />Emergency</Badge>}
             </p>
             {g.edge_key && <CopyId value={g.edge_key} label="edge key" className="text-muted-foreground" />}
             <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">

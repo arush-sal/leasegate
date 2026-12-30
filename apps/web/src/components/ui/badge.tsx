@@ -1,7 +1,9 @@
 import { cva, type VariantProps } from "class-variance-authority";
 import * as React from "react";
+import { badgeHelp } from "@/lib/badges";
 import { statusLabel, statusTone } from "@/lib/status";
 import { cn } from "@/lib/utils";
+import { Tooltip } from "./tooltip";
 
 const badgeVariants = cva("inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2 py-0.5 text-xs font-medium", {
   variants: {
@@ -18,14 +20,17 @@ const badgeVariants = cva("inline-flex items-center gap-1.5 whitespace-nowrap ro
   defaultVariants: { tone: "neutral" },
 });
 
-export function Badge({ className, tone, ...props }: React.ComponentProps<"span"> & VariantProps<typeof badgeVariants>) {
-  return <span className={cn(badgeVariants({ tone }), className)} {...props} />;
+// `term` names a lib/badges entry; known terms make the badge focusable with a plain-language tooltip.
+export function Badge({ className, tone, term, ...props }: React.ComponentProps<"span"> & VariantProps<typeof badgeVariants> & { term?: string }) {
+  const help = term ? badgeHelp[term] : undefined;
+  const badge = <span className={cn(badgeVariants({ tone }), help && "cursor-help", className)} tabIndex={help ? 0 : undefined} {...props} />;
+  return help ? <Tooltip content={help}>{badge}</Tooltip> : badge;
 }
 
 // Request or grant state as a coloured badge with the honest FLOW-005 label.
 export function StatusBadge({ status, className }: { status: string; className?: string }) {
   return (
-    <Badge tone={statusTone(status)} className={className}>
+    <Badge tone={statusTone(status)} term={`status.${status}`} className={className}>
       <span aria-hidden className="size-1.5 rounded-full bg-current" />
       {statusLabel(status)}
     </Badge>

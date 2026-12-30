@@ -54,7 +54,7 @@ export function GitHubOrgs({ csrf }: { csrf: string }) {
     {!items && !err && <div role="status"><SkeletonRows label="Loading GitHub organizations..." /></div>}
     {items?.length === 0 && <EmptyState title="No GitHub organizations." />}
       <ul className="divide-y divide-border rounded-lg border border-border">{items?.map((s) => <li key={s.id} className="space-y-2 p-3">
-      <p><span className="break-all font-mono">{s.scope_key}</span> <Badge tone={s.status === "approved" ? "success" : "pending"}>{s.status}</Badge></p>
+      <p><span className="break-all font-mono">{s.scope_key}</span> <Badge term={`scope.${s.status}`} tone={s.status === "approved" ? "success" : "pending"}>{s.status}</Badge></p>
       {s.status === "pending" && <Approval scope={s} csrf={csrf} onDone={load} />}
       {s.status === "approved" && s.github && <>
         <p>Allowed permissions: {s.github.allowed_permissions.join(", ")}</p>
