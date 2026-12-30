@@ -63,7 +63,10 @@ test_normal_approver_temp_team if {
 
 # A named approver may be listed by verified email ("user:<email>"); matching is case-insensitive on the actor side.
 test_named_email_case_insensitive if {
-	f := json.patch(data.fixtures.allow.approval.named_email, [{"op": "replace", "path": "/actor/email", "value": "Approver@Example.com"}])
+	f := json.patch(
+		data.fixtures.allow.approval.named_email,
+		[{"op": "replace", "path": "/actor/email", "value": "Approver@Example.com"}],
+	)
 	approval.decision.allow with input as f
 }
 
