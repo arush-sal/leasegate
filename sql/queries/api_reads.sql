@@ -16,6 +16,11 @@ SELECT provider, kind, parent_keys FROM resources WHERE key = $1 AND lifecycle =
 -- Serializes audit appends on an identity's chain (denial audits use the actor as entity).
 SELECT id FROM identities WHERE id = $1 FOR UPDATE;
 
+-- name: ActorStatusForShare :one
+-- Every API write re-checks its actor under a share lock in the write's own transaction, so an
+-- end-all (which updates the row) and an in-flight write by that identity serialize.
+SELECT status FROM identities WHERE id = $1 FOR SHARE;
+
 -- name: InsertApproval :one
 INSERT INTO approvals (request_id, approver_id, decision, request_version, approved_duration_seconds,
   rejection_reason, decision_id, policy_revision, iam_review_digest, broader_scope_acknowledged)

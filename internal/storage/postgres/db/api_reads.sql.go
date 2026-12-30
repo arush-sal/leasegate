@@ -12,6 +12,19 @@ import (
 	"github.com/google/uuid"
 )
 
+const actorStatusForShare = `-- name: ActorStatusForShare :one
+SELECT status FROM identities WHERE id = $1 FOR SHARE
+`
+
+// Every API write re-checks its actor under a share lock in the write's own transaction, so an
+// end-all (which updates the row) and an in-flight write by that identity serialize.
+func (q *Queries) ActorStatusForShare(ctx context.Context, id uuid.UUID) (string, error) {
+	row := q.db.QueryRow(ctx, actorStatusForShare, id)
+	var status string
+	err := row.Scan(&status)
+	return status, err
+}
+
 const getApprovalByRequest = `-- name: GetApprovalByRequest :one
 SELECT id, request_id, approver_id, decision, request_version, approved_duration_seconds, rejection_reason, decision_id, policy_revision, decided_at, iam_review_digest, broader_scope_acknowledged FROM approvals WHERE request_id = $1
 `

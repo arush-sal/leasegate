@@ -143,6 +143,9 @@ type accepted struct {
 
 var errReplay = errors.New("api: idempotency key already claimed")
 
+// errActorDisabled: the actor was disabled (end-all) after authorization, before the write committed.
+var errActorDisabled = errors.New("api: actor identity is disabled")
+
 type txFunc func(ctx context.Context, tx pgx.Tx, q *db.Queries) (accepted, error)
 
 // commit claims the key and runs fn in ONE transaction; the stored 202 is
@@ -174,6 +177,12 @@ func (s *server) commitAcc(ctx context.Context, o op, fn txFunc) (accepted, erro
 		}
 		if !claimed.Inserted { // a concurrent duplicate committed first
 			return errReplay
+		}
+		switch st, err := q.ActorStatusForShare(ctx, o.actor); {
+		case err != nil:
+			return err
+		case st != "active":
+			return errActorDisabled
 		}
 		if acc, err = fn(ctx, tx, q); err != nil {
 			return err
