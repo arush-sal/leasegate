@@ -30,6 +30,10 @@ type ReconcileResult struct {
 var holdReasons = []string{string(domain.ReasonRevokePermanentFailure), string(domain.ReasonRevokeGuardDenied),
 	string(domain.ReasonAmbiguousOwnership), string(domain.ReasonEvidenceStale)}
 
+// HoldReason reports whether reason holds a revocation for an operator
+// (reconcile never re-enqueues it; an admin retry clears it).
+func HoldReason(reason string) bool { return slices.Contains(holdReasons, reason) }
+
 // heldReasons are holdReasons plus VERIFY_TIMEOUT: stale-operation recovery
 // leaves all of them to an operator.
 var heldReasons = append([]string{string(domain.ReasonVerifyTimeout)}, holdReasons...)
