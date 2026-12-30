@@ -258,7 +258,7 @@ func (q *Queries) InsertApprovedScope(ctx context.Context, arg InsertApprovedSco
 }
 
 const listIdentities = `-- name: ListIdentities :many
-SELECT id, issuer, subject, upstream_subject, connector_id, email, email_history, verified_domain, status, created_at, updated_at FROM identities
+SELECT id, issuer, subject, upstream_subject, connector_id, email, email_history, verified_domain, status, created_at, updated_at, disabled_at, disabled_by, disabled_reason FROM identities
 WHERE ($1::text IS NULL OR starts_with(lower(email), lower($1)))
   AND ($2::uuid IS NULL OR id < $2)
 ORDER BY id DESC
@@ -292,6 +292,9 @@ func (q *Queries) ListIdentities(ctx context.Context, arg ListIdentitiesParams) 
 			&i.Status,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.DisabledAt,
+			&i.DisabledBy,
+			&i.DisabledReason,
 		); err != nil {
 			return nil, err
 		}

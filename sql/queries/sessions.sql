@@ -33,3 +33,12 @@ UPDATE sessions SET roles = $2, groups = $3, groups_verified_at = $4 WHERE id = 
 
 -- name: RevokeSession :exec
 UPDATE sessions SET revoked_at = COALESCE(revoked_at, @now::timestamptz) WHERE id = @id;
+
+-- name: RevokeIdentitySessions :many
+-- rc.6 end-all: revoke every unrevoked session of the identity; returns the revoked ids.
+UPDATE sessions SET revoked_at = @now::timestamptz WHERE identity_id = @identity_id AND revoked_at IS NULL
+RETURNING id;
+
+-- name: CountLiveSessions :one
+SELECT count(*) FROM sessions WHERE identity_id = @identity_id AND revoked_at IS NULL
+  AND idle_expires_at > @now::timestamptz AND absolute_expires_at > @now::timestamptz;
