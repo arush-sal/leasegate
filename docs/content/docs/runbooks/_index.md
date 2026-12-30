@@ -32,6 +32,7 @@ rows by hand.
 - [Release rollback]({{< relref "rollback.md" >}})
 - [Emergency revocation]({{< relref "emergency-revocation.md" >}})
 - [Drift review]({{< relref "drift-review.md" >}})
+- [Discovery status]({{< relref "discovery.md" >}})
 
 Commands below use an already configured operator environment. Run LeaseGate CLI checks with the target database and
 provider configuration; do not print configuration or credentials. SQL blocks are read-only and belong in an authenticated

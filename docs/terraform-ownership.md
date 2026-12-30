@@ -14,7 +14,7 @@ T-31; `internal/storage/postgres/guardstore_test.go` (classification matrix), `i
 | Source | Who writes it | Where | Notes |
 |---|---|---|---|
 | Protect tag per approved scope | Admin, when approving a scope | `approved_provider_scopes.protect_tag_key`, `protect_tag_value` (required once `status='approved'`) | One key/value per provider scope (AWS account, EKS cluster, GitHub org) |
-| Tag observation | Discovery job (`discover_scope`, W3) via `Provider.Discover` | `protected_resources.tag_protected`, `tag_evidence` (observed tags + digest), `observed_at` | Discovery never writes the admin selection |
+| Tag observation | Discovery jobs (`discover_scope` tick, one checkpointed `discover_one_scope` per scope) via `Provider.Discover` | `protected_resources.tag_protected`, `tag_evidence` (observed tags + digest), `observed_at` | Discovery never writes the admin selection |
 | Admin selection | Admin (endpoint + UI in Phase 2; dev seed in Phase 1) | `protected_resources.admin_selection` = `MANAGEABLE` or `EXCLUDED`, `selected_by`, `selection_reason`, `selected_at` | CHECK: selection needs actor, time and a non-blank reason |
 | Canonical parents | Discovery / catalog | `resources.parent_keys` (non-empty for `kind='edge'`) | Server-side only; callers never supply ownership (T-31) |
 
