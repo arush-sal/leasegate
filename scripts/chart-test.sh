@@ -142,6 +142,9 @@ has "$(E "$sc" Job migrate)" LEASEGATE_SCOPES_FILE=/etc/leasegate/scopes.yaml ||
 grep -q SCOPES <<<"$(E "$sc" Deployment '^rel-worker$')$(E "$sc" Deployment '^rel-api$')" && bad "scopes env leaked to serving pods"
 [ -z "$(yq -r 'select(.kind=="ConfigMap").metadata.name' <<<"$(T)")" ] || bad "scopes ConfigMap rendered with empty scopes"
 # Policy data (rc.3 R1): ConfigMap mounted read-only on api (and its doctor init) and worker only; env only when non-empty.
+cs="$(T --set-json 'scopes=[{"provider":"eks","eks":{"cluster_scope_policy_arns":["arn:aws:eks::aws:cluster-access-policy/AmazonEKSViewPolicy"]}}]')"
+[ "$(yq -r 'select(.kind=="ConfigMap" and .metadata.name=="rel-scopes").data."scopes.yaml"' <<<"$cs" | yq -r '.[0].eks.cluster_scope_policy_arns[0]')" = arn:aws:eks::aws:cluster-access-policy/AmazonEKSViewPolicy ] || bad "cluster_scope_policy_arns not rendered"
+
 pd="$(T --set-json 'policy.data={"approver_groups":["group:approvers@example.com"],"approver_groups_by_provider":{"eks":["group:k8s@example.com"]}}')"
 [ "$(yq -r 'select(.kind=="ConfigMap" and .metadata.name=="rel-policy-data").data."policy-data.yaml"' <<<"$pd" | yq -r '.approver_groups[0]')" = group:approvers@example.com ] || bad "policy-data ConfigMap missing/not verbatim"
 for x in "$(E "$pd" Deployment '^rel-api$')" "$(E "$pd" Deployment '^rel-worker$')" "$(INIT=1 E "$pd" Deployment '^rel-api$')"; do

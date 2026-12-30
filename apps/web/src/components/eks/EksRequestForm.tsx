@@ -34,7 +34,8 @@ export function EksRequestForm({ csrf, onDone }: { csrf: string; onDone: (reques
   if (!clusters) return err ? <Alert tone="danger" role="alert">{err}</Alert> : <SkeletonRows rows={3} label="Loading access targets..." />;
   const c = clusters.find((x) => x.cluster_key === key && !disabledReason(x));
   const al = c?.allowlist;
-  const eff = al && scope === "cluster" && !al.allow_cluster_scope ? "namespace" : scope;
+  const wide = al?.cluster_scope_policy_arns?.length ? al.cluster_scope_policy_arns.includes(policy) : !!al?.allow_cluster_scope;
+  const eff = scope === "cluster" && !wide ? "namespace" : scope;
   const ready = Number.isInteger(duration) && duration > 0 && !!c && !!policy && !!reason.trim() && (eff === "cluster" || ns.length > 0);
   const submit = async () => {
     if (!c || !ready || busy) return;
@@ -85,7 +86,7 @@ export function EksRequestForm({ csrf, onDone }: { csrf: string; onDone: (reques
           <fieldset className="space-y-3 rounded-lg border border-border p-4">
             <legend>Scope</legend>
             <label className="flex items-center gap-2 text-sm"><input type="radio" name="scope" checked={eff === "namespace"} onChange={() => setScope("namespace")} />Namespaces</label>
-            {al.allow_cluster_scope && (
+            {wide && (
               <label className="flex items-center gap-2 text-sm"><input type="radio" name="scope" checked={eff === "cluster"} onChange={() => setScope("cluster")} />Whole cluster</label>
             )}
             {eff === "namespace" &&

@@ -1040,7 +1040,10 @@ export interface components {
         EKSClusterConfig: {
             allowed_policy_arns: string[];
             allowed_namespaces: string[];
+            /** @description Every allowed policy may be granted cluster-wide. Not with cluster_scope_policy_arns. */
             allow_cluster_scope: boolean;
+            /** @description Only these allowed_policy_arns may be granted cluster-wide. */
+            cluster_scope_policy_arns?: string[];
         };
         /** @description A registered, approved cluster a requester may target. */
         EKSCluster: {

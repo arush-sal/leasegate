@@ -346,3 +346,28 @@ func TestEKSReviewAndApproval(t *testing.T) {
 		t.Fatalf("provision jobs = %d", n)
 	}
 }
+
+// cluster_scope_policy_arns limits which allowlisted policies may be requested cluster-wide.
+func TestEKSClusterScopePolicyARNs(t *testing.T) {
+	e := eksEnv(t)
+	var id string
+	if err := e.pool.QueryRow(context.Background(), `SELECT id FROM approved_provider_scopes WHERE scope_key = $1`, prodKey).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	upd := `{"eks":{"allowed_policy_arns":["` + viewARN + `","` + editARN + `"],"allowed_namespaces":["dev"],"allow_cluster_scope":false,` +
+		`"cluster_scope_policy_arns":["` + viewARN + `"]},"reason":"view only cluster-wide"}`
+	if r := e.as("admin").post("/api/v1/admin/scopes/"+id+"/eks-allowlist", upd); r.Code != http.StatusAccepted {
+		t.Fatalf("allowlist = %d %s", r.Code, r.Body)
+	}
+	c := e.as("requester")
+	got := c.get("/api/v1/eks/clusters")
+	if !strings.Contains(string(got.Body), `"cluster_scope_policy_arns":["`+viewARN+`"]`) {
+		t.Fatalf("clusters = %s", got.Body)
+	}
+	if r := c.post("/api/v1/requests", eksBody(assoc(aliceEntry, editARN), "cluster", "")); r.Code != 403 || r.errCode(t) != "OUT_OF_SCOPE" {
+		t.Fatalf("unlisted cluster scope = %d %s", r.Code, r.Body)
+	}
+	if r := c.post("/api/v1/requests", eksBody(assoc(aliceEntry, viewARN), "cluster", "")); r.Code != http.StatusAccepted {
+		t.Fatalf("listed cluster scope = %d %s", r.Code, r.Body)
+	}
+}

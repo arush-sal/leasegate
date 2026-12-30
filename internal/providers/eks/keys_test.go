@@ -131,3 +131,33 @@ func TestClusterConfig(t *testing.T) {
 		t.Error("AccessEntriesSupported")
 	}
 }
+
+func TestClusterScopePolicyARNs(t *testing.T) {
+	const view, edit = "arn:aws:eks::aws:cluster-access-policy/AmazonEKSViewPolicy", "arn:aws:eks::aws:cluster-access-policy/AmazonEKSEditPolicy"
+	cl, ns := eks.Scope{Type: eks.ScopeCluster}, eks.Scope{Type: eks.ScopeNamespace, Namespaces: []string{"dev"}}
+	c := eks.ClusterConfig{AllowedPolicyARNs: []string{view, edit}, AllowedNamespaces: []string{"dev"}, ClusterScopePolicyARNs: []string{view}}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if !c.Allows(view, cl) || c.Allows(edit, cl) || !c.Allows(edit, ns) {
+		t.Error("cluster scope must be limited to cluster_scope_policy_arns; namespaces unaffected")
+	}
+	// The list alone is enough: no namespaces and no allow_cluster_scope.
+	if err := (eks.ClusterConfig{AllowedPolicyARNs: []string{view}, ClusterScopePolicyARNs: []string{view}}).Validate(); err != nil {
+		t.Error(err)
+	}
+	// No list: allow_cluster_scope keeps meaning every allowed policy.
+	all := eks.ClusterConfig{AllowedPolicyARNs: []string{view, edit}, AllowClusterScope: true}
+	if !all.Allows(edit, cl) {
+		t.Error("allow_cluster_scope without a list must allow every allowed policy")
+	}
+	for name, bad := range map[string]eks.ClusterConfig{
+		"not allowed":  {AllowedPolicyARNs: []string{view}, ClusterScopePolicyARNs: []string{edit}},
+		"duplicate":    {AllowedPolicyARNs: []string{view}, ClusterScopePolicyARNs: []string{view, view}},
+		"with boolean": {AllowedPolicyARNs: []string{view}, AllowClusterScope: true, ClusterScopePolicyARNs: []string{view}},
+	} {
+		if err := bad.Validate(); !errors.Is(err, eks.ErrInvalidScope) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
