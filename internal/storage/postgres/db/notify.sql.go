@@ -43,11 +43,13 @@ const approverRecipients = `-- name: ApproverRecipients :many
 SELECT DISTINCT i.id FROM sessions s JOIN identities i ON i.id = s.identity_id
 WHERE i.status = 'active' AND s.revoked_at IS NULL AND s.absolute_expires_at > now() - interval '30 days'
   AND 'approver' = ANY(s.roles)
-  AND (s.groups && $1::text[] OR ('user:' || i.subject) = ANY($1::text[]))
+  AND (s.groups && $1::text[] OR ('user:' || i.subject) = ANY($1::text[])
+       OR ('user:' || lower(i.email)) = ANY($1::text[]))
 `
 
 // Approvers for a request: identities whose latest-known session holds the
-// approver role and a required group, or a required "user:<sub>".
+// approver role and a required group, a required "user:<sub>" or a required
+// "user:<email>" (the identity's verified login email, lowercased).
 // ponytail: group membership as of recent sessions (30 days); a directory lookup replaces this if approvers rarely log in.
 func (q *Queries) ApproverRecipients(ctx context.Context, approvers []string) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, approverRecipients, approvers)

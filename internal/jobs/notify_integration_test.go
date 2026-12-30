@@ -133,3 +133,20 @@ func TestDispatcherJiraOnlyForJiraRequests(t *testing.T) {
 		t.Fatalf("jira = %+v", jira.got)
 	}
 }
+
+// A "user:<email>" approver (matched on the verified login email) is notified like a group member.
+func TestApproverRecipientsByEmail(t *testing.T) {
+	ctx := context.Background()
+	e := jobstest.New(t, "")
+	var lead, other uuid.UUID
+	for id, email := range map[*uuid.UUID]string{&lead: "Lead@Example.com", &other: "other@example.com"} {
+		if err := e.Pool.QueryRow(ctx, `INSERT INTO identities (issuer, subject, connector_id, email) VALUES ('https://dex.test', $1, 'google', $1) RETURNING id`, email).Scan(id); err != nil {
+			t.Fatal(err)
+		}
+		session(e, *id, []string{"approver"}, []string{})
+	}
+	got, err := e.Q.ApproverRecipients(ctx, []string{"user:lead@example.com"})
+	if err != nil || len(got) != 1 || got[0] != lead {
+		t.Fatalf("recipients = %v, %v; want only the named approver", got, err)
+	}
+}
