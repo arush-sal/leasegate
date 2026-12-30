@@ -394,3 +394,41 @@ func TestPolicyDataFile(t *testing.T) {
 		t.Fatalf("%q %v", c.Policy.DataFile, err)
 	}
 }
+
+func TestRequesterDomainsAndDirectoryNone(t *testing.T) {
+	rejects := map[string]struct {
+		set  map[string]string
+		want string
+	}{
+		"requester domain not in allowed": {map[string]string{"LEASEGATE_OIDC_REQUIRE_HOSTED_DOMAIN": "true",
+			"LEASEGATE_AUTH_ALLOWED_DOMAINS": "example.com", "LEASEGATE_AUTH_REQUESTER_DOMAINS": "acme.com"}, "LEASEGATE_AUTH_REQUESTER_DOMAINS"},
+		"requester domains without hd check": {map[string]string{"LEASEGATE_AUTH_ALLOWED_DOMAINS": "example.com",
+			"LEASEGATE_AUTH_REQUESTER_DOMAINS": "example.com"}, "LEASEGATE_AUTH_REQUESTER_DOMAINS"},
+		"directory none with admin groups":     {map[string]string{"LEASEGATE_DIRECTORY_MODE": "none", "LEASEGATE_AUTH_ADMIN_GROUPS": "admins@example.com"}, "LEASEGATE_DIRECTORY_MODE"},
+		"directory none with requester groups": {map[string]string{"LEASEGATE_DIRECTORY_MODE": "none", "LEASEGATE_AUTH_ALLOWED_GROUPS": "eng@example.com"}, "LEASEGATE_DIRECTORY_MODE"},
+		"directory none with approver groups":  {map[string]string{"LEASEGATE_DIRECTORY_MODE": "none", "LEASEGATE_AUTH_APPROVER_GROUPS": "a@example.com"}, "LEASEGATE_DIRECTORY_MODE"},
+		"directory none with auditor groups":   {map[string]string{"LEASEGATE_DIRECTORY_MODE": "none", "LEASEGATE_AUTH_AUDITOR_GROUPS": "a@example.com"}, "LEASEGATE_DIRECTORY_MODE"},
+	}
+	for name, c := range rejects {
+		e := dev()
+		for k, v := range c.set {
+			e[k] = v
+		}
+		if _, err := config.Load(env(e)); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: err = %v, want mention of %s", name, err, c.want)
+		}
+	}
+	e := dev()
+	e["LEASEGATE_DIRECTORY_MODE"] = "none"
+	e["LEASEGATE_OIDC_REQUIRE_HOSTED_DOMAIN"] = "true"
+	e["LEASEGATE_AUTH_ALLOWED_DOMAINS"] = "example.com,acme.com"
+	e["LEASEGATE_AUTH_REQUESTER_DOMAINS"] = "Example.com"
+	e["LEASEGATE_AUTH_ADMIN_USERS"] = "root@example.com"
+	c, err := config.Load(env(e))
+	if err != nil {
+		t.Fatalf("directory none without group rules + requester domains: %v", err)
+	}
+	if c.Directory.Mode != "none" || len(c.Auth.RequesterDomains) != 1 {
+		t.Fatalf("got %+v %+v", c.Directory, c.Auth.RequesterDomains)
+	}
+}

@@ -17,6 +17,7 @@ import (
 	"os"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -65,11 +66,13 @@ type Config struct {
 	Auth struct {
 		AllowedDomains, AllowedConnectors, AllowedUsers, AllowedGroups, AdminUsers, AdminGroups, ApproverUsers,
 		ApproverGroups, AuditorUsers, AuditorGroups, SelfApproveUsers []string
+		// RequesterDomains: hd values whose accounts may log in as requester (subset of AllowedDomains; needs the hd check).
+		RequesterDomains               []string
 		AllowAnyDomainUser             bool
 		GroupCacheTTL, GroupStaleGrace time.Duration
 	}
 	Directory struct {
-		Mode                                                  string // google | static (dev)
+		Mode                                                  string // google | static (dev) | none (no group rules anywhere)
 		ServiceAccountFile, AdminSubject, BaseURL, StaticFile string
 	}
 	Session struct {
@@ -381,8 +384,22 @@ func (c Config) validate() []error {
 		if c.Directory.StaticFile == "" {
 			bad("DIRECTORY_STATIC_FILE", "required for static directory")
 		}
+	case "none":
+		if a := c.Auth; len(a.AllowedGroups)+len(a.AdminGroups)+len(a.ApproverGroups)+len(a.AuditorGroups) > 0 {
+			bad("DIRECTORY_MODE", "none cannot verify group membership: unset LEASEGATE_AUTH_{ALLOWED,ADMIN,APPROVER,AUDITOR}_GROUPS or use google")
+		}
 	default:
-		bad("DIRECTORY_MODE", "must be google or static")
+		bad("DIRECTORY_MODE", "must be google, static or none")
+	}
+	if len(c.Auth.RequesterDomains) > 0 {
+		if !c.OIDC.RequireHostedDomain {
+			bad("AUTH_REQUESTER_DOMAINS", "matches only the signed hd claim: set LEASEGATE_OIDC_REQUIRE_HOSTED_DOMAIN=true")
+		}
+		for _, d := range c.Auth.RequesterDomains {
+			if !slices.ContainsFunc(c.Auth.AllowedDomains, func(a string) bool { return strings.EqualFold(a, d) }) {
+				bad("AUTH_REQUESTER_DOMAINS", fmt.Sprintf("%q is not in LEASEGATE_AUTH_ALLOWED_DOMAINS", d))
+			}
+		}
 	}
 	if c.Auth.AllowAnyDomainUser && len(c.Auth.AllowedDomains) == 0 {
 		bad("AUTH_ALLOWED_DOMAINS", "required with LEASEGATE_AUTH_ALLOW_ANY_DOMAIN_USER")

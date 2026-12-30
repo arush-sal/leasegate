@@ -53,7 +53,7 @@ decision := {
 max_seconds := min({input.request.requested_duration_seconds, lib.provider_max_seconds})
 
 # authorized_approver: the approver role plus membership in a required approver group,
-# or being named as a required user ("user:<google_sub>").
+# or being named as a required user ("user:<google_sub>" or "user:<verified email>").
 authorized_approver if {
 	lib.has_role("approver")
 	some group in input.actor.groups
@@ -63,6 +63,13 @@ authorized_approver if {
 authorized_approver if {
 	lib.has_role("approver")
 	concat(":", ["user", input.actor.google_sub]) in input.request.required_approvers
+}
+
+authorized_approver if {
+	lib.has_role("approver")
+	is_string(input.actor.email)
+	input.actor.email != ""
+	concat(":", ["user", lower(input.actor.email)]) in input.request.required_approvers
 }
 
 involved if input.actor.google_sub == input.request.requester_sub
