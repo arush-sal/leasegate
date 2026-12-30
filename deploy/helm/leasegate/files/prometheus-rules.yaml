@@ -60,3 +60,27 @@ groups:
         annotations:
           summary: "{{ $value }} approved scope(s) not inspected by the drift scan: enable their provider adapters."
           runbook: docs/content/docs/runbooks/drift-review.md
+      # Worker-exported per approved scope (SQL, per scrape): end of the last full discovery pass (0: none yet) and
+      # whether the last discovery chunk failed. Evidence older than the guard TTL fails every grant in the scope
+      # closed. The 2h, 5m and 30m windows are defaults: tune them to the size and cadence of your scopes.
+      - alert: LeaseGateScopeNeverDiscovered
+        expr: max by (provider, scope) (leasegate_scope_discovery_last_success_timestamp_seconds) == 0
+        for: 2h
+        labels: {severity: warning}
+        annotations:
+          summary: "Scope {{ $labels.provider }}/{{ $labels.scope }} has not completed a discovery pass for 2h."
+          runbook: docs/content/docs/runbooks/discovery.md
+      - alert: LeaseGateScopeDiscoveryStale
+        expr: time() - max by (provider, scope) (leasegate_scope_discovery_last_success_timestamp_seconds > 0) > 7200
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "Scope {{ $labels.provider }}/{{ $labels.scope }} last completed a discovery pass {{ $value | humanizeDuration }} ago."
+          runbook: docs/content/docs/runbooks/discovery.md
+      - alert: LeaseGateScopeDiscoveryFailing
+        expr: max by (provider, scope) (leasegate_scope_discovery_failing) > 0
+        for: 30m
+        labels: {severity: warning}
+        annotations:
+          summary: "Discovery of scope {{ $labels.provider }}/{{ $labels.scope }} has been failing for 30m."
+          runbook: docs/content/docs/runbooks/discovery.md

@@ -11,11 +11,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/riverqueue/river"
 
 	"github.com/arush-sal/leasegate/internal/domain"
 	"github.com/arush-sal/leasegate/internal/jobs"
 	"github.com/arush-sal/leasegate/internal/jobs/jobstest"
+	"github.com/arush-sal/leasegate/internal/observability"
 	"github.com/arush-sal/leasegate/internal/providers"
 	"github.com/arush-sal/leasegate/internal/providers/mock"
 )
@@ -172,7 +174,7 @@ func TestDiscoverRestartsAfterProtectTagChange(t *testing.T) {
 
 // The tick fans out one job per approved scope. Each job keeps within its budget (snoozing, never timing out),
 // a failing scope retries on its own without blocking the others, a second tick does not duplicate a queued
-// scope job.
+// scope job, and the discovery metrics reflect it all.
 func TestDiscoverFanOut(t *testing.T) {
 	e := jobstest.New(t, "")
 	other, bad := e.MockScope("acct-2"), e.MockScope("acct-bad")
@@ -207,5 +209,29 @@ func TestDiscoverFanOut(t *testing.T) {
 	})
 	if n := e.Count(`SELECT count(*) FROM river_job WHERE kind = 'discover_one_scope' AND args->>'scope_id' = $1::text`, bad); n != 1 {
 		t.Fatalf("%d jobs for the failing scope, want its one retrying job", n)
+	}
+
+	reg := prometheus.NewPedanticRegistry()
+	observability.RegisterDiscoveryCollector(reg, e.Pool)
+	fams, err := reg.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]float64{}
+	for _, f := range fams {
+		for _, m := range f.GetMetric() {
+			scope := ""
+			for _, l := range m.GetLabel() {
+				if l.GetName() == "scope" {
+					scope = l.GetValue()
+				}
+			}
+			got[f.GetName()+"/"+scope] = m.GetGauge().GetValue()
+		}
+	}
+	const success, failing = "leasegate_scope_discovery_last_success_timestamp_seconds/", "leasegate_scope_discovery_failing/"
+	if got[success+jobstest.Scope] < float64(time.Now().Add(-time.Minute).Unix()) || got[success+"acct-bad"] != 0 ||
+		got[failing+jobstest.Scope] != 0 || got[failing+"acct-bad"] != 1 || len(got) != 6 {
+		t.Fatalf("discovery metrics %v", got)
 	}
 }

@@ -78,6 +78,7 @@ func worker(args []string, _, stderr io.Writer) int {
 	metrics := observability.NewMetrics(reg)
 	observability.RegisterDBCollector(reg, st.Pool)
 	observability.RegisterParentProtectedCollector(reg, st.Pool)
+	observability.RegisterDiscoveryCollector(reg, st.Pool)
 	if found, err := scopes.ParentProtected(ctx, db.New(st.Pool)); err != nil {
 		log.Error("scopes parent-protect check", "error", err)
 	} else {
