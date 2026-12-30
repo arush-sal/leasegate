@@ -366,6 +366,18 @@ type Resource struct {
 	LastSeenAt   time.Time
 }
 
+type ScopeDiscovery struct {
+	ScopeID             uuid.UUID
+	Cursor              string
+	PassProtectTagKey   *string
+	PassProtectTagValue *string
+	LastPassStartedAt   *time.Time
+	LastPassCompletedAt *time.Time
+	LastError           *string
+	LastErrorAt         *time.Time
+	UpdatedAt           time.Time
+}
+
 type Session struct {
 	ID                uuid.UUID
 	TokenHash         []byte

@@ -723,6 +723,106 @@ func (q *Queries) RequestDecisionInput(ctx context.Context, id uuid.UUID) (Reque
 	return i, err
 }
 
+const saveScopeDiscovery = `-- name: SaveScopeDiscovery :exec
+INSERT INTO scope_discovery (scope_id, cursor, pass_protect_tag_key, pass_protect_tag_value, last_pass_started_at,
+  last_pass_completed_at, last_error, last_error_at)
+VALUES ($1, $2, $3, $4, $5,
+  $6, $7, $8)
+ON CONFLICT (scope_id) DO UPDATE SET cursor = EXCLUDED.cursor, pass_protect_tag_key = EXCLUDED.pass_protect_tag_key,
+  pass_protect_tag_value = EXCLUDED.pass_protect_tag_value, last_pass_started_at = EXCLUDED.last_pass_started_at,
+  last_pass_completed_at = EXCLUDED.last_pass_completed_at, last_error = EXCLUDED.last_error,
+  last_error_at = EXCLUDED.last_error_at, updated_at = now()
+`
+
+type SaveScopeDiscoveryParams struct {
+	ScopeID             uuid.UUID
+	Cursor              string
+	PassProtectTagKey   *string
+	PassProtectTagValue *string
+	LastPassStartedAt   *time.Time
+	LastPassCompletedAt *time.Time
+	LastError           *string
+	LastErrorAt         *time.Time
+}
+
+func (q *Queries) SaveScopeDiscovery(ctx context.Context, arg SaveScopeDiscoveryParams) error {
+	_, err := q.db.Exec(ctx, saveScopeDiscovery,
+		arg.ScopeID,
+		arg.Cursor,
+		arg.PassProtectTagKey,
+		arg.PassProtectTagValue,
+		arg.LastPassStartedAt,
+		arg.LastPassCompletedAt,
+		arg.LastError,
+		arg.LastErrorAt,
+	)
+	return err
+}
+
+const scopeDiscovery = `-- name: ScopeDiscovery :one
+SELECT scope_id, cursor, pass_protect_tag_key, pass_protect_tag_value, last_pass_started_at, last_pass_completed_at, last_error, last_error_at, updated_at FROM scope_discovery WHERE scope_id = $1
+`
+
+func (q *Queries) ScopeDiscovery(ctx context.Context, scopeID uuid.UUID) (ScopeDiscovery, error) {
+	row := q.db.QueryRow(ctx, scopeDiscovery, scopeID)
+	var i ScopeDiscovery
+	err := row.Scan(
+		&i.ScopeID,
+		&i.Cursor,
+		&i.PassProtectTagKey,
+		&i.PassProtectTagValue,
+		&i.LastPassStartedAt,
+		&i.LastPassCompletedAt,
+		&i.LastError,
+		&i.LastErrorAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const scopeDiscoveryStatus = `-- name: ScopeDiscoveryStatus :many
+SELECT s.provider, s.scope_key, d.last_pass_started_at, d.last_pass_completed_at, d.last_error, d.last_error_at
+FROM approved_provider_scopes s LEFT JOIN scope_discovery d ON d.scope_id = s.id
+WHERE s.status = 'approved' ORDER BY s.provider, s.scope_key
+`
+
+type ScopeDiscoveryStatusRow struct {
+	Provider            string
+	ScopeKey            string
+	LastPassStartedAt   *time.Time
+	LastPassCompletedAt *time.Time
+	LastError           *string
+	LastErrorAt         *time.Time
+}
+
+// Every approved scope with its discovery status (NULLs: discovery has not touched it yet).
+func (q *Queries) ScopeDiscoveryStatus(ctx context.Context) ([]ScopeDiscoveryStatusRow, error) {
+	rows, err := q.db.Query(ctx, scopeDiscoveryStatus)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ScopeDiscoveryStatusRow
+	for rows.Next() {
+		var i ScopeDiscoveryStatusRow
+		if err := rows.Scan(
+			&i.Provider,
+			&i.ScopeKey,
+			&i.LastPassStartedAt,
+			&i.LastPassCompletedAt,
+			&i.LastError,
+			&i.LastErrorAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const setAssignmentState = `-- name: SetAssignmentState :exec
 UPDATE provider_assignments SET state = $1, lock_version = lock_version + 1, updated_at = now(),
   removable = CASE WHEN $1::text = 'AMBIGUOUS' THEN false ELSE removable END

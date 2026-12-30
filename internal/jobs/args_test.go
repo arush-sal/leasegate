@@ -29,6 +29,7 @@ func TestArgsContract(t *testing.T) {
 		{jobs.RecoverOperationArgs{OperationID: id}, "recover_operation", 1, `{"operation_id":"` + id.String() + `"}`},
 		{jobs.ReconcileArgs{}, "reconcile", 1, `{}`},
 		{jobs.DiscoverArgs{}, "discover_scope", 3, `{}`},
+		{jobs.DiscoverScopeArgs{ScopeID: id}, "discover_one_scope", 3, `{"scope_id":"` + id.String() + `"}`},
 		{jobs.JanitorArgs{}, "janitor", 4, `{}`},
 		{jobs.ApprovalSweepArgs{}, "approval_sweep", 2, `{}`},
 	} {
