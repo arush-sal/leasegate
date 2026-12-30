@@ -22,6 +22,7 @@ import { SkeletonRows } from "@/components/ui/skeleton";
 import { errorText, reasonText } from "@/lib/errors";
 import { absoluteTime, formatDuration } from "@/lib/time";
 import { cn } from "@/lib/utils";
+import { RecoveryActions } from "./RecoveryActions";
 import { ResidualNote } from "./ResidualNote";
 
 function Fact({ label, children }: { label: string; children: ReactNode }) {
@@ -116,6 +117,7 @@ export function GrantItem({ g, csrf, canManage, refresh, detail = false, admin =
           <div className="flex gap-2"><Button disabled={busy || !revokeReason.trim()}>Confirm revoke</Button><Button type="button" variant="outline" disabled={busy} onClick={() => { setConfirmRevoke(false); setRevokeReason(""); }}>Cancel revoke</Button></div>
         </form> : <Button variant="outline" className="text-danger" disabled={busy} onClick={() => setConfirmRevoke(true)}>Admin revoke</Button>}
       </div>}
+      {detail && admin && <RecoveryActions g={g} csrf={csrf} refresh={refresh} />}
       {(canSurrender || canExtend) && (
         <div className="flex flex-col gap-4 border-t border-border pt-4 lg:flex-row lg:items-end lg:justify-between">
           {canExtend ? (
