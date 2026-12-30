@@ -15,6 +15,7 @@ const messages: Record<string, string> = {
   IDEMPOTENCY_CONFLICT: 'This submission conflicts with an earlier operation. Refresh before trying again.',
   INTERNAL_ERROR: 'The service could not complete this action. Try again later.',
   UNAVAILABLE: 'This feature is temporarily unavailable. Try again later.',
+  NOT_CONFIGURED: 'Not enabled in this deployment.',
   NOT_IMPLEMENTED: 'This feature is not available yet.',
   SERVICE_UNAVAILABLE: 'This feature is temporarily unavailable. Try again later.',
   EXTERNAL_PREREQUISITE: 'An external prerequisite blocks access: check provider organization membership, invitation acceptance or identity setup with an administrator.',

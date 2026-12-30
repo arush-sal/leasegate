@@ -4,6 +4,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -29,6 +30,17 @@ type meView struct {
 	// CatalogAvailable is true when the catalog has entries.
 	EnabledProviders []string `json:"enabled_providers"`
 	CatalogAvailable bool     `json:"catalog_available"`
+	Linkable         linkable `json:"linkable"`
+}
+
+// linkable says which external accounts this deployment lets a user link.
+type linkable struct {
+	GitHub bool `json:"github"`
+	Slack  bool `json:"slack"`
+}
+
+func (s *server) githubLinkable() bool {
+	return s.d.GitHubLink != nil && slices.Contains(s.d.EnabledProviders, "github")
 }
 
 type mappingSummary struct {
@@ -54,7 +66,8 @@ func (s *server) me(w http.ResponseWriter, r *http.Request, p session.Principal)
 		}
 	}
 	writeJSON(w, http.StatusOK, meView{p.IdentityID, p.Issuer, p.Subject, p.Email, roles, nonNil(p.Groups), p.GroupsVerifiedAt,
-		s.d.Sessions.CSRFToken(r.Context()), mappings, nonNil(s.d.EnabledProviders), len(s.d.Catalog) > 0})
+		s.d.Sessions.CSRFToken(r.Context()), mappings, nonNil(s.d.EnabledProviders), len(s.d.Catalog) > 0,
+		linkable{GitHub: s.githubLinkable(), Slack: s.d.AdminConfig.Channels.Slack}})
 	return nil
 }
 

@@ -226,6 +226,7 @@ const (
 	ErrCodeNotFound                ErrorCode = "NOT_FOUND"
 	ErrCodeRateLimited             ErrorCode = "RATE_LIMITED"
 	ErrCodeIdempotencyConflict     ErrorCode = "IDEMPOTENCY_CONFLICT"
+	ErrCodeNotConfigured           ErrorCode = "NOT_CONFIGURED" // the feature is not enabled in this deployment
 )
 
 // ErrorCodes lists every API error code.
@@ -233,7 +234,7 @@ var ErrorCodes = []ErrorCode{ErrCodeNotAuthorized, ErrCodePolicyDenied, ErrCodeP
 	ErrCodeOwnershipUnknown, ErrCodeAlreadyHasAccess, ErrCodeBroaderScopeRequiresAck, ErrCodeApprovalPending,
 	ErrCodeExternalPrerequisite, ErrCodeInvitationPending, ErrCodeProviderUnavailable, ErrCodeConcurrentStateChanged,
 	ErrCodeRevokeUnsafe, ErrCodeRevokeOverdue, ErrCodePolicyEvaluationError, ErrCodeOutOfScope, ErrCodeInvalidRequest,
-	ErrCodeNotFound, ErrCodeRateLimited, ErrCodeIdempotencyConflict}
+	ErrCodeNotFound, ErrCodeRateLimited, ErrCodeIdempotencyConflict, ErrCodeNotConfigured}
 
 // Entitlement is the requested permission on the target. IAM is set only for
 // provider aws (Phase 2), EKS only for provider eks (Phase 3), GitHub only for

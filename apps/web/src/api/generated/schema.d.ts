@@ -843,7 +843,7 @@ export interface components {
     schemas: {
         Error: {
             /** @enum {string} */
-            code: "NOT_AUTHORIZED" | "POLICY_DENIED" | "PROTECTED_TERRAFORM" | "OWNERSHIP_UNKNOWN" | "ALREADY_HAS_ACCESS" | "BROADER_SCOPE_REQUIRES_ACK" | "APPROVAL_PENDING" | "EXTERNAL_PREREQUISITE" | "INVITATION_PENDING" | "PROVIDER_UNAVAILABLE" | "CONCURRENT_STATE_CHANGED" | "REVOKE_UNSAFE" | "REVOKE_OVERDUE" | "POLICY_EVALUATION_ERROR" | "OUT_OF_SCOPE" | "INVALID_REQUEST" | "NOT_FOUND" | "RATE_LIMITED" | "IDEMPOTENCY_CONFLICT" | "SCOPE_CONFLICT" | "INTERNAL_ERROR";
+            code: "NOT_AUTHORIZED" | "POLICY_DENIED" | "PROTECTED_TERRAFORM" | "OWNERSHIP_UNKNOWN" | "ALREADY_HAS_ACCESS" | "BROADER_SCOPE_REQUIRES_ACK" | "APPROVAL_PENDING" | "EXTERNAL_PREREQUISITE" | "INVITATION_PENDING" | "PROVIDER_UNAVAILABLE" | "CONCURRENT_STATE_CHANGED" | "REVOKE_UNSAFE" | "REVOKE_OVERDUE" | "POLICY_EVALUATION_ERROR" | "OUT_OF_SCOPE" | "INVALID_REQUEST" | "NOT_FOUND" | "RATE_LIMITED" | "IDEMPOTENCY_CONFLICT" | "SCOPE_CONFLICT" | "INTERNAL_ERROR" | "NOT_CONFIGURED";
             message: string;
             /** @description For PROTECTED_TERRAFORM and OWNERSHIP_UNKNOWN, the blocking parent resource keys and reason (keys only, no secrets). */
             detail?: string;
@@ -907,6 +907,13 @@ export interface components {
             enabled_providers: ("mock" | "aws" | "eks" | "github")[];
             /** @description True when the catalog has entries. */
             catalog_available: boolean;
+            /** @description External accounts this deployment lets the caller link. Starting a link that is false answers NOT_CONFIGURED. */
+            linkable: {
+                /** @description The GitHub link OAuth client is configured and the github provider is enabled. */
+                github: boolean;
+                /** @description The Slack channel is enabled. */
+                slack: boolean;
+            };
             /** @description The caller's provider principal mappings (ID-003); requests for provider aws need an active one. */
             identity_mappings?: components["schemas"]["IdentityMappingSummary"][];
         };

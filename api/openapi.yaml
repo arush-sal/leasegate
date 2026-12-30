@@ -149,7 +149,7 @@ components:
                  BROADER_SCOPE_REQUIRES_ACK, APPROVAL_PENDING, EXTERNAL_PREREQUISITE, INVITATION_PENDING,
                  PROVIDER_UNAVAILABLE, CONCURRENT_STATE_CHANGED, REVOKE_UNSAFE, REVOKE_OVERDUE,
                  POLICY_EVALUATION_ERROR, OUT_OF_SCOPE, INVALID_REQUEST, NOT_FOUND, RATE_LIMITED,
-                 IDEMPOTENCY_CONFLICT, SCOPE_CONFLICT, INTERNAL_ERROR]
+                 IDEMPOTENCY_CONFLICT, SCOPE_CONFLICT, INTERNAL_ERROR, NOT_CONFIGURED]
         message: {type: string}
         detail:
           type: string
@@ -200,7 +200,7 @@ components:
         state: {type: string, description: 'Current grant state when a grant exists, else the request status.'}
     Me:
       type: object
-      required: [identity_id, issuer, subject, email, roles, groups, groups_verified_at, csrf_token, enabled_providers, catalog_available]
+      required: [identity_id, issuer, subject, email, roles, groups, groups_verified_at, csrf_token, enabled_providers, catalog_available, linkable]
       properties:
         identity_id: {type: string, format: uuid}
         issuer: {type: string}
@@ -217,6 +217,13 @@ components:
           description: Providers this deployment serves; the request chooser offers only these. mock appears only in mock or fake providers mode.
           items: {type: string, enum: [mock, aws, eks, github]}
         catalog_available: {type: boolean, description: True when the catalog has entries.}
+        linkable:
+          type: object
+          description: External accounts this deployment lets the caller link. Starting a link that is false answers NOT_CONFIGURED.
+          required: [github, slack]
+          properties:
+            github: {type: boolean, description: The GitHub link OAuth client is configured and the github provider is enabled.}
+            slack: {type: boolean, description: The Slack channel is enabled.}
         identity_mappings:
           type: array
           description: The caller's provider principal mappings (ID-003); requests for provider aws need an active one.
