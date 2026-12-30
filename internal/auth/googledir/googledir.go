@@ -55,7 +55,7 @@ func New(cfg config.Config, hc *http.Client) (*Verifier, error) {
 		return nil, errors.New("googledir: service account file is not a valid key file")
 	}
 	if sa.TokenURI == "" {
-		sa.TokenURI = "https://oauth2.googleapis.com/token"
+		sa.TokenURI = "https://oauth2.googleapis.com/token" //nolint:gosec // G101: Google's public OAuth token endpoint, not a credential
 	}
 	jc := &jwt.Config{Email: sa.ClientEmail, PrivateKey: []byte(sa.PrivateKey), PrivateKeyID: sa.PrivateKeyID,
 		Subject: d.AdminSubject, Scopes: []string{Scope}, TokenURL: sa.TokenURI}

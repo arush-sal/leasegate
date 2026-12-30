@@ -3,6 +3,7 @@ import { EmergencyGrant } from "@/components/admin/EmergencyGrant";
 import { DriftEvents } from "@/components/admin/DriftEvents";
 import { EksClusters } from "@/components/admin/EksClusters";
 import { GitHubOrgs } from "@/components/admin/GitHubOrgs";
+import { Identities } from "@/components/admin/Identities";
 import { IdentityMappings } from "@/components/admin/IdentityMappings";
 import { ResourceSelection } from "@/components/admin/ResourceSelection";
 import { Scopes } from "@/components/admin/Scopes";
@@ -26,6 +27,7 @@ export function AdminPage() {
       { path: 'github', title: 'GitHub orgs', description: 'Approve discovered organizations and allowed permissions.', content: <GitHubOrgs csrf={csrf} /> },
       { path: 'drift', title: 'Drift events', description: 'Review observed provider access changes.', content: <DriftEvents csrf={csrf} /> },
       { path: 'selection', title: 'Resource selection', description: 'Choose which discovered resources LeaseGate may manage.', content: <ResourceSelection csrf={csrf} /> },
+      { path: 'identities', title: 'Identities', description: 'Disable an identity and end all its access, or re-enable it.', content: <Identities csrf={csrf} selfId={me.identity_id} /> },
       { path: 'mappings', title: 'Identity mappings', description: 'Map identities to discovered IAM users.', content: <IdentityMappings csrf={csrf} /> },
     ] : []),
   ];

@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -60,6 +61,8 @@ type Provider struct {
 	// returns (and before any Delay): a deterministic stand-in for sleeping
 	// to hold a caller inside its read.
 	AfterInspect func()
+	// PageSize > 0 makes Discover return at most PageSize resources per chunk (the cursor is the next offset).
+	PageSize int
 
 	path string
 	mu   sync.Mutex
@@ -178,10 +181,29 @@ func edgeOf(s *state, key string) *Edge {
 	return s.Edges[key]
 }
 
-// Discover implements providers.Provider.
-func (p *Provider) Discover(_ context.Context, scope providers.Scope) (out []providers.Resource, err error) {
-	err = p.do("Discover", func(s *state) error { out = slices.Clone(s.Resources[scope.ScopeKey]); return nil })
-	return
+// Discover implements providers.Provider: the scope's resources in PageSize chunks. A cursor past the end
+// (resources removed since) ends the pass.
+func (p *Provider) Discover(_ context.Context, scope providers.Scope, cursor string) (out []providers.Resource, next string, err error) {
+	from := 0
+	if cursor != "" {
+		if from, err = strconv.Atoi(cursor); err != nil || from < 0 {
+			return nil, "", fmt.Errorf("mock: %w: bad discovery cursor %q", providers.ErrPermanent, cursor)
+		}
+	}
+	err = p.do("Discover", func(s *state) error {
+		all := s.Resources[scope.ScopeKey]
+		from = min(from, len(all))
+		to := len(all)
+		if p.PageSize > 0 {
+			to = min(to, from+p.PageSize)
+		}
+		out = slices.Clone(all[from:to])
+		if to < len(all) {
+			next = strconv.Itoa(to)
+		}
+		return nil
+	})
+	return out, next, err
 }
 
 // Inspect implements providers.Provider. A Delay("Inspect") returns the

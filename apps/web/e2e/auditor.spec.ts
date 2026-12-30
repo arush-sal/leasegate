@@ -24,7 +24,7 @@ test('group D screens are accessible and fit mobile and desktop in both themes',
   await page.emulateMedia({ reducedMotion: 'reduce' });
   const occurred = '2026-11-16T12:00:00Z';
   const responses: Record<string, unknown> = {
-    '/api/v1/me': { identity_id: 'u', email: 'admin@example.com', roles: ['admin'], csrf_token: 'test' },
+    '/api/v1/me': { identity_id: 'u', email: 'admin@example.com', roles: ['admin'], csrf_token: 'test', linkable: { github: true, slack: true } },
     '/api/v1/meta': { env: 'dev', providers_mode: 'mock' },
     '/api/v1/audit': { items: [{ id: 'a', actor_id: 'actor-1234567890', action: 'request.approved', occurred_at: occurred, reason: 'Investigating access to production logs' }] },
     '/api/v1/admin/protected-resources': { items: [{ resource_id: 'p', key: 'aws/111122223333/iam/role/production-reader', source: 'tag', tag_protected: true, stale: true, observed_at: occurred, evidence_digest: 'evidence-1234567890', selection_reason: 'Managed by Terraform' }] },

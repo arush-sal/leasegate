@@ -115,8 +115,8 @@ export function RequestDetail({ id, csrf, canApprove, canCancel = false, viewerI
           <div className="min-w-0 space-y-2">
             <div className="flex flex-wrap items-center gap-2 text-sm font-medium text-muted-foreground">
               <ProviderLabel provider={req.provider} />
-              {req.emergency && <Badge tone="danger">Emergency</Badge>}
-              {req.extends_grant_id && <Badge tone="info">Extension</Badge>}
+              {req.emergency && <Badge term="emergency" tone="danger">Emergency</Badge>}
+              {req.extends_grant_id && <Badge term="extension" tone="info">Extension</Badge>}
             </div>
             <h2 className="flex flex-wrap items-center gap-x-2 gap-y-1 text-lg">Request <CopyId value={req.id} label="request ID" /></h2>
           </div>

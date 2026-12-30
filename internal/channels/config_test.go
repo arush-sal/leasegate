@@ -72,7 +72,7 @@ func TestJiraConfigAndSecretFiles(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	c.Jira.BaseURL = "https://worker:secret@example.atlassian.net"
+	c.Jira.BaseURL = "https://worker:secret@example.atlassian.net" //nolint:gosec // G101: test input; validation must reject userinfo
 	if c.ValidateChannels(func(k string) string {
 		if strings.HasSuffix(k, "_FILE") {
 			return "/secret"

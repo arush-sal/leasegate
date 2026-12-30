@@ -61,7 +61,7 @@ func classify(err error) (int, domain.ErrorCode) {
 		return http.StatusConflict, domain.ErrCodeBroaderScopeRequiresAck
 	case is(policy.ErrPolicyError):
 		return http.StatusServiceUnavailable, domain.ErrCodePolicyEvaluationError
-	case is(policy.ErrRoleStale, policy.ErrSelfApproval, policy.ErrOnBehalfRequiresAdmin, guard.ErrAdminRequired):
+	case is(policy.ErrRoleStale, policy.ErrSelfApproval, policy.ErrOnBehalfRequiresAdmin, guard.ErrAdminRequired, errActorDisabled):
 		return http.StatusForbidden, domain.ErrCodeNotAuthorized
 	case is(policy.ErrInvalidRequest, guard.ErrReasonRequired, guard.ErrInvalidOperation):
 		return http.StatusBadRequest, domain.ErrCodeInvalidRequest

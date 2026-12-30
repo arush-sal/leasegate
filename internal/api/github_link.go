@@ -53,6 +53,9 @@ func (s *server) getGitHubLink(w http.ResponseWriter, r *http.Request, p session
 func linkUnavailable() error {
 	return errf(http.StatusServiceUnavailable, domain.ErrCodeProviderUnavailable, "GitHub identity linking is unavailable")
 }
+func notConfigured(what string) error {
+	return errf(http.StatusServiceUnavailable, domain.ErrCodeNotConfigured, "%s is not enabled in this deployment", what)
+}
 func stateHash(state string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(state))) }
 func linkSecrets() (state, verifier, challenge string) {
 	var a, b [32]byte
@@ -65,8 +68,8 @@ func linkSecrets() (state, verifier, challenge string) {
 	return
 }
 func (s *server) authorizeGitHubLink(w http.ResponseWriter, r *http.Request, p session.Principal) error {
-	if s.d.GitHubLink == nil {
-		return linkUnavailable()
+	if !s.githubLinkable() {
+		return notConfigured("GitHub linking")
 	}
 	// This authenticated GET creates only an expiring state, never a mapping.
 	if _, ok := s.limiter.allow(p.IdentityID, s.d.Now()); !ok {
@@ -95,8 +98,8 @@ func (s *server) completeGitHubLink(w http.ResponseWriter, r *http.Request, p se
 	if blank(b.Code) || blank(b.State) || len(b.Code) > 512 || len(b.State) > 512 {
 		return badf("code and state required (1-512 characters)")
 	}
-	if s.d.GitHubLink == nil {
-		return linkUnavailable()
+	if !s.githubLinkable() {
+		return notConfigured("GitHub linking")
 	}
 	ctx := r.Context()
 	o := newOp(r, p, "identity.github_link", raw)

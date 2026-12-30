@@ -43,7 +43,7 @@ export function ResourceSelection({ csrf }: { csrf: string }) {
         <>{items.length === 0 && <EmptyState title="No resources." />}<ul className="divide-y divide-border rounded-lg border border-border">
           {items.map((r) => (
             <li key={r.id} className="space-y-3 p-4 text-sm">
-              <div><span className="break-all font-mono">{r.key}</span> <Badge>{r.eligibility}</Badge> <Badge>{r.admin_selection ?? "unselected"}</Badge></div>
+              <div><span className="break-all font-mono">{r.key}</span> <Badge term={`eligibility.${r.eligibility}`}>{r.eligibility}</Badge> <Badge term={`selection.${r.admin_selection ?? "unselected"}`}>{r.admin_selection ?? "unselected"}</Badge></div>
               {r.selection_reason && <div>Reason: {r.selection_reason}</div>}
               <div className="break-all font-mono text-xs text-muted-foreground">evidence {r.evidence_digest}</div>
               {r.kind === "resource" && (

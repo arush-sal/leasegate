@@ -1,6 +1,6 @@
 // Package jobs is LeaseGate's worker and orchestration layer on River OSS
-// (ADR-0004): provision_grant, revoke_grant, recover_operation, reconcile and
-// discover_scope jobs, the River-independent overdue detector, the outbox
+// (ADR-0004): provision_grant, revoke_grant, recover_operation, reconcile,
+// discover_scope (tick) and discover_one_scope jobs, the River-independent overdue detector, the outbox
 // dispatcher and the dead-letter archive.
 //
 // Rules every step follows: no transaction is held open across a provider
@@ -91,6 +91,7 @@ type Options struct {
 	VerifyPoll         time.Duration                   // snooze between readbacks; default 1s
 	InviteTTL          time.Duration                   // invite deadline; default 24h (owner decision 2026-11-29)
 	MaxWorkers         int                             // default 10
+	DiscoveryBudget    time.Duration                   // a discovery job snoozes once a chunk ends past it; < JobTimeout, default 2/3 of it
 	OnDeadLetter       func(*rivertype.JobRow, error)  // optional, after the archive row is written
 	// ApprovalReminderEvery is the FLOW-002 reminder interval; default 4h.
 	ApprovalReminderEvery time.Duration
@@ -171,13 +172,14 @@ const janitorEvery = time.Hour
 // NewClient builds the worker-side River client with every job registered and,
 // when ReconcileEvery > 0, the periodic reconcile, discover and janitor ticks.
 func (w *Worker) NewClient() (*river.Client[pgx.Tx], error) {
+	if w.JobTimeout > 0 && w.DiscoveryBudget >= w.JobTimeout {
+		return nil, fmt.Errorf("jobs: discovery budget %v must be below the job timeout %v", w.DiscoveryBudget, w.JobTimeout)
+	}
 	workers := river.NewWorkers()
 	river.AddWorker(workers, &job[ProvisionArgs]{w: w, fn: func(ctx context.Context, a ProvisionArgs) error {
 		return w.Provision(ctx, a.GrantID)
 	}})
-	river.AddWorker(workers, &job[RevokeArgs]{w: w, fn: func(ctx context.Context, a RevokeArgs) error {
-		return w.Revoke(ctx, a.GrantID, a.Op)
-	}})
+	river.AddWorker(workers, &job[RevokeArgs]{w: w, fn: w.RevokeJob})
 	river.AddWorker(workers, &job[RecoverOperationArgs]{w: w, fn: func(ctx context.Context, a RecoverOperationArgs) error {
 		return w.Recover(ctx, a.OperationID)
 	}})
@@ -186,7 +188,10 @@ func (w *Worker) NewClient() (*river.Client[pgx.Tx], error) {
 		return err
 	}})
 	river.AddWorker(workers, &job[DiscoverArgs]{w: w, fn: func(ctx context.Context, _ DiscoverArgs) error {
-		return w.Discover(ctx)
+		return w.DiscoverTick(ctx, river.ClientFromContext[pgx.Tx](ctx))
+	}})
+	river.AddWorker(workers, &job[DiscoverScopeArgs]{w: w, fn: func(ctx context.Context, a DiscoverScopeArgs) error {
+		return w.DiscoverScope(ctx, a.ScopeID)
 	}})
 	river.AddWorker(workers, &job[JanitorArgs]{w: w, fn: func(ctx context.Context, _ JanitorArgs) error {
 		_, err := w.SweepIdempotencyKeys(ctx)

@@ -24,7 +24,7 @@ func TestGithubLinkValidation(t *testing.T) {
 	if len(c.validateGithubLink()) != 0 {
 		t.Fatal("dev loopback refused")
 	}
-	c.GithubLink.Endpoint = "http://user:secret@127.0.0.1:1234"
+	c.GithubLink.Endpoint = "http://user:secret@127.0.0.1:1234" //nolint:gosec // G101: test input; validation must reject userinfo
 	if len(c.validateGithubLink()) == 0 {
 		t.Fatal("userinfo accepted")
 	}

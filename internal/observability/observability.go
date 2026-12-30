@@ -361,3 +361,44 @@ func RegisterParentProtectedCollector(reg prometheus.Registerer, pool *pgxpool.P
 		"1 when a registered scope's parent resource carries the scope's protect tag, so every grant in it is denied (SQL, per scrape).",
 		[]string{"scope"}, nil)})
 }
+
+type discoveryCollector struct {
+	pool             *pgxpool.Pool
+	success, failing *prometheus.Desc
+}
+
+func (c *discoveryCollector) Describe(ch chan<- *prometheus.Desc) { ch <- c.success; ch <- c.failing }
+
+// Collect emits, per approved scope (labels bounded by registered scopes), the end of its last full discovery
+// pass (0: none yet) and whether its last discovery chunk failed.
+func (c *discoveryCollector) Collect(ch chan<- prometheus.Metric) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	rows, err := db.New(c.pool).ScopeDiscoveryStatus(ctx)
+	if err != nil {
+		ch <- prometheus.NewInvalidMetric(c.success, err)
+		return
+	}
+	for _, r := range rows {
+		success, failing := 0.0, 0.0
+		if r.LastPassCompletedAt != nil {
+			success = float64(r.LastPassCompletedAt.Unix())
+		}
+		if r.LastError != nil {
+			failing = 1
+		}
+		ch <- prometheus.MustNewConstMetric(c.success, prometheus.GaugeValue, success, r.Provider, r.ScopeKey)
+		ch <- prometheus.MustNewConstMetric(c.failing, prometheus.GaugeValue, failing, r.Provider, r.ScopeKey)
+	}
+}
+
+// RegisterDiscoveryCollector registers leasegate_scope_discovery_last_success_timestamp_seconds{provider,scope}
+// and leasegate_scope_discovery_failing{provider,scope}, evaluated per scrape.
+func RegisterDiscoveryCollector(reg prometheus.Registerer, pool *pgxpool.Pool) {
+	labels := []string{"provider", "scope"}
+	reg.MustRegister(&discoveryCollector{pool: pool,
+		success: prometheus.NewDesc("leasegate_scope_discovery_last_success_timestamp_seconds",
+			"Unix time an approved scope's last full discovery pass completed; 0 when it has none yet (SQL, per scrape).", labels, nil),
+		failing: prometheus.NewDesc("leasegate_scope_discovery_failing",
+			"1 when an approved scope's last discovery chunk failed (SQL, per scrape).", labels, nil)})
+}

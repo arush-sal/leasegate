@@ -115,7 +115,7 @@ export function Approvals() {
                     <div className="min-w-0">
                       <p className="flex flex-wrap items-center gap-2 font-medium">
                         <span className="truncate">{[r.entitlement?.kind, r.entitlement?.permission].filter(Boolean).join("/") || providerName(r.provider)}</span>
-                        {r.emergency && <Badge tone="danger">Emergency</Badge>}
+                        {r.emergency && <Badge term="emergency" tone="danger">Emergency</Badge>}
                       </p>
                       <p className="truncate font-mono text-xs text-muted-foreground">{providerName(r.provider)} · {r.edge_key}</p>
                     </div>

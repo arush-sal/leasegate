@@ -172,3 +172,22 @@ ON CONFLICT (outbox_id, channel, recipient_id) DO NOTHING;
 SELECT r.required_approvers, r.duration_seconds, pd.input_evidence
 FROM requests r JOIN policy_decisions pd ON pd.id = r.decision_id
 WHERE r.id = $1;
+
+-- name: ScopeDiscovery :one
+SELECT * FROM scope_discovery WHERE scope_id = $1;
+
+-- name: SaveScopeDiscovery :exec
+INSERT INTO scope_discovery (scope_id, cursor, pass_protect_tag_key, pass_protect_tag_value, last_pass_started_at,
+  last_pass_completed_at, last_error, last_error_at)
+VALUES (@scope_id, @cursor, @pass_protect_tag_key, @pass_protect_tag_value, @last_pass_started_at,
+  @last_pass_completed_at, @last_error, @last_error_at)
+ON CONFLICT (scope_id) DO UPDATE SET cursor = EXCLUDED.cursor, pass_protect_tag_key = EXCLUDED.pass_protect_tag_key,
+  pass_protect_tag_value = EXCLUDED.pass_protect_tag_value, last_pass_started_at = EXCLUDED.last_pass_started_at,
+  last_pass_completed_at = EXCLUDED.last_pass_completed_at, last_error = EXCLUDED.last_error,
+  last_error_at = EXCLUDED.last_error_at, updated_at = now();
+
+-- name: ScopeDiscoveryStatus :many
+-- Every approved scope with its discovery status (NULLs: discovery has not touched it yet).
+SELECT s.provider, s.scope_key, d.last_pass_started_at, d.last_pass_completed_at, d.last_error, d.last_error_at
+FROM approved_provider_scopes s LEFT JOIN scope_discovery d ON d.scope_id = s.id
+WHERE s.status = 'approved' ORDER BY s.provider, s.scope_key;

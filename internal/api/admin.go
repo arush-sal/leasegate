@@ -253,11 +253,18 @@ func (s *server) selectResource(w http.ResponseWriter, r *http.Request, p sessio
 }
 
 type identityView struct {
-	ID      uuid.UUID `json:"id"`
-	Issuer  string    `json:"issuer"`
-	Subject string    `json:"subject"`
-	Email   string    `json:"email"`
-	Status  string    `json:"status"`
+	ID             uuid.UUID  `json:"id"`
+	Issuer         string     `json:"issuer"`
+	Subject        string     `json:"subject"`
+	Email          string     `json:"email"`
+	Status         string     `json:"status"`
+	DisabledAt     *time.Time `json:"disabled_at,omitempty"`
+	DisabledBy     *uuid.UUID `json:"disabled_by,omitempty"`
+	DisabledReason *string    `json:"disabled_reason,omitempty"`
+}
+
+func viewIdentity(i db.Identity) identityView {
+	return identityView{i.ID, i.Issuer, i.Subject, i.Email, i.Status, i.DisabledAt, i.DisabledBy, i.DisabledReason}
 }
 
 func (s *server) listIdentities(w http.ResponseWriter, r *http.Request, _ session.Principal) error {
@@ -276,9 +283,7 @@ func (s *server) listIdentities(w http.ResponseWriter, r *http.Request, _ sessio
 	if err != nil {
 		return err
 	}
-	writeJSON(w, http.StatusOK, newPage(rows, limit, func(i db.Identity) identityView {
-		return identityView{i.ID, i.Issuer, i.Subject, i.Email, i.Status}
-	}, func(i db.Identity) uuid.UUID { return i.ID }))
+	writeJSON(w, http.StatusOK, newPage(rows, limit, viewIdentity, func(i db.Identity) uuid.UUID { return i.ID }))
 	return nil
 }
 

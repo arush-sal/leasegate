@@ -1,6 +1,6 @@
 # METADATA
 # title: Configuration policy
-# description: Decides admin configuration changes (scopes, resource selection, identity mappings).
+# description: Decides admin configuration changes (scopes, resource selection, identity mappings, admin recovery).
 package leasegate.configuration
 
 import data.leasegate.lib
@@ -72,4 +72,31 @@ setting_allowed if {
 	input.action == "config.drift_review"
 	input.resource.provider in {"aws", "eks", "github", "mock"}
 	input.entitlement.permission in {"REVIEWED", "RESOLVED"}
+}
+
+# rc.6 admin recovery: force or retry the revocation of a grant on a provider
+# edge (the worker still proves the edge is LeaseGate's before any removal).
+setting_allowed if {
+	input.action == "config.grant_force_revoke"
+	input.resource.provider in {"aws", "eks", "github", "mock"}
+	input.entitlement.permission == "force_revoke"
+}
+
+setting_allowed if {
+	input.action == "config.grant_retry_revoke"
+	input.resource.provider in {"aws", "eks", "github", "mock"}
+	input.entitlement.permission == "retry_revoke"
+}
+
+# rc.6 end-all disables a LeaseGate identity; enable re-enables it.
+setting_allowed if {
+	input.action == "config.identity_end_all"
+	input.resource.provider == "leasegate"
+	input.entitlement.permission == "disabled"
+}
+
+setting_allowed if {
+	input.action == "config.identity_enable"
+	input.resource.provider == "leasegate"
+	input.entitlement.permission == "active"
 }

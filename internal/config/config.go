@@ -91,6 +91,9 @@ type Config struct {
 	Jobs struct {
 		Grace, ReconcileEvery, OverdueEvery, JobTimeout, RescueAfter, DiscardedRetention, VerifyTimeout, InviteTTL time.Duration
 		MaxWorkers                                                                                                 int
+		// DiscoveryBudget is how long a discovery job reads chunks before it checkpoints and continues in a new
+		// run; below JobTimeout so the chunk in flight still fits. Unset: 2/3 of JobTimeout (40s by default).
+		DiscoveryBudget time.Duration
 	}
 	Outbox struct {
 		PollEvery, Lease time.Duration
@@ -351,6 +354,9 @@ func (c Config) validate() []error {
 	}
 	if c.Jobs.JobTimeout >= c.Jobs.RescueAfter {
 		bad("JOBS_JOB_TIMEOUT", "must be below LEASEGATE_JOBS_RESCUE_AFTER")
+	}
+	if c.Jobs.DiscoveryBudget >= c.Jobs.JobTimeout { // unset (0) passes: the worker derives it from JobTimeout
+		bad("JOBS_DISCOVERY_BUDGET", "must be below LEASEGATE_JOBS_JOB_TIMEOUT")
 	}
 	if c.ShutdownTimeout <= 0 {
 		bad("SHUTDOWN_TIMEOUT", "must be positive")

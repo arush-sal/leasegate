@@ -150,3 +150,34 @@ func TestApproverRecipientsByEmail(t *testing.T) {
 		t.Fatalf("recipients = %v, %v; want only the named approver", got, err)
 	}
 }
+
+// rc.6 end-all: a disabled identity is never a recipient, on any channel
+// (portal included), whether as requester, beneficiary or approver.
+func TestDispatcherSkipsDisabledIdentities(t *testing.T) {
+	ctx := context.Background()
+	e := jobstest.New(t, "")
+	var approver uuid.UUID
+	if err := e.Pool.QueryRow(ctx, `INSERT INTO identities (issuer, subject, connector_id, email, status) VALUES ('https://dex.test', 'appr', 'google', 'appr@example.com', 'disabled') RETURNING id`).Scan(&approver); err != nil {
+		t.Fatal(err)
+	}
+	session(e, approver, []string{"approver"}, []string{"group:a"})
+	now := time.Now()
+	req := pending(e, now, now.Add(time.Hour))
+	if _, err := e.Pool.Exec(ctx, `UPDATE identities SET status = 'disabled' WHERE id = $1`, e.User); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := audit.Emit(ctx, e.Q, audit.Message{Topic: "request.created", Key: req.String(),
+		Payload: map[string]any{"request_id": req, "status": "PENDING_APPROVAL"}}); err != nil {
+		t.Fatal(err)
+	}
+	email := &fakeSink{ch: "email"}
+	if n, err := (&jobs.Dispatcher{Store: e.Store, Sinks: []notify.Sink{email}}).DispatchOnce(ctx); err != nil || n != 1 {
+		t.Fatalf("dispatch = %d, %v", n, err)
+	}
+	if n := e.Count(`SELECT count(*) FROM notification_deliveries`); n != 0 || len(email.got) != 0 {
+		t.Fatalf("%d deliveries, %d emails to disabled identities", n, len(email.got))
+	}
+	if s := e.Str(`SELECT state FROM outbox`); s != "DELIVERED" {
+		t.Fatalf("outbox %s", s)
+	}
+}

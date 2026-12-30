@@ -15,7 +15,8 @@ it.each([{ roles: ['admin'] }, { roles: ['auditor', 'admin'] }])('admin navigati
     expect(within(nav).getAllByRole('link')).toHaveLength(1);
     expect(screen.queryByRole('region', { name: 'Scopes' })).not.toBeInTheDocument();
   } else {
-    expect(within(nav).getAllByRole('link')).toHaveLength(9);
+    expect(within(nav).getAllByRole('link')).toHaveLength(10);
+    expect(within(nav).getByRole('link', { name: 'Identities' })).toHaveAttribute('href', '/admin/identities');
     fireEvent.click(within(nav).getByRole('link', { name: 'Config' }));
     await screen.findByText('digest');
     expect(window.location.pathname).toBe('/admin/config');

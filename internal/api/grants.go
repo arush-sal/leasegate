@@ -98,6 +98,11 @@ func (s *server) getGrant(w http.ResponseWriter, r *http.Request, p session.Prin
 			return err
 		}
 	}
+	if p.Has(domain.RoleAdmin) {
+		if v.RevokeHeld, _, err = jobs.RevokeHeld(ctx, s.d.Store.Pool, g); err != nil {
+			return err
+		}
+	}
 	views := []grantView{v}
 	if err := enrichIdentityEmails(ctx, db.New(s.d.Store.Pool), nil, views, nil); err != nil {
 		return err

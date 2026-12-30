@@ -530,67 +530,84 @@ func entryKeys(ctx context.Context, api API, clusterName string) ([]string, erro
 	return out, nil
 }
 
-// Discover implements providers.Provider for one registered cluster: the
-// cluster (tags, authentication mode, status), every access entry (any type,
-// tags, broker creation evidence) and, for IAM user entries, every
-// association edge with its scope. Read-only. A cluster without access
-// entries yields the cluster alone.
-func (p *Provider) Discover(ctx context.Context, scope providers.Scope) ([]providers.Resource, error) {
+// DiscoverPageSize is the ListAccessEntries page (MaxResults) of one discovery chunk: a chunk reads one page of
+// access entries plus each entry's describe and associations.
+const DiscoverPageSize = 10
+
+// Discover implements providers.Provider for one registered cluster: the cluster (tags, authentication mode,
+// status) in the first chunk, then every access entry (any type, tags, broker creation evidence) and, for IAM
+// user entries, every association edge with its scope, one ListAccessEntries page per chunk (the cursor is its
+// NextToken). Read-only. A cluster without access entry support yields the cluster alone.
+func (p *Provider) Discover(ctx context.Context, scope providers.Scope, cursor string) ([]providers.Resource, string, error) {
 	name, api, err := p.scopeCluster(scope)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	c, err := cluster(ctx, api, name)
+	var out []providers.Resource
+	in := &eks.ListAccessEntriesInput{ClusterName: aws.String(name), MaxResults: aws.Int32(DiscoverPageSize)}
+	if cursor != "" {
+		in.NextToken = aws.String(cursor)
+	} else {
+		c, err := cluster(ctx, api, name)
+		if err != nil {
+			return nil, "", err
+		}
+		out = append(out, providers.Resource{Key: scope.ScopeKey, Kind: "resource", ProviderIDs: map[string]string{IDARN: aws.ToString(c.Arn), IDName: name},
+			Tags: nonNil(c.Tags), Metadata: map[string]string{MetaAuthMode: authMode(c), MetaClusterStatus: string(c.Status)}})
+		if supported(c) != nil {
+			return out, "", nil
+		}
+	}
+	l, err := api.ListAccessEntries(ctx, in)
 	if err != nil {
+		return nil, "", classify("ListAccessEntries", err)
+	}
+	for _, pr := range l.AccessEntries {
+		rs, err := discoverEntry(ctx, api, scope.ScopeKey, name, pr)
+		if err != nil {
+			return nil, "", err
+		}
+		out = append(out, rs...)
+	}
+	return out, aws.ToString(l.NextToken), nil
+}
+
+// discoverEntry reads one access entry and, for an IAM user entry, its association edges (none when the
+// entry was deleted since listing).
+func discoverEntry(ctx context.Context, api API, scopeKey, name, pr string) ([]providers.Resource, error) {
+	en, err := entry(ctx, api, name, pr)
+	if err != nil || en == nil {
 		return nil, err
 	}
-	out := []providers.Resource{{Key: scope.ScopeKey, Kind: "resource", ProviderIDs: map[string]string{IDARN: aws.ToString(c.Arn), IDName: name},
-		Tags: nonNil(c.Tags), Metadata: map[string]string{MetaAuthMode: authMode(c), MetaClusterStatus: string(c.Status)}}}
-	if supported(c) != nil {
+	groups, _ := json.Marshal(nonNilS(en.KubernetesGroups)) // strings: cannot fail
+	out := []providers.Resource{{Key: scopeKey + "/entry/" + pr, Kind: "resource",
+		ProviderIDs: map[string]string{IDARN: aws.ToString(en.AccessEntryArn)}, Tags: nonNil(en.Tags),
+		Metadata: map[string]string{MetaEntryType: aws.ToString(en.Type), MetaPrincipalARN: pr, MetaKubernetesGroups: string(groups),
+			MetaBrokerCreated: strconv.FormatBool(brokerTags(en.Tags))}}}
+	// ponytail: associations of role/node entries are not discovered (they are never requestable).
+	if _, err := ParseEntryKey(scopeKey + "/entry/" + pr); err != nil {
 		return out, nil
 	}
-	principals, err := entryKeys(ctx, api, name)
+	as, err := associations(ctx, api, name, pr)
 	if err != nil {
 		return nil, err
 	}
-	for _, pr := range principals {
-		en, err := entry(ctx, api, name, pr)
+	for _, a := range as {
+		e, err := ParseEdgeKey(scopeKey + "/entry/" + pr + "/assoc/" + aws.ToString(a.PolicyArn))
 		if err != nil {
-			return nil, err
-		}
-		if en == nil {
-			continue // deleted since listing
-		}
-		groups, _ := json.Marshal(nonNilS(en.KubernetesGroups)) // strings: cannot fail
-		out = append(out, providers.Resource{Key: scope.ScopeKey + "/entry/" + pr, Kind: "resource",
-			ProviderIDs: map[string]string{IDARN: aws.ToString(en.AccessEntryArn)}, Tags: nonNil(en.Tags),
-			Metadata: map[string]string{MetaEntryType: aws.ToString(en.Type), MetaPrincipalARN: pr, MetaKubernetesGroups: string(groups),
-				MetaBrokerCreated: strconv.FormatBool(brokerTags(en.Tags))}})
-		// ponytail: associations of role/node entries are not discovered (they are never requestable).
-		if _, err := ParseEntryKey(scope.ScopeKey + "/entry/" + pr); err != nil {
 			continue
 		}
-		as, err := associations(ctx, api, name, pr)
-		if err != nil {
-			return nil, err
+		md := map[string]string{}
+		if a.AccessScope != nil {
+			md[MetaScopeType] = string(a.AccessScope.Type)
+			ns := slices.Sorted(slices.Values(a.AccessScope.Namespaces))
+			md[MetaNamespaces] = namespacesJSON(slices.Compact(ns))
 		}
-		for _, a := range as {
-			e, err := ParseEdgeKey(scope.ScopeKey + "/entry/" + pr + "/assoc/" + aws.ToString(a.PolicyArn))
-			if err != nil {
-				continue
-			}
-			md := map[string]string{}
-			if a.AccessScope != nil {
-				md[MetaScopeType] = string(a.AccessScope.Type)
-				ns := slices.Sorted(slices.Values(a.AccessScope.Namespaces))
-				md[MetaNamespaces] = namespacesJSON(slices.Compact(ns))
-			}
-			if a.AssociatedAt != nil {
-				md[MetaAssociatedAt] = a.AssociatedAt.UTC().Format(time.RFC3339)
-			}
-			out = append(out, providers.Resource{Key: e.Key(), Kind: "edge", ParentKeys: e.ParentKeys(), ProviderIDs: map[string]string{},
-				Tags: map[string]string{}, Metadata: md})
+		if a.AssociatedAt != nil {
+			md[MetaAssociatedAt] = a.AssociatedAt.UTC().Format(time.RFC3339)
 		}
+		out = append(out, providers.Resource{Key: e.Key(), Kind: "edge", ParentKeys: e.ParentKeys(), ProviderIDs: map[string]string{},
+			Tags: map[string]string{}, Metadata: md})
 	}
 	return out, nil
 }

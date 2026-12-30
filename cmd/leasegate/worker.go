@@ -78,6 +78,7 @@ func worker(args []string, _, stderr io.Writer) int {
 	metrics := observability.NewMetrics(reg)
 	observability.RegisterDBCollector(reg, st.Pool)
 	observability.RegisterParentProtectedCollector(reg, st.Pool)
+	observability.RegisterDiscoveryCollector(reg, st.Pool)
 	if found, err := scopes.ParentProtected(ctx, db.New(st.Pool)); err != nil {
 		log.Error("scopes parent-protect check", "error", err)
 	} else {
@@ -116,7 +117,8 @@ func worker(args []string, _, stderr io.Writer) int {
 		Guard: g, Authorizer: authz, Metrics: metrics, Log: log,
 		Options: jobs.Options{Grace: cfg.Jobs.Grace, ReconcileEvery: cfg.Jobs.ReconcileEvery, JobTimeout: cfg.Jobs.JobTimeout,
 			RescueAfter: cfg.Jobs.RescueAfter, DiscardedRetention: cfg.Jobs.DiscardedRetention,
-			VerifyTimeout: cfg.Jobs.VerifyTimeout, InviteTTL: cfg.Jobs.InviteTTL, MaxWorkers: cfg.Jobs.MaxWorkers, ApprovalReminderEvery: cfg.Approval.ReminderEvery}}
+			VerifyTimeout: cfg.Jobs.VerifyTimeout, InviteTTL: cfg.Jobs.InviteTTL, MaxWorkers: cfg.Jobs.MaxWorkers, ApprovalReminderEvery: cfg.Approval.ReminderEvery,
+			DiscoveryBudget: cfg.Jobs.DiscoveryBudget}}
 	d := &jobs.Dispatcher{Store: st, Lease: cfg.Outbox.Lease, MaxAttempts: cfg.Outbox.MaxAttempts, Log: log,
 		PublicURL: cfg.PublicURL.String()}
 	if m := cfg.Email; m.Enabled { // SMTP credentials stay in the worker

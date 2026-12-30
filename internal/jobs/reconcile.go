@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -29,6 +30,10 @@ type ReconcileResult struct {
 var holdReasons = []string{string(domain.ReasonRevokePermanentFailure), string(domain.ReasonRevokeGuardDenied),
 	string(domain.ReasonAmbiguousOwnership), string(domain.ReasonEvidenceStale)}
 
+// HoldReason reports whether reason holds a revocation for an operator
+// (reconcile never re-enqueues it; an admin retry clears it).
+func HoldReason(reason string) bool { return slices.Contains(holdReasons, reason) }
+
 // heldReasons are holdReasons plus VERIFY_TIMEOUT: stale-operation recovery
 // leaves all of them to an operator.
 var heldReasons = append([]string{string(domain.ReasonVerifyTimeout)}, holdReasons...)
@@ -44,6 +49,40 @@ WHERE g.state IN ('EXPIRED', 'REVOKE_OVERDUE') AND coalesce(g.reason_code, '') <
   AND NOT EXISTS (SELECT 1 FROM river_job j WHERE j.kind = 'revoke_grant' AND j.state = 'discarded'
                   AND j.args->>'grant_id' = g.id::text)
 ORDER BY g.expires_at`
+
+// revokeJobsSQL: whether a grant has a revoke_grant job queued or running, and
+// whether one was discarded. river_job is outside the sqlc schema.
+// ponytail: scans river_job by args like revokeCandidatesSQL; index args->>'grant_id' if the table grows.
+const revokeJobsSQL = `SELECT
+  coalesce(bool_or(state IN ('available', 'pending', 'running', 'retryable', 'scheduled')), false),
+  coalesce(bool_or(state = 'discarded'), false)
+FROM river_job WHERE kind = 'revoke_grant' AND args->>'grant_id' = $1::text`
+
+// RevokeJobs reports whether grantID has a revoke job queued or running
+// (live) and whether one was discarded (River gave up; reconcile never
+// re-enqueues the grant).
+func RevokeJobs(ctx context.Context, q db.DBTX, grantID uuid.UUID) (live, discarded bool, err error) {
+	err = q.QueryRow(ctx, revokeJobsSQL, grantID).Scan(&live, &discarded)
+	return live, discarded, err
+}
+
+// RevokeHeld reports whether g's revocation waits for an operator: on the
+// revoke side (EXPIRED, REVOKING, VERIFY_REVOKE, REVOKE_OVERDUE) with a hold
+// reason, or with a discarded revoke job and none live. live reports a revoke
+// job queued or running for g (an admin retry is then a no-op).
+func RevokeHeld(ctx context.Context, q db.DBTX, g db.Grant) (held, live bool, err error) {
+	switch domain.GrantState(g.State) {
+	case domain.GrantExpired, domain.GrantRevoking, domain.GrantVerifyRevoke, domain.GrantRevokeOverdue:
+	default:
+		return false, false, nil
+	}
+	live, discarded, err := RevokeJobs(ctx, q, g.ID)
+	if err != nil {
+		return false, false, err
+	}
+	held = (g.ReasonCode != nil && slices.Contains(holdReasons, *g.ReasonCode)) || (discarded && !live)
+	return held, live, nil
+}
 
 // archiveDiscardedSQL copies discarded River jobs into job_dead_letters
 // before River's cleaner deletes them (ADR-0004 item 6).

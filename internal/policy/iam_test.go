@@ -157,6 +157,24 @@ func TestAuthorizeConfiguration(t *testing.T) {
 		})},
 		{name: "admin maps", a: bundled, actor: admin, cfg: with(func(c *policy.Configuration) { c.Action, c.Setting = policy.ActionIdentityMap, "active" })},
 		{name: "admin unmaps", a: bundled, actor: admin, cfg: with(func(c *policy.Configuration) { c.Action, c.Setting = policy.ActionIdentityUnmap, "revoked" })},
+		{name: "admin force revokes", a: bundled, actor: admin, cfg: with(func(c *policy.Configuration) {
+			c.Action, c.Setting = policy.ActionGrantForceRevoke, "force_revoke"
+		})},
+		{name: "admin retries revoke", a: bundled, actor: admin, cfg: with(func(c *policy.Configuration) {
+			c.Action, c.Setting = policy.ActionGrantRetryRevoke, "retry_revoke"
+		})},
+		{name: "admin ends all", a: bundled, actor: admin, cfg: with(func(c *policy.Configuration) {
+			c.Action, c.Provider, c.TargetKey, c.Setting = policy.ActionIdentityEndAll, "leasegate", "identity/x", "disabled"
+		})},
+		{name: "admin re-enables", a: bundled, actor: admin, cfg: with(func(c *policy.Configuration) {
+			c.Action, c.Provider, c.TargetKey, c.Setting = policy.ActionIdentityEnable, "leasegate", "identity/x", "active"
+		})},
+		{name: "end all on a provider", a: bundled, actor: admin, cfg: with(func(c *policy.Configuration) {
+			c.Action, c.Setting = policy.ActionIdentityEndAll, "disabled"
+		}), want: policy.ErrPolicyDenied},
+		{name: "non-admin force revoke, allow-all policy", a: allow, actor: requester, cfg: with(func(c *policy.Configuration) {
+			c.Action, c.Setting = policy.ActionGrantForceRevoke, "force_revoke"
+		}), want: guard.ErrAdminRequired},
 		{name: "unknown selection", a: bundled, actor: admin, cfg: with(func(c *policy.Configuration) { c.Setting = "PROTECTED" }), want: policy.ErrPolicyDenied},
 		{name: "non-admin, allow-all policy", a: allow, actor: requester, cfg: cfg, want: guard.ErrAdminRequired},
 		{name: "stale admin, allow-all policy", a: allow, actor: withActor(admin, now.Add(-time.Hour)), cfg: cfg, want: policy.ErrRoleStale},

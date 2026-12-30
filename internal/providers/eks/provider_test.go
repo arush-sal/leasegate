@@ -3,6 +3,7 @@ package eks_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -79,9 +80,9 @@ func TestConfigMapOnlyBlocked(t *testing.T) {
 	if _, err := p.Apply(ctx, op(providers.OpApply, view, nsEnt)); !errors.Is(err, providers.ErrPermanent) || f.Writes() != 0 {
 		t.Fatalf("Apply: %v writes %d", err, f.Writes())
 	}
-	rs, err := p.Discover(ctx, providers.Scope{Provider: domain.ProviderEKS, ScopeKey: eks.ClusterKey(acct, region, "prod")})
-	if err != nil || len(rs) != 1 || rs[0].Metadata[eks.MetaAuthMode] != eks.AuthModeConfigMapOnly {
-		t.Fatalf("Discover %+v %v", rs, err)
+	rs, next, err := p.Discover(ctx, providers.Scope{Provider: domain.ProviderEKS, ScopeKey: eks.ClusterKey(acct, region, "prod")}, "")
+	if err != nil || next != "" || len(rs) != 1 || rs[0].Metadata[eks.MetaAuthMode] != eks.AuthModeConfigMapOnly {
+		t.Fatalf("Discover %+v %q %v", rs, next, err)
 	}
 }
 
@@ -344,7 +345,7 @@ func TestDiscoverAndReconcile(t *testing.T) {
 	bob := "arn:aws:iam::111122223333:user/bob"
 	f.AddEntry("prod", bob, eks.EntryTypeStandard, map[string]string{eks.TagOwner: eks.TagOwnerValue, eks.TagOperation: uuid.NewString()})
 	scope := providers.Scope{Provider: domain.ProviderEKS, ScopeKey: eks.ClusterKey(acct, region, "prod")}
-	rs, err := p.Discover(ctx, scope)
+	rs, err := providers.DiscoverAll(ctx, p, scope)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -379,5 +380,57 @@ func TestDiscoverAndReconcile(t *testing.T) {
 	f.Mutate(func(s *ekfake.State) { s.Clusters["prod"].Mode = eks.AuthModeConfigMapOnly })
 	if diffs, err := p.Reconcile(ctx, scope); err != nil || len(diffs) != 1 || diffs[0].Kind != eks.DriftAccessModeUnsupported {
 		t.Fatalf("Reconcile CONFIG_MAP %+v %v", diffs, err)
+	}
+}
+
+// A cluster with many access entries is discovered in chunks of at most DiscoverPageSize entries (one
+// ListAccessEntries page plus each entry's describe and associations); the cluster itself only in the first.
+func TestDiscoverPages(t *testing.T) {
+	ctx := context.Background()
+	f, _ := setup(t, eks.AuthModeAPI)
+	const n = 2*eks.DiscoverPageSize + 3
+	for i := range n {
+		pr := fmt.Sprintf("arn:aws:iam::111122223333:user/u%02d", i)
+		f.AddEntry("prod", pr, eks.EntryTypeStandard, nil)
+		f.Associate("prod", pr, view, nsScope)
+	}
+	scope := providers.Scope{Provider: domain.ProviderEKS, ScopeKey: eks.ClusterKey(acct, region, "prod")}
+	seen := map[string]bool{}
+	cursor, chunks := "", 0
+	for {
+		lists, describes := f.Calls("ListAccessEntries"), f.Calls("DescribeCluster")
+		rs, next, err := eks.New(acct, region, f).Discover(ctx, scope, cursor)
+		if err != nil {
+			t.Fatalf("chunk %d: %v", chunks, err)
+		}
+		entries := 0
+		for _, r := range rs {
+			if seen[r.Key] {
+				t.Fatalf("chunk %d repeats %s", chunks, r.Key)
+			}
+			seen[r.Key] = true
+			if strings.Contains(r.Key, "/entry/") && r.Kind == "resource" {
+				entries++
+			}
+		}
+		wantDescribe := 0
+		if chunks == 0 {
+			wantDescribe = 1
+		}
+		if f.Calls("ListAccessEntries")-lists != 1 || f.Calls("DescribeCluster")-describes != wantDescribe || entries > eks.DiscoverPageSize {
+			t.Fatalf("chunk %d: %d entries, %d list, %d describe-cluster calls", chunks, entries,
+				f.Calls("ListAccessEntries")-lists, f.Calls("DescribeCluster")-describes)
+		}
+		chunks++
+		if next == "" {
+			break
+		}
+		cursor = next
+	}
+	if want := 1 + 2*n; len(seen) != want || chunks != 3 || !seen[scope.ScopeKey] {
+		t.Fatalf("%d resources over %d chunks, want %d over 3", len(seen), chunks, want)
+	}
+	if _, _, err := eks.New(acct, region, f).Discover(ctx, scope, "bogus"); !errors.Is(err, providers.ErrPermanent) {
+		t.Fatalf("bad cursor: %v, want permanent", err)
 	}
 }

@@ -733,81 +733,139 @@ func (p *Provider) Installations(ctx context.Context) ([]Installation, error) {
 	return p.api.Installations(ctx)
 }
 
-// Discover implements providers.Provider for one approved org: the org
-// (active member ids), every repository (tags: custom properties and
-// topics; open invitee ids), every team (parent, sync status, computed
-// repos, broker evidence), and as edges every direct collaborator, every
-// team membership and every broker temp team membership. Read-only.
-func (p *Provider) Discover(ctx context.Context, scope providers.Scope) ([]providers.Resource, error) {
+// DiscoverPageSize is the number of repositories or teams one discovery chunk reads, each with its own
+// invitation and collaborator, or sync, repository and membership reads. ponytail: a chunk re-lists the org's
+// repositories or teams to find its page (cursor: the last id read), and one team's members are read in one
+// chunk; page the listings and the members through the API if an org outgrows that.
+const DiscoverPageSize = 20
+
+// discoverCursor is the position of the next chunk: repositories or teams, after the last id read.
+type discoverCursor struct {
+	Teams bool  `json:"t,omitempty"`
+	After int64 `json:"a,omitempty"`
+}
+
+// Discover implements providers.Provider for one approved org: the org (active member ids) in the first chunk,
+// then every repository (tags: custom properties and topics; open invitee ids), every team (parent, sync
+// status, computed repos, broker evidence), and as edges every direct collaborator, every team membership and
+// every broker temp team membership, DiscoverPageSize repositories or teams per chunk. Read-only.
+func (p *Provider) Discover(ctx context.Context, scope providers.Scope, cursor string) ([]providers.Resource, string, error) {
 	org, err := p.scopeOrg(scope)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	o, err := p.api.Org(ctx, org)
+	var c discoverCursor
+	var out []providers.Resource
+	if cursor == "" {
+		o, err := p.api.Org(ctx, org)
+		if err != nil {
+			return nil, "", err
+		}
+		members, err := p.api.OrgMembers(ctx, org)
+		if err != nil {
+			return nil, "", err
+		}
+		out = append(out, providers.Resource{Key: OrgKey(org), Kind: "resource", ProviderIDs: map[string]string{IDID: id(org), IDNodeID: o.NodeID,
+			IDLogin: o.Login}, Tags: map[string]string{}, Metadata: map[string]string{MetaMemberIDs: ids(members)}})
+	} else if err := json.Unmarshal([]byte(cursor), &c); err != nil || c.After < 0 {
+		return nil, "", perm("unusable discovery cursor")
+	}
+	more := false
+	if c.Teams {
+		c.After, more, err = p.discoverTeams(ctx, org, c.After, &out)
+	} else if c.After, more, err = p.discoverRepos(ctx, org, c.After, &out); err == nil && !more {
+		c, more = discoverCursor{Teams: true}, true
+	}
+	switch {
+	case err != nil:
+		return nil, "", err
+	case !more:
+		return out, "", nil
+	}
+	b, _ := json.Marshal(c) // bool and int: cannot fail
+	return out, string(b), nil
+}
+
+// pageAfter sorts items by id and returns up to DiscoverPageSize of them after the id after, the last id
+// returned (after when none) and whether more follow.
+func pageAfter[T any](items []T, id func(T) int64, after int64) (page []T, last int64, more bool) {
+	slices.SortFunc(items, func(a, b T) int { return cmp.Compare(id(a), id(b)) })
+	for _, it := range items {
+		if id(it) > after {
+			page = append(page, it)
+		}
+	}
+	if more = len(page) > DiscoverPageSize; more {
+		page = page[:DiscoverPageSize]
+	}
+	if len(page) > 0 {
+		after = id(page[len(page)-1])
+	}
+	return page, after, more
+}
+
+func (p *Provider) discoverRepos(ctx context.Context, org, after int64, out *[]providers.Resource) (int64, bool, error) {
+	all, err := p.api.Repos(ctx, org)
 	if err != nil {
-		return nil, err
+		return 0, false, err
 	}
-	members, err := p.api.OrgMembers(ctx, org)
-	if err != nil {
-		return nil, err
-	}
-	out := []providers.Resource{{Key: OrgKey(org), Kind: "resource", ProviderIDs: map[string]string{IDID: id(org), IDNodeID: o.NodeID,
-		IDLogin: o.Login}, Tags: map[string]string{}, Metadata: map[string]string{MetaMemberIDs: ids(members)}}}
-	repos, err := p.api.Repos(ctx, org)
-	if err != nil {
-		return nil, err
-	}
+	repos, last, more := pageAfter(all, func(r Repo) int64 { return r.ID }, after)
 	for _, r := range repos {
 		is, err := p.api.Invitations(ctx, org, r.ID)
 		if err != nil {
-			return nil, err
+			return 0, false, err
 		}
 		var invitees []int64
 		for _, i := range is {
 			invitees = append(invitees, i.UserID)
 		}
-		out = append(out, providers.Resource{Key: RepoKey(org, r.ID), Kind: "resource", ParentKeys: []string{OrgKey(org)},
+		*out = append(*out, providers.Resource{Key: RepoKey(org, r.ID), Kind: "resource", ParentKeys: []string{OrgKey(org)},
 			ProviderIDs: map[string]string{IDID: id(r.ID), IDNodeID: r.NodeID, IDName: r.Owner + "/" + r.Name}, Tags: RepoTags(r),
 			Metadata: map[string]string{MetaPendingInvitees: ids(invitees)}})
 		cs, err := p.api.Collaborators(ctx, org, r.ID)
 		if err != nil {
-			return nil, err
+			return 0, false, err
 		}
 		for _, c := range cs {
 			e := Edge{Kind: EdgeCollaborator, Org: org, Repo: r.ID, User: c.UserID}
-			out = append(out, edgeResource(e, map[string]string{MetaPermission: c.Role}))
+			*out = append(*out, edgeResource(e, map[string]string{MetaPermission: c.Role}))
 		}
 	}
-	teams, err := p.api.Teams(ctx, org)
+	return last, more, nil
+}
+
+func (p *Provider) discoverTeams(ctx context.Context, org, after int64, out *[]providers.Resource) (int64, bool, error) {
+	all, err := p.api.Teams(ctx, org)
 	if err != nil {
-		return nil, err
+		return 0, false, err
 	}
+	teams, last, more := pageAfter(all, func(t Team) int64 { return t.ID }, after)
 	for _, t := range teams {
 		synced, err := p.api.TeamIDPSynced(ctx, org, t.ID)
 		if err != nil {
-			return nil, err
+			return 0, false, err
 		}
 		computed, err := p.computedRepos(ctx, org, &t)
 		if err != nil {
-			return nil, err
+			return 0, false, err
 		}
 		te, broker := tempEdge(org, t)
 		parent := ""
 		if t.ParentID != 0 {
 			parent = id(t.ParentID)
 		}
-		out = append(out, providers.Resource{Key: TeamKey(org, t.ID), Kind: "resource", ParentKeys: []string{OrgKey(org)},
+		*out = append(*out, providers.Resource{Key: TeamKey(org, t.ID), Kind: "resource", ParentKeys: []string{OrgKey(org)},
 			ProviderIDs: map[string]string{IDID: id(t.ID), IDNodeID: t.NodeID, IDName: t.Slug}, Tags: map[string]string{},
 			Metadata: map[string]string{MetaTeamSlug: t.Slug, MetaParentTeamID: parent, MetaIDPSynced: strconv.FormatBool(synced),
 				MetaComputedRepos: TeamReposJSON(computed), MetaBrokerCreated: strconv.FormatBool(broker)}})
 		us, err := p.api.TeamMembers(ctx, org, t.ID)
 		if err != nil {
-			return nil, err
+			return 0, false, err
 		}
 		for _, u := range us {
 			m, err := p.api.TeamMembership(ctx, org, t.ID, u)
 			if err != nil {
-				return nil, err
+				return 0, false, err
 			}
 			if m == nil {
 				continue // left since listing
@@ -817,10 +875,10 @@ func (p *Provider) Discover(ctx context.Context, scope providers.Scope) ([]provi
 				e = te
 				e.User = u
 			}
-			out = append(out, edgeResource(e, map[string]string{MetaPermission: m.Role, MetaTeamMemberState: m.State}))
+			*out = append(*out, edgeResource(e, map[string]string{MetaPermission: m.Role, MetaTeamMemberState: m.State}))
 		}
 	}
-	return out, nil
+	return last, more, nil
 }
 
 func edgeResource(e Edge, md map[string]string) providers.Resource {

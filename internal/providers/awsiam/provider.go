@@ -680,36 +680,85 @@ func (p *Provider) Reconcile(ctx context.Context, scope providers.Scope) ([]prov
 	return out, nil
 }
 
-// Discover implements providers.Provider: the account, users, groups, roles,
-// customer managed and attached AWS managed policies with tags, IDs and review
-// metadata, and every observed attachment/membership edge. Read-only.
-func (p *Provider) Discover(ctx context.Context, scope providers.Scope) ([]providers.Resource, error) {
-	if scope.ScopeKey != p.account {
-		return nil, perm("scope %s is not account %s", scope.ScopeKey, p.account)
-	}
-	acct := p.account
-	out := []providers.Resource{{Key: AccountKey(acct), Kind: "resource", ProviderIDs: map[string]string{IDName: acct},
-		Tags: map[string]string{}, Metadata: map[string]string{}}}
-	edge := func(e Edge) {
-		out = append(out, providers.Resource{Key: e.Key(), Kind: "edge", ParentKeys: e.ParentKeys(), ProviderIDs: map[string]string{},
-			Tags: map[string]string{}, Metadata: map[string]string{}})
-	}
-	ids := func(arn, id, name *string) map[string]string {
-		return map[string]string{IDARN: aws.ToString(arn), IDUniqueID: aws.ToString(id), IDName: aws.ToString(name)}
-	}
-	if err := p.discoverUsers(ctx, &out, edge, ids); err != nil {
-		return nil, err
-	}
-	if err := p.discoverGroups(ctx, &out, edge, ids); err != nil {
-		return nil, err
-	}
-	if err := p.discoverRoles(ctx, &out, edge, ids); err != nil {
-		return nil, err
-	}
-	return out, p.discoverPolicies(ctx, &out, ids)
+// DiscoverPageSize is the IAM listing page (MaxItems) of one discovery chunk: a chunk reads one page of users,
+// groups, roles or policies plus each item's own reads (inline documents, attachments, members).
+const DiscoverPageSize = 20
+
+// discoverCursor is the position of the next chunk: the listing (index into the pass order: users, groups,
+// roles, customer managed policies, attached AWS managed policies) and its IAM Marker.
+type discoverCursor struct {
+	Listing int    `json:"l"`
+	Marker  string `json:"m,omitempty"`
 }
 
-type idsFunc func(arn, id, name *string) map[string]string
+const discoverListings = 5
+
+// Discover implements providers.Provider: the account, users, groups, roles, customer managed and attached AWS
+// managed policies with tags, IDs and review metadata, and every observed attachment/membership edge, one IAM
+// listing page per chunk. Read-only.
+func (p *Provider) Discover(ctx context.Context, scope providers.Scope, cursor string) ([]providers.Resource, string, error) {
+	if scope.ScopeKey != p.account {
+		return nil, "", perm("scope %s is not account %s", scope.ScopeKey, p.account)
+	}
+	var c discoverCursor
+	var out []providers.Resource
+	if cursor == "" {
+		out = append(out, providers.Resource{Key: AccountKey(p.account), Kind: "resource", ProviderIDs: map[string]string{IDName: p.account},
+			Tags: map[string]string{}, Metadata: map[string]string{}})
+	} else if err := json.Unmarshal([]byte(cursor), &c); err != nil || c.Listing < 0 || c.Listing >= discoverListings {
+		return nil, "", perm("unusable discovery cursor")
+	}
+	page := iamPage{max: aws.Int32(DiscoverPageSize)}
+	if c.Marker != "" {
+		page.marker = aws.String(c.Marker)
+	}
+	var err error
+	switch c.Listing {
+	case 0:
+		err = p.discoverUsers(ctx, &page, &out)
+	case 1:
+		err = p.discoverGroups(ctx, &page, &out)
+	case 2:
+		err = p.discoverRoles(ctx, &page, &out)
+	case 3:
+		err = p.discoverPolicies(ctx, &page, &iam.ListPoliciesInput{Scope: types.PolicyScopeTypeLocal}, &out)
+	default:
+		err = p.discoverPolicies(ctx, &page, &iam.ListPoliciesInput{Scope: types.PolicyScopeTypeAws, OnlyAttached: true}, &out)
+	}
+	switch {
+	case err != nil:
+		return nil, "", err
+	case page.next != nil:
+		c.Marker = *page.next
+	case c.Listing+1 < discoverListings:
+		c = discoverCursor{Listing: c.Listing + 1}
+	default:
+		return out, "", nil
+	}
+	b, _ := json.Marshal(c) // ints and strings: cannot fail
+	return out, string(b), nil
+}
+
+// iamPage is one listing request (Marker, MaxItems) and, after it, the Marker of the next page (nil: last page).
+type iamPage struct {
+	marker, next *string
+	max          *int32
+}
+
+func (pg *iamPage) done(truncated bool, marker *string) {
+	if truncated && marker != nil {
+		pg.next = marker
+	}
+}
+
+func idMap(arn, id, name *string) map[string]string {
+	return map[string]string{IDARN: aws.ToString(arn), IDUniqueID: aws.ToString(id), IDName: aws.ToString(name)}
+}
+
+func edgeResource(e Edge) providers.Resource {
+	return providers.Resource{Key: e.Key(), Kind: "edge", ParentKeys: e.ParentKeys(), ProviderIDs: map[string]string{},
+		Tags: map[string]string{}, Metadata: map[string]string{}}
+}
 
 func inlineJSON(m map[string]string) string {
 	b, _ := json.Marshal(m, json.Deterministic(true)) // map of strings: cannot fail
@@ -723,16 +772,14 @@ func boundary(b *types.AttachedPermissionsBoundary) string {
 	return aws.ToString(b.PermissionsBoundaryArn)
 }
 
-func (p *Provider) discoverUsers(ctx context.Context, out *[]providers.Resource, edge func(Edge), ids idsFunc) error {
-	var names []string
-	if err := pages(ctx, iam.NewListUsersPaginator(p.api, &iam.ListUsersInput{}), "ListUsers", func(o *iam.ListUsersOutput) {
-		for _, u := range o.Users {
-			names = append(names, aws.ToString(u.UserName))
-		}
-	}); err != nil {
-		return err
+func (p *Provider) discoverUsers(ctx context.Context, pg *iamPage, out *[]providers.Resource) error {
+	l, err := p.api.ListUsers(ctx, &iam.ListUsersInput{Marker: pg.marker, MaxItems: pg.max})
+	if err != nil {
+		return classify("ListUsers", err)
 	}
-	for _, name := range names {
+	pg.done(l.IsTruncated, l.Marker)
+	for _, lu := range l.Users {
+		name := aws.ToString(lu.UserName)
 		g, err := p.api.GetUser(ctx, &iam.GetUserInput{UserName: aws.String(name)})
 		if err != nil {
 			return classify("GetUser", err)
@@ -751,7 +798,7 @@ func (p *Provider) discoverUsers(ctx context.Context, out *[]providers.Resource,
 			}
 			inline[pn] = decode(d.PolicyDocument)
 		}
-		*out = append(*out, providers.Resource{Key: UserKey(p.account, name), Kind: "resource", ProviderIDs: ids(u.Arn, u.UserId, u.UserName),
+		*out = append(*out, providers.Resource{Key: UserKey(p.account, name), Kind: "resource", ProviderIDs: idMap(u.Arn, u.UserId, u.UserName),
 			Tags: tagMap(u.Tags), Metadata: map[string]string{MetaPath: aws.ToString(u.Path), MetaInlinePolicies: inlineJSON(inline),
 				MetaPermissionsBoundary: boundary(u.PermissionsBoundary)}})
 		arns, err := p.userPolicies(ctx, name)
@@ -759,7 +806,7 @@ func (p *Provider) discoverUsers(ctx context.Context, out *[]providers.Resource,
 			return err
 		}
 		for _, arn := range arns {
-			edge(Edge{Account: p.account, Kind: EdgeUserPolicy, User: name, PolicyARN: arn})
+			*out = append(*out, edgeResource(Edge{Account: p.account, Kind: EdgeUserPolicy, User: name, PolicyARN: arn}))
 		}
 	}
 	return nil
@@ -782,23 +829,23 @@ func (p *Provider) groupInline(ctx context.Context, group string) (map[string]st
 	return inline, nil
 }
 
-func (p *Provider) discoverGroups(ctx context.Context, out *[]providers.Resource, edge func(Edge), ids idsFunc) error {
-	var groups []types.Group
-	if err := pages(ctx, iam.NewListGroupsPaginator(p.api, &iam.ListGroupsInput{}), "ListGroups",
-		func(o *iam.ListGroupsOutput) { groups = append(groups, o.Groups...) }); err != nil {
-		return err
+func (p *Provider) discoverGroups(ctx context.Context, pg *iamPage, out *[]providers.Resource) error {
+	l, err := p.api.ListGroups(ctx, &iam.ListGroupsInput{Marker: pg.marker, MaxItems: pg.max})
+	if err != nil {
+		return classify("ListGroups", err)
 	}
-	for _, g := range groups {
+	pg.done(l.IsTruncated, l.Marker)
+	for _, g := range l.Groups {
 		name := aws.ToString(g.GroupName)
 		inline, err := p.groupInline(ctx, name)
 		if err != nil {
 			return err
 		}
-		*out = append(*out, providers.Resource{Key: GroupKey(p.account, name), Kind: "resource", ProviderIDs: ids(g.Arn, g.GroupId, g.GroupName),
+		*out = append(*out, providers.Resource{Key: GroupKey(p.account, name), Kind: "resource", ProviderIDs: idMap(g.Arn, g.GroupId, g.GroupName),
 			Tags: map[string]string{}, Metadata: map[string]string{MetaPath: aws.ToString(g.Path), MetaInlinePolicies: inlineJSON(inline)}})
 		if err := pages(ctx, iam.NewGetGroupPaginator(p.api, &iam.GetGroupInput{GroupName: g.GroupName}), "GetGroup", func(o *iam.GetGroupOutput) {
 			for _, u := range o.Users {
-				edge(Edge{Account: p.account, Kind: EdgeGroupMember, Group: name, User: aws.ToString(u.UserName)})
+				*out = append(*out, edgeResource(Edge{Account: p.account, Kind: EdgeGroupMember, Group: name, User: aws.ToString(u.UserName)}))
 			}
 		}); err != nil {
 			return err
@@ -806,7 +853,7 @@ func (p *Provider) discoverGroups(ctx context.Context, out *[]providers.Resource
 		if err := pages(ctx, iam.NewListAttachedGroupPoliciesPaginator(p.api, &iam.ListAttachedGroupPoliciesInput{GroupName: g.GroupName}),
 			"ListAttachedGroupPolicies", func(o *iam.ListAttachedGroupPoliciesOutput) {
 				for _, a := range o.AttachedPolicies {
-					edge(Edge{Account: p.account, Kind: EdgeGroupPolicy, Group: name, PolicyARN: aws.ToString(a.PolicyArn)})
+					*out = append(*out, edgeResource(Edge{Account: p.account, Kind: EdgeGroupPolicy, Group: name, PolicyARN: aws.ToString(a.PolicyArn)}))
 				}
 			}); err != nil {
 			return err
@@ -815,16 +862,14 @@ func (p *Provider) discoverGroups(ctx context.Context, out *[]providers.Resource
 	return nil
 }
 
-func (p *Provider) discoverRoles(ctx context.Context, out *[]providers.Resource, edge func(Edge), ids idsFunc) error {
-	var names []string
-	if err := pages(ctx, iam.NewListRolesPaginator(p.api, &iam.ListRolesInput{}), "ListRoles", func(o *iam.ListRolesOutput) {
-		for _, r := range o.Roles {
-			names = append(names, aws.ToString(r.RoleName))
-		}
-	}); err != nil {
-		return err
+func (p *Provider) discoverRoles(ctx context.Context, pg *iamPage, out *[]providers.Resource) error {
+	l, err := p.api.ListRoles(ctx, &iam.ListRolesInput{Marker: pg.marker, MaxItems: pg.max})
+	if err != nil {
+		return classify("ListRoles", err)
 	}
-	for _, name := range names {
+	pg.done(l.IsTruncated, l.Marker)
+	for _, lr := range l.Roles {
+		name := aws.ToString(lr.RoleName)
 		g, err := p.api.GetRole(ctx, &iam.GetRoleInput{RoleName: aws.String(name)})
 		if err != nil {
 			return classify("GetRole", err)
@@ -843,14 +888,14 @@ func (p *Provider) discoverRoles(ctx context.Context, out *[]providers.Resource,
 			}
 			inline[pn] = decode(d.PolicyDocument)
 		}
-		*out = append(*out, providers.Resource{Key: RoleKey(p.account, name), Kind: "resource", ProviderIDs: ids(r.Arn, r.RoleId, r.RoleName),
+		*out = append(*out, providers.Resource{Key: RoleKey(p.account, name), Kind: "resource", ProviderIDs: idMap(r.Arn, r.RoleId, r.RoleName),
 			Tags: tagMap(r.Tags), Metadata: map[string]string{MetaPath: aws.ToString(r.Path), MetaInlinePolicies: inlineJSON(inline),
 				MetaTrustPolicy: decode(r.AssumeRolePolicyDocument), MetaMaxSessionSeconds: strconv.Itoa(int(aws.ToInt32(r.MaxSessionDuration))),
 				MetaPermissionsBoundary: boundary(r.PermissionsBoundary)}})
 		if err := pages(ctx, iam.NewListAttachedRolePoliciesPaginator(p.api, &iam.ListAttachedRolePoliciesInput{RoleName: r.RoleName}),
 			"ListAttachedRolePolicies", func(o *iam.ListAttachedRolePoliciesOutput) {
 				for _, a := range o.AttachedPolicies {
-					edge(Edge{Account: p.account, Kind: EdgeRolePolicy, Role: name, PolicyARN: aws.ToString(a.PolicyArn)})
+					*out = append(*out, edgeResource(Edge{Account: p.account, Kind: EdgeRolePolicy, Role: name, PolicyARN: aws.ToString(a.PolicyArn)}))
 				}
 			}); err != nil {
 			return err
@@ -859,19 +904,17 @@ func (p *Provider) discoverRoles(ctx context.Context, out *[]providers.Resource,
 	return nil
 }
 
-// discoverPolicies lists customer managed policies and the AWS managed ones
-// attached somewhere in the account. ponytail: unattached AWS managed policies
-// are not discovered (one GetPolicyVersion each for ~1300 policies); add a
-// configured allow-list when a catalog needs one.
-func (p *Provider) discoverPolicies(ctx context.Context, out *[]providers.Resource, ids idsFunc) error {
-	var pols []types.Policy
-	for _, in := range []*iam.ListPoliciesInput{{Scope: types.PolicyScopeTypeLocal}, {Scope: types.PolicyScopeTypeAws, OnlyAttached: true}} {
-		if err := pages(ctx, iam.NewListPoliciesPaginator(p.api, in), "ListPolicies",
-			func(o *iam.ListPoliciesOutput) { pols = append(pols, o.Policies...) }); err != nil {
-			return err
-		}
+// discoverPolicies reads one page of the policy listing in (customer managed, or the AWS managed ones attached
+// somewhere in the account). ponytail: unattached AWS managed policies are not discovered (one
+// GetPolicyVersion each for ~1300 policies); add a configured allow-list when a catalog needs one.
+func (p *Provider) discoverPolicies(ctx context.Context, pg *iamPage, in *iam.ListPoliciesInput, out *[]providers.Resource) error {
+	in.Marker, in.MaxItems = pg.marker, pg.max
+	l, err := p.api.ListPolicies(ctx, in)
+	if err != nil {
+		return classify("ListPolicies", err)
 	}
-	for _, lp := range pols {
+	pg.done(l.IsTruncated, l.Marker)
+	for _, lp := range l.Policies {
 		arn := aws.ToString(lp.Arn)
 		pol, doc, ok, err := p.defaultDocument(ctx, arn)
 		if err != nil {
@@ -880,7 +923,7 @@ func (p *Provider) discoverPolicies(ctx context.Context, out *[]providers.Resour
 		if !ok {
 			continue // deleted since listing
 		}
-		*out = append(*out, providers.Resource{Key: PolicyKey(p.account, arn), Kind: "resource", ProviderIDs: ids(pol.Arn, pol.PolicyId, pol.PolicyName),
+		*out = append(*out, providers.Resource{Key: PolicyKey(p.account, arn), Kind: "resource", ProviderIDs: idMap(pol.Arn, pol.PolicyId, pol.PolicyName),
 			Tags: tagMap(pol.Tags), Metadata: map[string]string{MetaPath: aws.ToString(pol.Path), MetaPolicyDocument: doc,
 				MetaPolicyDefaultVersion: aws.ToString(pol.DefaultVersionId), MetaBrokerOwned: strconv.FormatBool(brokerOwned(pol))}})
 	}

@@ -17,8 +17,8 @@ export function SettingsPage() {
         </CardHeader>
         <CardContent><ThemeToggle /></CardContent>
       </Card>
-      <Card><CardHeader><h2 className="text-base font-semibold">Slack account</h2><CardDescription>Link Slack to receive access updates.</CardDescription></CardHeader><CardContent><SlackLink /></CardContent></Card>
-      <Card><CardHeader><h2 className="text-base font-semibold">GitHub account</h2><CardDescription>Connect your GitHub identity for access requests.</CardDescription></CardHeader><CardContent><GitHubLink csrf={me.csrf_token} /></CardContent></Card>
+      {me.linkable?.slack && <Card><CardHeader><h2 className="text-base font-semibold">Slack account</h2><CardDescription>Link Slack to receive access updates.</CardDescription></CardHeader><CardContent><SlackLink /></CardContent></Card>}
+      {me.linkable?.github && <Card><CardHeader><h2 className="text-base font-semibold">GitHub account</h2><CardDescription>Connect your GitHub identity for access requests.</CardDescription></CardHeader><CardContent><GitHubLink csrf={me.csrf_token} /></CardContent></Card>}
     </>
   );
 }

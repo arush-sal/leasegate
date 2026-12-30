@@ -38,7 +38,7 @@ export function Scopes({ csrf }: { csrf: string }) {
       {items?.length === 0 && <EmptyState title="No scopes." />}
       <ul className="divide-y divide-border rounded-lg border border-border">
         {items?.map((s) => (
-          <li key={s.id} className="p-3"><span className="break-all font-mono">{s.scope_key}</span> <Badge tone={s.status === "approved" ? "success" : "pending"}>{s.status}</Badge> (protect tag {s.protect_tag_key}={s.protect_tag_value})</li>
+          <li key={s.id} className="p-3"><span className="break-all font-mono">{s.scope_key}</span> <Badge term={`scope.${s.status}`} tone={s.status === "approved" ? "success" : "pending"}>{s.status}</Badge> (protect tag {s.protect_tag_key}={s.protect_tag_value})</li>
         ))}
       </ul>
       <Field label={<>Account ID</>}>{ids => <Input {...ids} value={f.scope_key} onChange={set("scope_key")} />}</Field>

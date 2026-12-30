@@ -33,6 +33,7 @@ const ghConfig = `{"allowed_permissions":["read","write"],"allow_outside_collabo
 func githubEnv(t *testing.T, opts ...envOpt) *env {
 	t.Helper()
 	opts = append(opts, func(d *api.Deps) {
+		d.EnabledProviders = []string{"github"}
 		g, err := guard.New(guard.DerivedParents{Store: postgres.NewGuardStore(db.New(d.Store.Pool)), Derive: github.DeriveParents}, 24*time.Hour, time.Now)
 		if err != nil {
 			t.Fatal(err)
