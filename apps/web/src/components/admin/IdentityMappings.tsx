@@ -69,7 +69,7 @@ export function IdentityMappings({ csrf }: { csrf: string }) {
       <ul className="divide-y divide-border rounded-lg border border-border">
         {maps.map((m) => (
           <li key={m.id} className="p-3">
-            <span className="break-all font-mono">{m.principal_key}</span> ({m.principal_id}) <Badge tone={m.status === "active" ? "success" : "neutral"}>{m.status}</Badge>
+            <span className="break-all font-mono">{m.principal_key}</span> ({m.principal_id}) <Badge term={`mapping.${m.status}`} tone={m.status === "active" ? "success" : "neutral"}>{m.status}</Badge>
             {m.status === "active" && (
               <div>
                 <Field label={<>Revoke reason for {m.principal_key}</>}>{ids => <Input {...ids} value={rev[m.id] ?? ""} onChange={(e) => setRev({ ...rev, [m.id]: e.target.value })} />}</Field>{" "}

@@ -107,6 +107,13 @@ func (w *Worker) preflight(ctx context.Context, g db.Grant) error {
 	case err != nil:
 		return err
 	}
+	// rc.6 end-all: a disabled beneficiary never gets access, even from a
+	// grant approved before it was disabled.
+	if ben, err := w.q().GetIdentity(ctx, req.BeneficiaryID); err != nil {
+		return err
+	} else if ben.Status != "active" {
+		return w.block(ctx, g, domain.ReasonPolicyDenied, ptr(denyRecord("DENY", "SKIPPED", guard.Snapshot{}, nil, "BENEFICIARY_DISABLED")), nil)
+	}
 	prepare := map[domain.ProviderKind]func(context.Context, *db.Queries, db.Request, providers.Target) (domain.ReasonCode, error){
 		domain.ProviderAWS: w.awsPrepare, domain.ProviderEKS: w.eksPrepare, domain.ProviderGitHub: w.githubPrepare}[t.Provider]
 	if prepare != nil {

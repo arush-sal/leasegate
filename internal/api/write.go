@@ -136,6 +136,9 @@ type accepted struct {
 	EntityID    *uuid.UUID `json:"entity_id,omitempty"` // configuration writes: the scope, resource or mapping
 	// RequiredApprovers is who may approve a new PENDING_APPROVAL request (request create only).
 	RequiredApprovers []string `json:"required_approvers,omitempty"`
+	// Outcome and Counts: admin recovery writes only (rc.6).
+	Outcome string        `json:"outcome,omitempty"`
+	Counts  *endAllCounts `json:"counts,omitempty"`
 }
 
 var errReplay = errors.New("api: idempotency key already claimed")

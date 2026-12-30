@@ -566,6 +566,19 @@ func TestAWSProtectedBrokerPolicyNeverRemoved(t *testing.T) {
 			if a.f.Writes() != writes || a.f.Policy(arn) == nil || !a.attached(arn) {
 				t.Fatal("protected broker policy touched")
 			}
+			// rc.6: force cannot remove only the attachment (the adapter would
+			// delete the policy with it), so it refuses and leaves it.
+			force := jobs.RevokeArgs{GrantID: g.ID, Op: jobs.RevokeForce, Force: true, Operator: &a.Admin, Reason: "incident"}
+			var cancel *river.JobCancelError
+			if err := a.w.RevokeJob(ctx, force); !errors.As(err, &cancel) {
+				t.Fatalf("force = %v, want refusal", err)
+			}
+			if a.f.Writes() != writes || a.f.Policy(arn) == nil || !a.attached(arn) {
+				t.Fatal("force touched the protected broker policy")
+			}
+			if c := a.Str(`SELECT payload->>'code' FROM audit_events WHERE entity_id = $1 AND action = 'grant.force_revoke.refused'`, g.ID); c != jobs.RefusedDeltaUnsupported {
+				t.Fatalf("refusal code %q", c)
+			}
 		})
 	}
 }

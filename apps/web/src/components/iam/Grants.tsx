@@ -22,6 +22,7 @@ import { SkeletonRows } from "@/components/ui/skeleton";
 import { errorText, reasonText } from "@/lib/errors";
 import { absoluteTime, formatDuration } from "@/lib/time";
 import { cn } from "@/lib/utils";
+import { RecoveryActions } from "./RecoveryActions";
 import { ResidualNote } from "./ResidualNote";
 
 function Fact({ label, children }: { label: string; children: ReactNode }) {
@@ -73,7 +74,7 @@ export function GrantItem({ g, csrf, canManage, refresh, detail = false, admin =
           <div className="min-w-0 space-y-1">
             <p className="flex flex-wrap items-center gap-2 font-medium">
               {access}
-              {g.emergency && <Badge tone="danger"><Zap aria-hidden className="size-3" />Emergency</Badge>}
+              {g.emergency && <Badge term="emergency" tone="danger"><Zap aria-hidden className="size-3" />Emergency</Badge>}
             </p>
             {g.edge_key && <CopyId value={g.edge_key} label="edge key" className="text-muted-foreground" />}
             <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
@@ -116,6 +117,7 @@ export function GrantItem({ g, csrf, canManage, refresh, detail = false, admin =
           <div className="flex gap-2"><Button disabled={busy || !revokeReason.trim()}>Confirm revoke</Button><Button type="button" variant="outline" disabled={busy} onClick={() => { setConfirmRevoke(false); setRevokeReason(""); }}>Cancel revoke</Button></div>
         </form> : <Button variant="outline" className="text-danger" disabled={busy} onClick={() => setConfirmRevoke(true)}>Admin revoke</Button>}
       </div>}
+      {detail && admin && <RecoveryActions g={g} csrf={csrf} refresh={refresh} />}
       {(canSurrender || canExtend) && (
         <div className="flex flex-col gap-4 border-t border-border pt-4 lg:flex-row lg:items-end lg:justify-between">
           {canExtend ? (

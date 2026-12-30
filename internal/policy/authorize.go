@@ -41,6 +41,14 @@ const (
 	ActionIdentityUnmap  Action = "config.identity_unmap"
 	ActionDriftReview    Action = "config.drift_review"
 	ActionEKSAllowlist   Action = "config.eks_allowlist" // replace a registered EKS cluster's allowlist (Phase 3)
+
+	// Admin recovery (rc.6), on the configuration entrypoint: decided like a
+	// configuration change; the worker still proves any edge it removes is
+	// LeaseGate's. Identity actions use provider "leasegate".
+	ActionGrantForceRevoke Action = "config.grant_force_revoke"
+	ActionGrantRetryRevoke Action = "config.grant_retry_revoke"
+	ActionIdentityEndAll   Action = "config.identity_end_all"
+	ActionIdentityEnable   Action = "config.identity_enable"
 )
 
 // Authorization failures. Guard failures use the guard package errors.
@@ -383,7 +391,8 @@ func (a *Authorizer) AuthorizeConfiguration(ctx context.Context, actor Actor, c 
 		return d, fmt.Errorf("%w: authorizer not configured", ErrPolicyError)
 	}
 	switch c.Action {
-	case ActionScopeRegister, ActionResourceSelect, ActionIdentityMap, ActionIdentityUnmap, ActionEKSAllowlist, ActionDriftReview:
+	case ActionScopeRegister, ActionResourceSelect, ActionIdentityMap, ActionIdentityUnmap, ActionEKSAllowlist, ActionDriftReview,
+		ActionGrantForceRevoke, ActionGrantRetryRevoke, ActionIdentityEndAll, ActionIdentityEnable:
 	default:
 		return denied(EntrypointConfiguration, c.Action, fmt.Errorf("%w: unknown action %q", ErrInvalidRequest, c.Action))
 	}

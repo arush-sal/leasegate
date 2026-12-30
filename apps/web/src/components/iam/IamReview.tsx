@@ -17,7 +17,7 @@ export function Warnings({ a }: { a: Schemas["IAMAnalysis"] }) {
     <ul className="space-y-2 text-sm">
       {a.warnings.map((w, i) => (
         <li key={i} className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-          <Badge tone="pending" className="font-mono">{w.code}</Badge>
+          <Badge term={`warning.${w.code}`} tone="pending" className="font-mono">{w.code}</Badge>
           <span>{w.statement >= 0 ? `(statement ${w.statement}) ` : ""}{w.detail}</span>
         </li>
       ))}
@@ -56,7 +56,7 @@ export function IamReview({ review }: { review: Schemas["IAMReview"] }) {
       ))}
       {review.trust && (
         <p className="flex flex-wrap items-center gap-2 text-sm">
-          Role trust: <Badge tone={trustTone[review.trust.verdict]} className="font-mono">{review.trust.verdict}</Badge>
+          Role trust: <Badge term={`trust.${review.trust.verdict}`} tone={trustTone[review.trust.verdict]} className="font-mono">{review.trust.verdict}</Badge>
           <span className="text-muted-foreground">{review.trust.detail}</span>
         </p>
       )}

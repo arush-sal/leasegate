@@ -94,7 +94,7 @@ func newChannelLifecycle(t *testing.T) *channelLifecycle {
 	if err != nil {
 		t.Fatal(err)
 	}
-	deps := api.Deps{Store: e.Store, Authz: authz, Jobs: ins, Sessions: m, WritesPerMinute: 100, Catalog: []api.CatalogItem{{ID: "channel-access", Provider: "aws", TargetKey: awsiam.GroupKey(awsAcct, "ChannelAccess"), Entitlement: domain.Entitlement{Kind: awsiam.KindGroupMember, Permission: awsiam.PermMember}}}}
+	deps := api.Deps{Store: e.Store, Authz: authz, Jobs: ins, Sessions: m, WritesPerMinute: 100, AdminConfig: api.AdminConfig{Channels: api.ChannelsState{Slack: true}}, Catalog: []api.CatalogItem{{ID: "channel-access", Provider: "aws", TargetKey: awsiam.GroupKey(awsAcct, "ChannelAccess"), Entitlement: domain.Entitlement{Kind: awsiam.KindGroupMember, Permission: awsiam.PermMember}}}}
 	ids := channels.NewIdentities(e.Q, cfg, gv)
 	env := &channelLifecycle{e: e, deps: deps, cfg: cfg, gv: gv, ids: ids, approver: appr, requester: requester, auditor: auditor, approverID: aid.ID, auditorID: aud.ID, worker: w}
 	env.mapUser(t, e.User, "slack", "T1:U1")

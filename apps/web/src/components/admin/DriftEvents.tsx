@@ -42,7 +42,7 @@ export function DriftEvents({ csrf }: { csrf: string }) {
       <ul className="divide-y divide-border rounded-lg border border-border">{items?.map((e) => <li key={e.id} className="space-y-2 p-3">
       <p>{e.kind}</p><p className="break-all font-mono">{e.edge_key}</p>
       <p>First observed: {e.first_observed_at}; last observed: {e.last_observed_at}</p>
-      <Badge tone={e.review_status === "OPEN" ? "pending" : "success"}>{e.review_status}</Badge>{e.resolution && <p>{e.resolution}</p>}
+      <Badge term={`drift.${e.review_status}`} tone={e.review_status === "OPEN" ? "pending" : "success"}>{e.review_status}</Badge>{e.resolution && <p>{e.resolution}</p>}
       {e.review_status === "OPEN" && <Review event={e} csrf={csrf} onDone={load} />}
     </li>)}</ul>
   </section>;

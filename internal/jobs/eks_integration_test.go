@@ -524,3 +524,54 @@ func TestEKSEntryLockSerializes(t *testing.T) {
 		t.Fatal("entry not cleaned after the lock was released")
 	}
 }
+
+// rc.6 force revoke: an IaC-owned access entry (preexisting, admin-selected)
+// or the cluster gets the protect tag after our association was applied. The
+// normal revoke holds; force removes only LeaseGate's delta, our association,
+// and never touches the entry.
+func TestEKSForceRevokeRemovesOnlyOurAssociation(t *testing.T) {
+	for name, tag := range map[string]func(*ekfake.State){
+		"entry": func(s *ekfake.State) {
+			s.Clusters["prod"].Entries[aliceARN].Tags[jobstest.ProtectKey] = jobstest.ProtectValue
+		},
+		"cluster": func(s *ekfake.State) {
+			s.Clusters["prod"].Tags = map[string]string{jobstest.ProtectKey: jobstest.ProtectValue}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			x := newEKS(t, true, func(f *ekfake.Fake) {
+				f.AddEntry("prod", aliceARN, eks.EntryTypeStandard, map[string]string{"team": "platform"})
+			})
+			g := x.EKSGrant(assocKey("prod", viewARN), entNS, time.Hour)
+			x.provision(g)
+			x.want(g.ID, domain.GrantActive, "")
+			x.f.Mutate(tag)
+			if err := x.w.Revoke(ctx, g.ID, jobs.RevokeSurrender); err == nil {
+				t.Fatal("revoke under a protect tag did not hold")
+			}
+			x.want(g.ID, domain.GrantRevoking, string(domain.ReasonRevokeGuardDenied))
+			a := jobs.RevokeArgs{GrantID: g.ID, Op: jobs.RevokeForce, Force: true, Operator: &x.Admin, Reason: "incident INC-2"}
+			for range 20 {
+				if err := x.w.RevokeJob(ctx, a); err == nil {
+					break
+				} else if !errors.Is(err, jobs.ErrStillPresent) {
+					t.Fatal(err)
+				}
+			}
+			x.want(g.ID, domain.GrantRevoked, string(domain.ReasonAdminRevoked))
+			en := x.f.Entry("prod", aliceARN)
+			if en == nil || en.Tags["team"] != "platform" || len(en.Assoc) != 0 {
+				t.Fatalf("entry %+v: want kept, association removed", en)
+			}
+			if d, del := x.f.Calls("DisassociateAccessPolicy"), x.f.Calls("DeleteAccessEntry"); d != 1 || del != 0 {
+				t.Fatalf("disassociate %d delete entry %d, want 1/0", d, del)
+			}
+			if n := x.Count(`SELECT count(*) FROM audit_events WHERE entity_id = $1 AND action = 'grant.force_revoke'
+				AND payload->'overrides' ? 'protect_tag_after_apply'`, g.ID); n != 1 {
+				t.Fatalf("%d force audits with the protect-tag override", n)
+			}
+			x.VerifyChain("grant", g.ID)
+		})
+	}
+}

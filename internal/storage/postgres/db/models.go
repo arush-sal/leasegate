@@ -182,6 +182,9 @@ type Identity struct {
 	Status          string
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
+	DisabledAt      *time.Time
+	DisabledBy      *uuid.UUID
+	DisabledReason  *string
 }
 
 type IdentityMapping struct {

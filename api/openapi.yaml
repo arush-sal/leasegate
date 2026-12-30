@@ -149,7 +149,7 @@ components:
                  BROADER_SCOPE_REQUIRES_ACK, APPROVAL_PENDING, EXTERNAL_PREREQUISITE, INVITATION_PENDING,
                  PROVIDER_UNAVAILABLE, CONCURRENT_STATE_CHANGED, REVOKE_UNSAFE, REVOKE_OVERDUE,
                  POLICY_EVALUATION_ERROR, OUT_OF_SCOPE, INVALID_REQUEST, NOT_FOUND, RATE_LIMITED,
-                 IDEMPOTENCY_CONFLICT, SCOPE_CONFLICT, INTERNAL_ERROR]
+                 IDEMPOTENCY_CONFLICT, SCOPE_CONFLICT, INTERNAL_ERROR, NOT_CONFIGURED]
         message: {type: string}
         detail:
           type: string
@@ -174,6 +174,15 @@ components:
           type: array
           items: {type: string}
           description: Request create only; who may approve a PENDING_APPROVAL request ("group:<email>" or "user:<sub>").
+        outcome:
+          type: string
+          enum: [queued, already_queued, unchanged]
+          description: |
+            Admin recovery writes only. queued: a revoke job was enqueued (the worker's result, REVOKED/RELEASED or a
+            refusal with a hold reason, appears on the grant and in its audit trail). already_queued: a revoke job for
+            the grant was already queued or running; nothing new was enqueued. unchanged: the identity already had the
+            requested status.
+        counts: {$ref: '#/components/schemas/EndAllCounts'}
     Operation:
       type: object
       required: [operation_id, operation_type, created_at, state]
@@ -182,7 +191,8 @@ components:
         operation_type:
           type: string
           enum: [request.create, emergency.create, request.approve, request.reject, request.cancel, grant.surrender,
-                 grant.admin_revoke, resource.select, scope.register, identity_mapping.create, identity_mapping.revoke]
+                 grant.admin_revoke, grant.force_revoke, grant.retry_revoke, resource.select, scope.register,
+                 identity_mapping.create, identity_mapping.revoke, identity.end_all, identity.enable]
         created_at: {type: string, format: date-time}
         response_status: {type: integer}
         request_id: {type: string, format: uuid}
@@ -190,7 +200,7 @@ components:
         state: {type: string, description: 'Current grant state when a grant exists, else the request status.'}
     Me:
       type: object
-      required: [identity_id, issuer, subject, email, roles, groups, groups_verified_at, csrf_token, enabled_providers, catalog_available]
+      required: [identity_id, issuer, subject, email, roles, groups, groups_verified_at, csrf_token, enabled_providers, catalog_available, linkable]
       properties:
         identity_id: {type: string, format: uuid}
         issuer: {type: string}
@@ -207,6 +217,13 @@ components:
           description: Providers this deployment serves; the request chooser offers only these. mock appears only in mock or fake providers mode.
           items: {type: string, enum: [mock, aws, eks, github]}
         catalog_available: {type: boolean, description: True when the catalog has entries.}
+        linkable:
+          type: object
+          description: External accounts this deployment lets the caller link. Starting a link that is false answers NOT_CONFIGURED.
+          required: [github, slack]
+          properties:
+            github: {type: boolean, description: The GitHub link OAuth client is configured and the github provider is enabled.}
+            slack: {type: boolean, description: The Slack channel is enabled.}
         identity_mappings:
           type: array
           description: The caller's provider principal mappings (ID-003); requests for provider aws need an active one.
@@ -802,6 +819,12 @@ components:
         residual_exposure:
           description: 'Provider aws (list and GET /grants/{id}). The 12 h STS maximum once the grant was ever active (historical exposure is not tracked) or when the review cannot be rebuilt.'
           allOf: [{$ref: '#/components/schemas/ResidualExposure'}]
+        revoke_held:
+          type: boolean
+          description: |
+            GET /grants/{id} only. The revocation needs an operator: the grant is on the revoke side with a hold reason
+            (EVIDENCE_STALE, REVOKE_GUARD_DENIED, AMBIGUOUS_OWNERSHIP, REVOKE_PERMANENT_FAILURE) or its revoke job was
+            discarded with none queued or running. An admin may retry (normal guard checks) or force revoke it.
     AuditEvent:
       type: object
       required: [id, entity_type, entity_id, seq, actor_kind, origin, action, reason, payload, correlation_id,
@@ -956,6 +979,40 @@ components:
         subject: {type: string}
         email: {type: string}
         status: {type: string, enum: [active, disabled]}
+        disabled_at: {type: string, format: date-time}
+        disabled_by: {type: string, format: uuid}
+        disabled_reason: {type: string}
+    AdminReason:
+      type: object
+      additionalProperties: false
+      required: [reason]
+      properties:
+        reason: {type: string, minLength: 1, maxLength: 2000}
+    EndAllPreview:
+      type: object
+      description: What POST end-all would act on now. Counts are of the identity's own access (grants where it is the beneficiary) and its pending requests (requester or beneficiary).
+      required: [identity_id, status, self, active_grants, in_flight_grants, revoking_grants, pending_requests, live_sessions]
+      properties:
+        identity_id: {type: string, format: uuid}
+        status: {type: string, enum: [active, disabled]}
+        self: {type: boolean, description: The identity is the caller's own; end-all is refused.}
+        active_grants: {type: integer, description: 'ACTIVE grants; each is force revoked.'}
+        in_flight_grants:
+          type: integer
+          description: PLANNED, PREFLIGHT and BLOCKED grants (cancelled) plus PROVISIONING, INVITED and VERIFYING grants (force revoked, rolling back any write).
+        revoking_grants: {type: integer, description: 'EXPIRED, REVOKING, VERIFY_REVOKE and REVOKE_OVERDUE grants; each is force revoked.'}
+        pending_requests: {type: integer, description: 'PENDING_APPROVAL requests; each is cancelled.'}
+        live_sessions: {type: integer, description: 'Unrevoked, unexpired LeaseGate sessions; each is revoked.'}
+    EndAllCounts:
+      type: object
+      description: End-all only; what the write did. Provider sessions are not terminated (see the recovery runbook).
+      required: [sessions_revoked, requests_cancelled, grants_cancelled, grants_force_revoked, grants_refused]
+      properties:
+        sessions_revoked: {type: integer}
+        requests_cancelled: {type: integer}
+        grants_cancelled: {type: integer}
+        grants_force_revoked: {type: integer, description: Grants with a force revoke queued (or already queued).}
+        grants_refused: {type: integer, description: 'Grants whose edge is not proven LeaseGate-owned; left untouched and audited.'}
     IdentityPage:
       type: object
       required: [items, next_cursor]
@@ -1358,6 +1415,70 @@ paths:
         content:
           application/json:
             schema: {$ref: '#/components/schemas/AdminRevoke'}
+      responses:
+        "202": {$ref: '#/components/responses/Accepted'}
+        "400": {$ref: '#/components/responses/BadRequest'}
+        "401": {$ref: '#/components/responses/Unauthorized'}
+        "403": {$ref: '#/components/responses/Forbidden'}
+        "404": {$ref: '#/components/responses/NotFound'}
+        "409": {$ref: '#/components/responses/Conflict'}
+        "413": {$ref: '#/components/responses/TooLarge'}
+        "429": {$ref: '#/components/responses/RateLimited'}
+        "503": {$ref: '#/components/responses/Unavailable'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/admin/grants/{id}/force-revoke:
+    post:
+      operationId: forceRevokeGrant
+      tags: [admin]
+      summary: Force revoke a grant (admin, reason required; only LeaseGate-owned edges are removed)
+      description: |
+        Admin recovery. Allowed on PROVISIONING (waits for the in-flight write), INVITED, VERIFYING, ACTIVE, EXPIRED,
+        REVOKING, VERIFY_REVOKE and REVOKE_OVERDUE grants, including held ones and grants whose revoke job was
+        discarded. The worker skips the fresh eligibility evidence requirement and a protect tag added after the grant
+        was applied (both recorded as overrides in the audit trail) but only removes an edge with a LeaseGate ownership
+        record whose live readback equals the verified post-state. For an IaC-owned or shared parent only LeaseGate's
+        own edge is removed; anything not proven LeaseGate's is refused (409 REVOKE_UNSAFE here, or a hold reason on
+        the grant when the worker's readback refuses it) and left untouched.
+      parameters:
+        - {$ref: '#/components/parameters/id'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/CSRFToken'}
+        - {$ref: '#/components/parameters/CorrelationID'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AdminReason'}
+      responses:
+        "202": {$ref: '#/components/responses/Accepted'}
+        "400": {$ref: '#/components/responses/BadRequest'}
+        "401": {$ref: '#/components/responses/Unauthorized'}
+        "403": {$ref: '#/components/responses/Forbidden'}
+        "404": {$ref: '#/components/responses/NotFound'}
+        "409": {$ref: '#/components/responses/Conflict'}
+        "413": {$ref: '#/components/responses/TooLarge'}
+        "429": {$ref: '#/components/responses/RateLimited'}
+        "503": {$ref: '#/components/responses/Unavailable'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/admin/grants/{id}/retry-revoke:
+    post:
+      operationId: retryRevokeGrant
+      tags: [admin]
+      summary: Retry a held revocation with normal guard checks (admin, reason required)
+      description: |
+        Admin recovery for a held revocation (revoke_held, or REVOKE_OVERDUE with no revoke job queued): clears the
+        hold reason and enqueues the revocation again with the normal guard checks (nothing is overridden). A revoke
+        job already queued or running makes this a no-op (outcome already_queued). 409 when the grant is not held.
+      parameters:
+        - {$ref: '#/components/parameters/id'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/CSRFToken'}
+        - {$ref: '#/components/parameters/CorrelationID'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AdminReason'}
       responses:
         "202": {$ref: '#/components/responses/Accepted'}
         "400": {$ref: '#/components/responses/BadRequest'}
@@ -1817,6 +1938,82 @@ paths:
         "400": {$ref: '#/components/responses/BadRequest'}
         "401": {$ref: '#/components/responses/Unauthorized'}
         "403": {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/admin/identities/{id}/end-all:
+    get:
+      operationId: previewEndAll
+      tags: [admin]
+      summary: Preview what end-all would do for an identity (admin)
+      parameters:
+        - {$ref: '#/components/parameters/id'}
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/EndAllPreview'}
+        "400": {$ref: '#/components/responses/BadRequest'}
+        "401": {$ref: '#/components/responses/Unauthorized'}
+        "403": {$ref: '#/components/responses/Forbidden'}
+        "404": {$ref: '#/components/responses/NotFound'}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      operationId: endAllForIdentity
+      tags: [admin]
+      summary: End all access for an identity and disable it (admin, reason required)
+      description: |
+        Disables the identity (login denied, existing sessions rejected on their next request, no new requests or
+        approvals, no notifications), revokes all its LeaseGate sessions, cancels its pending requests, cancels its
+        not-yet-provisioning grants and force revokes every other grant it holds. One identity.end_all audit event
+        with the counts plus one event per item. Refused (400) on the caller's own identity. Idempotent: repeating it
+        on a disabled identity sweeps again and keeps the original disable record.
+      parameters:
+        - {$ref: '#/components/parameters/id'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/CSRFToken'}
+        - {$ref: '#/components/parameters/CorrelationID'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AdminReason'}
+      responses:
+        "202": {$ref: '#/components/responses/Accepted'}
+        "400": {$ref: '#/components/responses/BadRequest'}
+        "401": {$ref: '#/components/responses/Unauthorized'}
+        "403": {$ref: '#/components/responses/Forbidden'}
+        "404": {$ref: '#/components/responses/NotFound'}
+        "409": {$ref: '#/components/responses/Conflict'}
+        "413": {$ref: '#/components/responses/TooLarge'}
+        "429": {$ref: '#/components/responses/RateLimited'}
+        "503": {$ref: '#/components/responses/Unavailable'}
+        default: {$ref: '#/components/responses/Error'}
+  /api/v1/admin/identities/{id}/enable:
+    post:
+      operationId: enableIdentity
+      tags: [admin]
+      summary: Re-enable a disabled identity (admin, reason required)
+      description: Re-enables a disabled identity (audited). Grants and requests ended by end-all stay ended.
+      parameters:
+        - {$ref: '#/components/parameters/id'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+        - {$ref: '#/components/parameters/CSRFToken'}
+        - {$ref: '#/components/parameters/CorrelationID'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AdminReason'}
+      responses:
+        "202": {$ref: '#/components/responses/Accepted'}
+        "400": {$ref: '#/components/responses/BadRequest'}
+        "401": {$ref: '#/components/responses/Unauthorized'}
+        "403": {$ref: '#/components/responses/Forbidden'}
+        "404": {$ref: '#/components/responses/NotFound'}
+        "409": {$ref: '#/components/responses/Conflict'}
+        "413": {$ref: '#/components/responses/TooLarge'}
+        "429": {$ref: '#/components/responses/RateLimited'}
+        "503": {$ref: '#/components/responses/Unavailable'}
         default: {$ref: '#/components/responses/Error'}
   /api/v1/admin/identity-mappings:
     get:

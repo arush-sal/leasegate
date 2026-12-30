@@ -35,6 +35,9 @@ func (s *server) issueSlackLink(w http.ResponseWriter, r *http.Request, p sessio
 	if !p.Has("requester") && !p.Has("approver") && !p.Has("admin") {
 		return errf(403, "NOT_AUTHORIZED", "role required")
 	}
+	if !s.d.AdminConfig.Channels.Slack {
+		return notConfigured("Slack linking")
+	}
 	if _, ok := s.limiter.allow(p.IdentityID, s.d.Now()); !ok {
 		return errf(429, "RATE_LIMITED", "write budget exhausted")
 	}

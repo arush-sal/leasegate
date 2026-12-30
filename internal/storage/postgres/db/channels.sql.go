@@ -13,7 +13,7 @@ import (
 )
 
 const channelIdentity = `-- name: ChannelIdentity :one
-SELECT i.id, i.issuer, i.subject, i.upstream_subject, i.connector_id, i.email, i.email_history, i.verified_domain, i.status, i.created_at, i.updated_at FROM identities i JOIN identity_mappings m ON m.identity_id=i.id
+SELECT i.id, i.issuer, i.subject, i.upstream_subject, i.connector_id, i.email, i.email_history, i.verified_domain, i.status, i.created_at, i.updated_at, i.disabled_at, i.disabled_by, i.disabled_reason FROM identities i JOIN identity_mappings m ON m.identity_id=i.id
 WHERE m.provider=$1 AND m.provider_principal_id=$2 AND m.status='active'
 AND m.proof_at IS NOT NULL AND m.verification_method IN ('portal_link_code','admin_review') AND i.status='active'
 `
@@ -38,12 +38,15 @@ func (q *Queries) ChannelIdentity(ctx context.Context, arg ChannelIdentityParams
 		&i.Status,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.DisabledAt,
+		&i.DisabledBy,
+		&i.DisabledReason,
 	)
 	return i, err
 }
 
 const channelLinkIdentityForUpdate = `-- name: ChannelLinkIdentityForUpdate :one
-SELECT id, issuer, subject, upstream_subject, connector_id, email, email_history, verified_domain, status, created_at, updated_at FROM identities WHERE id=$1 FOR UPDATE
+SELECT id, issuer, subject, upstream_subject, connector_id, email, email_history, verified_domain, status, created_at, updated_at, disabled_at, disabled_by, disabled_reason FROM identities WHERE id=$1 FOR UPDATE
 `
 
 func (q *Queries) ChannelLinkIdentityForUpdate(ctx context.Context, id uuid.UUID) (Identity, error) {
@@ -61,6 +64,9 @@ func (q *Queries) ChannelLinkIdentityForUpdate(ctx context.Context, id uuid.UUID
 		&i.Status,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.DisabledAt,
+		&i.DisabledBy,
+		&i.DisabledReason,
 	)
 	return i, err
 }

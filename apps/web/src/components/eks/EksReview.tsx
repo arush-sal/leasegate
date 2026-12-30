@@ -36,7 +36,7 @@ export function EksReview({ review }: { review: Schemas["EKSReview"] }) {
       )}
       {others.length > 0 && (
         <ul className="space-y-2">
-          {others.map((w, i) => <li key={i} className="flex flex-wrap items-baseline gap-2"><Badge tone="pending" className="font-mono">{w.code}</Badge><span>{w.detail}</span></li>)}
+          {others.map((w, i) => <li key={i} className="flex flex-wrap items-baseline gap-2"><Badge term={`warning.${w.code}`} tone="pending" className="font-mono">{w.code}</Badge><span>{w.detail}</span></li>)}
         </ul>
       )}
     </section>

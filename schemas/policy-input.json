@@ -37,7 +37,11 @@
         "config.identity_map",
         "config.identity_unmap",
         "config.eks_allowlist",
-        "config.drift_review"
+        "config.drift_review",
+        "config.grant_force_revoke",
+        "config.grant_retry_revoke",
+        "config.identity_end_all",
+        "config.identity_enable"
       ]
     },
     "actor": {
@@ -137,11 +141,13 @@
       ],
       "properties": {
         "provider": {
+          "description": "leasegate: LeaseGate's own identities (config.identity_end_all, config.identity_enable).",
           "enum": [
             "aws",
             "eks",
             "github",
-            "mock"
+            "mock",
+            "leasegate"
           ]
         },
         "resource_keys": {

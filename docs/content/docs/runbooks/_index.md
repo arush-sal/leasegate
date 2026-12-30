@@ -11,12 +11,13 @@ Run `leasegate doctor`, then `leasegate migrate`.
 ## REVOKE_OVERDUE alert
 
 A revocation did not verify, evidence was stale or ownership was ambiguous. No automatic retry widens access. Refresh
-discovery evidence or resolve ownership, then let the worker retry; an admin can revoke early with a reason.
+discovery evidence or resolve ownership, then retry the held revocation from the grant page; when access must end now,
+an admin can force revoke it. See [Admin recovery]({{< relref "admin-recovery.md" >}}).
 
 ## Dead-lettered jobs
 
 Discarded River jobs are archived and retained (`LEASEGATE_JOBS_DISCARDED_RETENTION`, 30 days). Inspect the archive before
-re-enqueueing.
+re-enqueueing; a discarded revoke job is re-queued with **Retry revoke** on the grant page.
 
 ## Audit chain verification
 
@@ -32,6 +33,7 @@ rows by hand.
 - [Release rollback]({{< relref "rollback.md" >}})
 - [Emergency revocation]({{< relref "emergency-revocation.md" >}})
 - [Drift review]({{< relref "drift-review.md" >}})
+- [Admin recovery: held revokes, force revoke, end all]({{< relref "admin-recovery.md" >}})
 
 Commands below use an already configured operator environment. Run LeaseGate CLI checks with the target database and
 provider configuration; do not print configuration or credentials. SQL blocks are read-only and belong in an authenticated

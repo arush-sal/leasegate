@@ -8,7 +8,7 @@ import (
 )
 
 func TestGitHubUnavailableLinkAndValidation(t *testing.T) {
-	s := newFakeSessions()
+	s := newFakeSessions() // provider and link client absent: NOT_CONFIGURED (503)
 	c := client{t: t, h: publicHandler(unitDeps(s)), cookie: s.add(principal(domain.RoleRequester, domain.RoleAdmin))}
 	for _, tc := range []struct {
 		path, body string

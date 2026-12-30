@@ -153,8 +153,9 @@ func (d *Dispatcher) deliver(ctx context.Context, row db.Outbox) error {
 
 const notifyJira = "jira"
 
-// recipients: requester and beneficiary always; the required approvers of a
-// new or reminded request; admins of an emergency.
+// recipients: requester and beneficiary; the required approvers of a new or
+// reminded request; admins of an emergency. A disabled identity (rc.6
+// end-all) is never a recipient, on any channel.
 func (d *Dispatcher) recipients(ctx context.Context, q *db.Queries, topic string, r db.Request) ([]uuid.UUID, error) {
 	out := []uuid.UUID{r.RequesterID, r.BeneficiaryID}
 	var more []uuid.UUID
@@ -165,9 +166,10 @@ func (d *Dispatcher) recipients(ctx context.Context, q *db.Queries, topic string
 	case audit.TopicEmergencyCreated:
 		more, err = q.AdminRecipients(ctx)
 	}
-	out = append(out, more...)
-	slices.SortFunc(out, func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) })
-	return slices.Compact(out), err
+	if err != nil {
+		return nil, err
+	}
+	return q.ActiveIdentityIDs(ctx, append(out, more...)) // sorted, distinct
 }
 
 // send calls the sinks for every pending row outside any transaction.

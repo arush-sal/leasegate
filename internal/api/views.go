@@ -88,12 +88,13 @@ type grantView struct {
 	CreatedAt               time.Time      `json:"created_at"`
 	UpdatedAt               time.Time      `json:"updated_at"`
 	ResidualExposure        *residualView  `json:"residual_exposure,omitempty"` // provider aws
+	RevokeHeld              bool           `json:"revoke_held,omitempty"`       // GET /grants/{id}, admins: an operator must retry or force
 }
 
 func viewGrant(g db.Grant) grantView {
 	return grantView{"", nil, g.ID, g.RequestID, g.Version, g.State, g.ReasonCode, g.Provider, g.EdgeKey, jsontext.Value(g.Entitlement),
 		g.ApprovedDurationSeconds, g.Emergency, g.ActivatedAt, g.ExpiresAt, g.EarlyRevokedAt, g.EarlyRevokedBy,
-		g.EarlyRevokeReason, g.RevokeVerifiedAt, g.OverdueAt, g.CreatedAt, g.UpdatedAt, nil}
+		g.EarlyRevokeReason, g.RevokeVerifiedAt, g.OverdueAt, g.CreatedAt, g.UpdatedAt, nil, false}
 }
 
 type auditView struct {

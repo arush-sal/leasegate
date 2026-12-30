@@ -88,7 +88,7 @@ export function EksClusters({ csrf }: { csrf: string }) {
       <ul className="divide-y divide-border rounded-lg border border-border">
         {items?.map((s) => (
           <li key={s.id} className="p-3">
-            <span className="break-all font-mono">{s.scope_key}</span> <Badge tone={s.status === "approved" ? "success" : "pending"}>{s.status}</Badge>
+            <span className="break-all font-mono">{s.scope_key}</span> <Badge term={`scope.${s.status}`} tone={s.status === "approved" ? "success" : "pending"}>{s.status}</Badge>
             {s.eks && (
               <p className="text-muted-foreground">
                 policies: {s.eks.allowed_policy_arns.join(", ") || "none"}; namespaces: {s.eks.allowed_namespaces.join(", ") || "none"}; cluster scope: {s.eks.cluster_scope_policy_arns?.join(", ") || (s.eks.allow_cluster_scope ? "allowed" : "denied")}

@@ -175,9 +175,7 @@ func (w *Worker) NewClient() (*river.Client[pgx.Tx], error) {
 	river.AddWorker(workers, &job[ProvisionArgs]{w: w, fn: func(ctx context.Context, a ProvisionArgs) error {
 		return w.Provision(ctx, a.GrantID)
 	}})
-	river.AddWorker(workers, &job[RevokeArgs]{w: w, fn: func(ctx context.Context, a RevokeArgs) error {
-		return w.Revoke(ctx, a.GrantID, a.Op)
-	}})
+	river.AddWorker(workers, &job[RevokeArgs]{w: w, fn: w.RevokeJob})
 	river.AddWorker(workers, &job[RecoverOperationArgs]{w: w, fn: func(ctx context.Context, a RecoverOperationArgs) error {
 		return w.Recover(ctx, a.OperationID)
 	}})

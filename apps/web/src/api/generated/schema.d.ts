@@ -243,6 +243,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/grants/{id}/force-revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Force revoke a grant (admin, reason required; only LeaseGate-owned edges are removed)
+         * @description Admin recovery. Allowed on PROVISIONING (waits for the in-flight write), INVITED, VERIFYING, ACTIVE, EXPIRED,
+         *     REVOKING, VERIFY_REVOKE and REVOKE_OVERDUE grants, including held ones and grants whose revoke job was
+         *     discarded. The worker skips the fresh eligibility evidence requirement and a protect tag added after the grant
+         *     was applied (both recorded as overrides in the audit trail) but only removes an edge with a LeaseGate ownership
+         *     record whose live readback equals the verified post-state. For an IaC-owned or shared parent only LeaseGate's
+         *     own edge is removed; anything not proven LeaseGate's is refused (409 REVOKE_UNSAFE here, or a hold reason on
+         *     the grant when the worker's readback refuses it) and left untouched.
+         */
+        post: operations["forceRevokeGrant"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/grants/{id}/retry-revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Retry a held revocation with normal guard checks (admin, reason required)
+         * @description Admin recovery for a held revocation (revoke_held, or REVOKE_OVERDUE with no revoke job queued): clears the
+         *     hold reason and enqueues the revocation again with the normal guard checks (nothing is overridden). A revoke
+         *     job already queued or running makes this a no-op (outcome already_queued). 409 when the grant is not held.
+         */
+        post: operations["retryRevokeGrant"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/emergency-grants": {
         parameters: {
             query?: never;
@@ -550,6 +598,51 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/identities/{id}/end-all": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Preview what end-all would do for an identity (admin) */
+        get: operations["previewEndAll"];
+        put?: never;
+        /**
+         * End all access for an identity and disable it (admin, reason required)
+         * @description Disables the identity (login denied, existing sessions rejected on their next request, no new requests or
+         *     approvals, no notifications), revokes all its LeaseGate sessions, cancels its pending requests, cancels its
+         *     not-yet-provisioning grants and force revokes every other grant it holds. One identity.end_all audit event
+         *     with the counts plus one event per item. Refused (400) on the caller's own identity. Idempotent: repeating it
+         *     on a disabled identity sweeps again and keeps the original disable record.
+         */
+        post: operations["endAllForIdentity"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/identities/{id}/enable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Re-enable a disabled identity (admin, reason required)
+         * @description Re-enables a disabled identity (audited). Grants and requests ended by end-all stay ended.
+         */
+        post: operations["enableIdentity"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/identity-mappings": {
         parameters: {
             query?: never;
@@ -750,7 +843,7 @@ export interface components {
     schemas: {
         Error: {
             /** @enum {string} */
-            code: "NOT_AUTHORIZED" | "POLICY_DENIED" | "PROTECTED_TERRAFORM" | "OWNERSHIP_UNKNOWN" | "ALREADY_HAS_ACCESS" | "BROADER_SCOPE_REQUIRES_ACK" | "APPROVAL_PENDING" | "EXTERNAL_PREREQUISITE" | "INVITATION_PENDING" | "PROVIDER_UNAVAILABLE" | "CONCURRENT_STATE_CHANGED" | "REVOKE_UNSAFE" | "REVOKE_OVERDUE" | "POLICY_EVALUATION_ERROR" | "OUT_OF_SCOPE" | "INVALID_REQUEST" | "NOT_FOUND" | "RATE_LIMITED" | "IDEMPOTENCY_CONFLICT" | "SCOPE_CONFLICT" | "INTERNAL_ERROR";
+            code: "NOT_AUTHORIZED" | "POLICY_DENIED" | "PROTECTED_TERRAFORM" | "OWNERSHIP_UNKNOWN" | "ALREADY_HAS_ACCESS" | "BROADER_SCOPE_REQUIRES_ACK" | "APPROVAL_PENDING" | "EXTERNAL_PREREQUISITE" | "INVITATION_PENDING" | "PROVIDER_UNAVAILABLE" | "CONCURRENT_STATE_CHANGED" | "REVOKE_UNSAFE" | "REVOKE_OVERDUE" | "POLICY_EVALUATION_ERROR" | "OUT_OF_SCOPE" | "INVALID_REQUEST" | "NOT_FOUND" | "RATE_LIMITED" | "IDEMPOTENCY_CONFLICT" | "SCOPE_CONFLICT" | "INTERNAL_ERROR" | "NOT_CONFIGURED";
             message: string;
             /** @description For PROTECTED_TERRAFORM and OWNERSHIP_UNKNOWN, the blocking parent resource keys and reason (keys only, no secrets). */
             detail?: string;
@@ -774,12 +867,21 @@ export interface components {
             entity_id?: string;
             /** @description Request create only; who may approve a PENDING_APPROVAL request ("group:<email>" or "user:<sub>"). */
             required_approvers?: string[];
+            /**
+             * @description Admin recovery writes only. queued: a revoke job was enqueued (the worker's result, REVOKED/RELEASED or a
+             *     refusal with a hold reason, appears on the grant and in its audit trail). already_queued: a revoke job for
+             *     the grant was already queued or running; nothing new was enqueued. unchanged: the identity already had the
+             *     requested status.
+             * @enum {string}
+             */
+            outcome?: "queued" | "already_queued" | "unchanged";
+            counts?: components["schemas"]["EndAllCounts"];
         };
         Operation: {
             /** Format: uuid */
             operation_id: string;
             /** @enum {string} */
-            operation_type: "request.create" | "emergency.create" | "request.approve" | "request.reject" | "request.cancel" | "grant.surrender" | "grant.admin_revoke" | "resource.select" | "scope.register" | "identity_mapping.create" | "identity_mapping.revoke";
+            operation_type: "request.create" | "emergency.create" | "request.approve" | "request.reject" | "request.cancel" | "grant.surrender" | "grant.admin_revoke" | "grant.force_revoke" | "grant.retry_revoke" | "resource.select" | "scope.register" | "identity_mapping.create" | "identity_mapping.revoke" | "identity.end_all" | "identity.enable";
             /** Format: date-time */
             created_at: string;
             response_status?: number;
@@ -805,6 +907,13 @@ export interface components {
             enabled_providers: ("mock" | "aws" | "eks" | "github")[];
             /** @description True when the catalog has entries. */
             catalog_available: boolean;
+            /** @description External accounts this deployment lets the caller link. Starting a link that is false answers NOT_CONFIGURED. */
+            linkable: {
+                /** @description The GitHub link OAuth client is configured and the github provider is enabled. */
+                github: boolean;
+                /** @description The Slack channel is enabled. */
+                slack: boolean;
+            };
             /** @description The caller's provider principal mappings (ID-003); requests for provider aws need an active one. */
             identity_mappings?: components["schemas"]["IdentityMappingSummary"][];
         };
@@ -1309,6 +1418,12 @@ export interface components {
             updated_at: string;
             /** @description Provider aws (list and GET /grants/{id}). The 12 h STS maximum once the grant was ever active (historical exposure is not tracked) or when the review cannot be rebuilt. */
             residual_exposure?: components["schemas"]["ResidualExposure"];
+            /**
+             * @description GET /grants/{id} only. The revocation needs an operator: the grant is on the revoke side with a hold reason
+             *     (EVIDENCE_STALE, REVOKE_GUARD_DENIED, AMBIGUOUS_OWNERSHIP, REVOKE_PERMANENT_FAILURE) or its revoke job was
+             *     discarded with none queued or running. An admin may retry (normal guard checks) or force revoke it.
+             */
+            revoke_held?: boolean;
         };
         AuditEvent: {
             /** Format: uuid */
@@ -1464,6 +1579,43 @@ export interface components {
             email: string;
             /** @enum {string} */
             status: "active" | "disabled";
+            /** Format: date-time */
+            disabled_at?: string;
+            /** Format: uuid */
+            disabled_by?: string;
+            disabled_reason?: string;
+        };
+        AdminReason: {
+            reason: string;
+        };
+        /** @description What POST end-all would act on now. Counts are of the identity's own access (grants where it is the beneficiary) and its pending requests (requester or beneficiary). */
+        EndAllPreview: {
+            /** Format: uuid */
+            identity_id: string;
+            /** @enum {string} */
+            status: "active" | "disabled";
+            /** @description The identity is the caller's own; end-all is refused. */
+            self: boolean;
+            /** @description ACTIVE grants; each is force revoked. */
+            active_grants: number;
+            /** @description PLANNED, PREFLIGHT and BLOCKED grants (cancelled) plus PROVISIONING, INVITED and VERIFYING grants (force revoked, rolling back any write). */
+            in_flight_grants: number;
+            /** @description EXPIRED, REVOKING, VERIFY_REVOKE and REVOKE_OVERDUE grants; each is force revoked. */
+            revoking_grants: number;
+            /** @description PENDING_APPROVAL requests; each is cancelled. */
+            pending_requests: number;
+            /** @description Unrevoked, unexpired LeaseGate sessions; each is revoked. */
+            live_sessions: number;
+        };
+        /** @description End-all only; what the write did. Provider sessions are not terminated (see the recovery runbook). */
+        EndAllCounts: {
+            sessions_revoked: number;
+            requests_cancelled: number;
+            grants_cancelled: number;
+            /** @description Grants with a force revoke queued (or already queued). */
+            grants_force_revoked: number;
+            /** @description Grants whose edge is not proven LeaseGate-owned; left untouched and audited. */
+            grants_refused: number;
         };
         IdentityPage: {
             items: components["schemas"]["Identity"][];
@@ -2136,6 +2288,74 @@ export interface operations {
             default: components["responses"]["Error"];
         };
     };
+    forceRevokeGrant: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Per actor and operation. A replay returns the identical 202; another body with the same key is 409 IDEMPOTENCY_CONFLICT. */
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+                /** @description The session's token from GET /api/v1/me. Cross-origin writes are also refused. */
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+                /** @description Echoed when it matches the pattern, otherwise replaced by a server value. */
+                "X-Correlation-ID"?: components["parameters"]["CorrelationID"];
+            };
+            path: {
+                id: components["parameters"]["id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminReason"];
+            };
+        };
+        responses: {
+            202: components["responses"]["Accepted"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["TooLarge"];
+            429: components["responses"]["RateLimited"];
+            503: components["responses"]["Unavailable"];
+            default: components["responses"]["Error"];
+        };
+    };
+    retryRevokeGrant: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Per actor and operation. A replay returns the identical 202; another body with the same key is 409 IDEMPOTENCY_CONFLICT. */
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+                /** @description The session's token from GET /api/v1/me. Cross-origin writes are also refused. */
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+                /** @description Echoed when it matches the pattern, otherwise replaced by a server value. */
+                "X-Correlation-ID"?: components["parameters"]["CorrelationID"];
+            };
+            path: {
+                id: components["parameters"]["id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminReason"];
+            };
+        };
+        responses: {
+            202: components["responses"]["Accepted"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["TooLarge"];
+            429: components["responses"]["RateLimited"];
+            503: components["responses"]["Unavailable"];
+            default: components["responses"]["Error"];
+        };
+    };
     createEmergencyGrant: {
         parameters: {
             query?: never;
@@ -2701,6 +2921,101 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            default: components["responses"]["Error"];
+        };
+    };
+    previewEndAll: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EndAllPreview"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            default: components["responses"]["Error"];
+        };
+    };
+    endAllForIdentity: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Per actor and operation. A replay returns the identical 202; another body with the same key is 409 IDEMPOTENCY_CONFLICT. */
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+                /** @description The session's token from GET /api/v1/me. Cross-origin writes are also refused. */
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+                /** @description Echoed when it matches the pattern, otherwise replaced by a server value. */
+                "X-Correlation-ID"?: components["parameters"]["CorrelationID"];
+            };
+            path: {
+                id: components["parameters"]["id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminReason"];
+            };
+        };
+        responses: {
+            202: components["responses"]["Accepted"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["TooLarge"];
+            429: components["responses"]["RateLimited"];
+            503: components["responses"]["Unavailable"];
+            default: components["responses"]["Error"];
+        };
+    };
+    enableIdentity: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Per actor and operation. A replay returns the identical 202; another body with the same key is 409 IDEMPOTENCY_CONFLICT. */
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+                /** @description The session's token from GET /api/v1/me. Cross-origin writes are also refused. */
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+                /** @description Echoed when it matches the pattern, otherwise replaced by a server value. */
+                "X-Correlation-ID"?: components["parameters"]["CorrelationID"];
+            };
+            path: {
+                id: components["parameters"]["id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminReason"];
+            };
+        };
+        responses: {
+            202: components["responses"]["Accepted"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["TooLarge"];
+            429: components["responses"]["RateLimited"];
+            503: components["responses"]["Unavailable"];
             default: components["responses"]["Error"];
         };
     };
