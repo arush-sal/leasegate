@@ -268,3 +268,69 @@ func TestForceRevokeMalformedJobCancelled(t *testing.T) {
 		t.Fatalf("malformed job acted: %s", s)
 	}
 }
+
+// RevokeHeld: on the revoke side with a hold reason, or with a discarded
+// revoke job and none live; live reports a queued or running revoke job.
+func TestRevokeHeld(t *testing.T) {
+	e := jobstest.New(t, "")
+	w := e.Worker(jobstest.Fast)
+	held := func(id uuid.UUID) (bool, bool) {
+		t.Helper()
+		g, err := e.Q.GetGrant(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h, l, err := jobs.RevokeHeld(ctx, e.Pool, g)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h, l
+	}
+	active := activate(t, e, w, e.ManageableEdge("h-active"), time.Hour)
+	if h, l := held(active); h || l {
+		t.Fatalf("active grant held=%v live=%v", h, l)
+	}
+	stale := e.ManageableEdge("h-stale")
+	id := activate(t, e, w, stale, time.Hour)
+	e.Resource(repoOf(stale), false, "MANAGEABLE", time.Now().Add(-25*time.Hour))
+	wantCancel(t, w.Revoke(ctx, id, jobs.RevokeExpire))
+	if h, l := held(id); !h || l {
+		t.Fatalf("EVIDENCE_STALE grant held=%v live=%v", h, l)
+	}
+	e.Insert(jobs.RevokeArgs{GrantID: id, Op: jobs.RevokeRetry}, nil)
+	if h, l := held(id); !h || !l {
+		t.Fatalf("queued retry held=%v live=%v, want both", h, l)
+	}
+
+	disc := activate(t, e, w, e.ManageableEdge("h-disc"), time.Hour)
+	if _, err := e.Pool.Exec(ctx, `UPDATE grants SET state = 'REVOKING' WHERE id = $1`, disc); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Pool.Exec(ctx, `INSERT INTO river_job (kind, args, state, max_attempts, finalized_at, queue, priority)
+		VALUES ('revoke_grant', jsonb_build_object('grant_id', $1::text, 'op', 'expire'), 'discarded', 1, now(), 'default', 1)`, disc); err != nil {
+		t.Fatal(err)
+	}
+	if h, l := held(disc); !h || l {
+		t.Fatalf("discarded revoke job held=%v live=%v", h, l)
+	}
+}
+
+// rc.6 end-all defense in depth: a grant whose beneficiary is disabled is
+// never provisioned (BLOCKED POLICY_DENIED before any provider write).
+func TestDisabledBeneficiaryNeverProvisioned(t *testing.T) {
+	e := jobstest.New(t, "")
+	w := e.Worker(jobstest.Fast)
+	g := e.Grant(e.ManageableEdge("disabled"), time.Hour)
+	if _, err := e.Pool.Exec(ctx, `UPDATE identities SET status = 'disabled' WHERE id = $1`, e.User); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Provision(ctx, g.ID); err != nil {
+		t.Fatal(err)
+	}
+	if s, r := e.State(g.ID); s != string(domain.GrantBlocked) || r != string(domain.ReasonPolicyDenied) {
+		t.Fatalf("grant %s/%s, want BLOCKED/POLICY_DENIED", s, r)
+	}
+	if n := e.Mock.Calls("Apply") + e.Mock.Calls("Inspect"); n != 0 {
+		t.Fatalf("%d provider calls for a disabled beneficiary", n)
+	}
+}
