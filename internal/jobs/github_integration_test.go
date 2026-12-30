@@ -654,3 +654,30 @@ func TestGitHubUnmappedBlocks(t *testing.T) {
 		t.Fatalf("writes %v", w)
 	}
 }
+
+// Force revoke overrides a protect tag but never the temp team's ownership
+// checks: a tagged repo whose temp team an administrator EXCLUDED is refused,
+// and the membership stays.
+func TestGitHubForceRevokeTaggedExcludedTempTeam(t *testing.T) {
+	x := newGH(t, "alice", ghCfg, nil)
+	edge := github.Edge{Kind: github.EdgeTempTeamMember, Org: x.org, Repo: x.repo, Permission: "write", User: x.alice}
+	g := x.GitHubGrant(edge.Key(), tempEnt("write"), time.Hour)
+	x.provision(g)
+	x.want(g, domain.GrantActive, "")
+	x.Rediscover(x.w)
+	var team int64
+	for id := range x.f.Snapshot().Teams {
+		team = id
+	}
+	x.Select(github.TeamKey(x.org, team), "EXCLUDED")
+	x.f.Mutate(func(s *ghfake.State) { s.Repos[x.repo].Props[jobstest.ProtectKey] = jobstest.ProtectValue })
+	n0 := x.f.WritesCount()
+	a := jobs.RevokeArgs{GrantID: g.ID, Op: jobs.RevokeForce, Force: true, Operator: &x.Admin, Reason: "incident"}
+	_ = x.w.RevokeJob(context.Background(), a)
+	if x.f.WritesCount() != n0 || x.f.Snapshot().Teams[team].Members[x.alice] == "" {
+		t.Fatal("force revoke removed a membership on an admin-excluded temp team behind a protect tag")
+	}
+	if s := x.Str(`SELECT state FROM grants WHERE id = $1`, g.ID); s == string(domain.GrantRevoked) {
+		t.Fatalf("grant %s, want held (refused)", s)
+	}
+}

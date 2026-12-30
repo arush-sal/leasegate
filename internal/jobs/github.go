@@ -300,11 +300,12 @@ func githubTempTeamDenied(ctx context.Context, q *db.Queries, e github.Edge, obs
 	switch {
 	case err != nil && !noRows(err):
 		return nil, err
-	case err == nil && ev.TagProtected:
-		return fmt.Errorf("%w: %q", guard.ErrProtectedTerraform, key), nil
 	case err == nil && ev.AdminSelection != nil && *ev.AdminSelection != "MANAGEABLE":
 		return fmt.Errorf("%w: %q is %s by an administrator", guard.ErrOwnershipUnknown, key, *ev.AdminSelection), nil
 	}
+	// The protect tag is reported only after every ownership check passed: force revoke may
+	// override a tag (ErrProtectedTerraform) but must never skip the exclusion or creator proof.
+	tagged := err == nil && ev.TagProtected
 	op, err := uuid.Parse(obs.Attributes[github.AttrTeamOperation])
 	if err != nil {
 		return fmt.Errorf("%w: temp team %s has no broker evidence", guard.ErrOwnershipUnknown, team), nil
@@ -315,6 +316,8 @@ func githubTempTeamDenied(ctx context.Context, q *db.Queries, e github.Edge, obs
 		return nil, err
 	case !ours:
 		return fmt.Errorf("%w: temp team %s is not the team operation %s created", guard.ErrOwnershipUnknown, team, op), nil
+	case tagged:
+		return fmt.Errorf("%w: %q", guard.ErrProtectedTerraform, key), nil
 	}
 	return nil, nil
 }
@@ -332,12 +335,21 @@ func githubFreshProtected(ctx context.Context, q *db.Queries, edgeKey string, ob
 		return fmt.Errorf("%w: org %q is not approved", guard.ErrOwnershipUnknown, github.OrgKey(e.Org)), nil
 	case err != nil:
 		return nil, err
-	case githubTagged(row, obs):
-		return fmt.Errorf("%w: repository of %q carries the protect tag at GitHub", guard.ErrProtectedTerraform, edgeKey), nil
-	case e.Kind == github.EdgeTempTeamMember && obs.Attributes[github.AttrTeamID] != "":
-		return githubTempTeamDenied(ctx, q, e, obs)
 	}
-	return nil, nil
+	// Ownership findings first, protect tags last (see githubTempTeamDenied).
+	var teamDenied error
+	if e.Kind == github.EdgeTempTeamMember && obs.Attributes[github.AttrTeamID] != "" {
+		if teamDenied, err = githubTempTeamDenied(ctx, q, e, obs); err != nil {
+			return nil, err
+		}
+		if teamDenied != nil && !errors.Is(teamDenied, guard.ErrProtectedTerraform) {
+			return teamDenied, nil
+		}
+	}
+	if githubTagged(row, obs) {
+		return fmt.Errorf("%w: repository of %q carries the protect tag at GitHub", guard.ErrProtectedTerraform, edgeKey), nil
+	}
+	return teamDenied, nil
 }
 
 // githubTeamLock serializes every broker write on one temp team (APPLY
