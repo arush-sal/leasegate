@@ -154,7 +154,7 @@ Y
 self_test
 [ "${1:-}" = --self-test ] && exit 0
 
-actionlint_bin() { command -v actionlint >/dev/null && echo actionlint || echo "go tool -modfile=tools/go.mod actionlint"; }
+actionlint_bin() { command -v actionlint >/dev/null && echo actionlint || echo "go tool -modfile=tools/actionlint/go.mod actionlint"; }
 $(actionlint_bin)
 command -v zizmor >/dev/null || { echo "zizmor not installed (pip/cargo install zizmor; CI pins 1.33.1)" >&2; exit 1; }
 # --min-severity medium: exit non-zero for any finding >= medium. Offline: no audits that call GitHub.
