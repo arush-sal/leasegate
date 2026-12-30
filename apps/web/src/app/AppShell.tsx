@@ -6,6 +6,7 @@ import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { ThemeToggle } from "@/components/ui/theme-toggle";
+import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { useMe, useRoles, useSession } from "./session";
 import { Logo } from "./Logo";
@@ -13,7 +14,7 @@ import { Logo } from "./Logo";
 type Item = { to: string; label: string; icon: LucideIcon; end?: boolean; badge?: number | string };
 
 function NavItem({ to, label, icon: Icon, end, badge, onNavigate }: Item & { onNavigate?: () => void }) {
-  return (
+  const link = (
     <NavLink
       to={to}
       end={end}
@@ -35,6 +36,8 @@ function NavItem({ to, label, icon: Icon, end, badge, onNavigate }: Item & { onN
       ) : null}
     </NavLink>
   );
+  // The mobile drawer (onNavigate) is a top-layer <dialog> that would hide a portalled tooltip.
+  return onNavigate ? link : <Tooltip content={label} side="right">{link}</Tooltip>;
 }
 
 // Pending-approval count for the nav badge: first page only ("25+" when more exist). Refreshed on navigation.
