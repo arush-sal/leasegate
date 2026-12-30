@@ -6,3 +6,8 @@
 id = "GHSA-8r27-mm5g-38ww"
 effectiveUntil = 2027-02-15T00:00:00Z
 reason = "Same blakesmith/ar module as GO-2026-6905 (DoS on negative archive-member size), re-published as a GHSA 2026-12; build-time tool dependency only (not in any LeaseGate artifact); no upstream fix (module has no newer version); same expiry as the approved GO-2026-6905 exception"
+
+[[IgnoredVulns]]
+id = "GHSA-fjhj-hvgg-j937"
+effectiveUntil = 2027-03-31T00:00:00Z
+reason = "Owner-approved 2026-12-30. OTLP retry-budget DoS; the fix is in the otlptracegrpc/otlptracehttp/otlpmetricgrpc exporters v1.48.0 (in use), OSV lists the parent otlptrace module with no fixed version. Pulled in only by the OPA CLI used at build/test time; not in any LeaseGate artifact. Remove once OSV lists a fixed version."
