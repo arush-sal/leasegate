@@ -434,28 +434,37 @@ func (s *server) endSessions(ctx context.Context, q *db.Queries, o op, p session
 	return len(ids), nil
 }
 
-// endRequests cancels every PENDING_APPROVAL request id made or would benefit from.
+// endRequests cancels every PENDING_APPROVAL request id made or would benefit
+// from. One approved meanwhile (re-checked under its lock) is left alone: its
+// grant, if id's, is ended by endGrants; another beneficiary's stays theirs.
 func (s *server) endRequests(ctx context.Context, q *db.Queries, o op, p session.Principal, id uuid.UUID, reason string,
 	decision uuid.UUID) (int, error) {
 	reqs, err := q.IdentityPendingRequests(ctx, id)
 	if err != nil {
 		return 0, err
 	}
+	n := 0
 	for _, req := range reqs {
-		if err := s.cancelRequestTx(ctx, q, o, p, req.ID, reason, decision); err != nil {
+		cur, err := q.GetRequestForUpdate(ctx, req.ID)
+		if err != nil {
 			return 0, err
 		}
+		if cur.Status != string(domain.RequestPendingApproval) {
+			continue
+		}
+		if err := s.cancelRequestTx(ctx, q, o, p, cur, reason, decision); err != nil {
+			return 0, err
+		}
+		n++
 	}
-	return len(reqs), nil
+	return n, nil
 }
 
-// cancelRequestTx cancels one request as the admin with its audit and notification.
-func (s *server) cancelRequestTx(ctx context.Context, q *db.Queries, o op, p session.Principal, id uuid.UUID, reason string,
+// cancelRequestTx cancels one request (locked by the caller) as the admin,
+// with its audit and notification.
+func (s *server) cancelRequestTx(ctx context.Context, q *db.Queries, o op, p session.Principal, cur db.Request, reason string,
 	decision uuid.UUID) error {
-	cur, err := q.GetRequestForUpdate(ctx, id)
-	if err != nil {
-		return err
-	}
+	id := cur.ID
 	upd, err := postgres.TransitionRequest(ctx, q, id, cur.Version, domain.EventCancel, domain.ActorAdmin,
 		postgres.RequestPatch{StatusReason: &reason})
 	if err != nil {
@@ -482,6 +491,11 @@ func (s *server) endGrants(ctx context.Context, tx pgx.Tx, q *db.Queries, o op, 
 		return err
 	}
 	for _, g := range grants {
+		// Request before grant, the order request cancellation takes (no deadlock).
+		req, err := q.GetRequestForUpdate(ctx, g.RequestID)
+		if err != nil {
+			return err
+		}
 		cur, err := q.GetGrantForUpdate(ctx, g.ID)
 		if err != nil {
 			return err
@@ -490,7 +504,7 @@ func (s *server) endGrants(ctx context.Context, tx pgx.Tx, q *db.Queries, o op, 
 		case st.Terminal():
 			continue
 		case st == domain.GrantPlanned || st == domain.GrantPreflight || st == domain.GrantBlocked:
-			if err := s.cancelGrantTx(ctx, q, o, p, cur, reason, decision); err != nil {
+			if err := s.cancelGrantTx(ctx, q, o, p, cur, req, reason, decision); err != nil {
 				return err
 			}
 			n.GrantsCancelled++
@@ -514,9 +528,9 @@ func (s *server) endGrants(ctx context.Context, tx pgx.Tx, q *db.Queries, o op, 
 	return nil
 }
 
-// cancelGrantTx cancels a grant nothing was written for (locked by the
-// caller), and its request when that is still APPROVED.
-func (s *server) cancelGrantTx(ctx context.Context, q *db.Queries, o op, p session.Principal, g db.Grant, reason string,
+// cancelGrantTx cancels a grant nothing was written for, and its request
+// when that is still APPROVED (both locked by the caller, request first).
+func (s *server) cancelGrantTx(ctx context.Context, q *db.Queries, o op, p session.Principal, g db.Grant, req db.Request, reason string,
 	decision uuid.UUID) error {
 	r := domain.ReasonAdminRevoked
 	upd, err := postgres.TransitionGrant(ctx, q, g.ID, g.Version, domain.EventCancel, domain.ActorAdmin, postgres.GrantPatch{Reason: &r})
@@ -531,11 +545,10 @@ func (s *server) cancelGrantTx(ctx context.Context, q *db.Queries, o op, p sessi
 	if err := emitGrant(ctx, q, upd); err != nil {
 		return err
 	}
-	req, err := q.GetRequest(ctx, g.RequestID)
-	if err != nil || req.Status != string(domain.RequestApproved) {
-		return err
+	if req.Status != string(domain.RequestApproved) {
+		return nil
 	}
-	return s.cancelRequestTx(ctx, q, o, p, req.ID, reason, decision)
+	return s.cancelRequestTx(ctx, q, o, p, req, reason, decision)
 }
 
 // enableIdentity is POST /admin/identities/{id}/enable: re-enable a disabled
