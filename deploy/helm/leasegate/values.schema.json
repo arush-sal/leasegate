@@ -868,6 +868,10 @@
           }
         }
       }
+    },
+    "global": {
+      "description": "Helm-injected global values when this chart is used as a dependency; not read by this chart.",
+      "type": "object"
     }
   }
 }

@@ -217,4 +217,6 @@ has "$(E "$dn" Deployment '^rel-api$')" LEASEGATE_DIRECTORY_MODE=none || bad "di
 has "$(E "$dn" Deployment '^rel-api$')" LEASEGATE_AUTH_REQUESTER_DOMAINS=example.com || bad "requesterDomains not rendered"
 grep -q REQUESTER_DOMAINS <<<"$(E "$(T)" Deployment '^rel-api$')" && bad "requesterDomains rendered by default"
 if T --set tuning.LEASEGATE_AUTH_REQUESTER_DOMAINS=x >/dev/null 2>&1; then bad "tuning may override LEASEGATE_AUTH_REQUESTER_DOMAINS"; fi
+# Usable as a Helm dependency: Helm injects `global` into every subchart's values.
+T --set global.imageRegistry=registry.example.com >/dev/null 2>&1 || bad "global values rejected (chart unusable as a subchart dependency)"
 exit $fail
