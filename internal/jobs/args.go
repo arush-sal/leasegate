@@ -15,7 +15,18 @@ const (
 	RevokeSurrender   = "surrender"
 	RevokeAdminRevoke = "admin_revoke"
 	RevokeRollback    = "rollback"
+	// RevokeForce is the admin force revoke (rc.6): RevokeArgs carries Force,
+	// the operator and the reason. Overrides are applied only by the worker,
+	// only to an edge it proves is LeaseGate's (Worker.Revoke).
+	RevokeForce = "force"
+	// RevokeRetry re-queues a held revocation after an admin cleared the hold;
+	// normal guard checks, nothing overridden.
+	RevokeRetry = "admin_retry"
 )
+
+// liveStates are the River states of a job that is still queued or running.
+var liveStates = []rivertype.JobState{rivertype.JobStateAvailable, rivertype.JobStatePending, rivertype.JobStateRunning,
+	rivertype.JobStateScheduled, rivertype.JobStateRetryable}
 
 // ProvisionArgs is the provision_grant job (priority 2, unique by grant).
 type ProvisionArgs struct {
@@ -32,17 +43,29 @@ func (ProvisionArgs) InsertOpts() river.InsertOpts {
 
 // RevokeArgs is the revoke_grant job (priority 1, River's highest), unique by
 // (grant_id, op) so duplicate events dedupe. Op is one of the Revoke* constants.
+// Force, Operator and Reason are set only with Op RevokeForce (an admin force
+// revoke) and take no part in uniqueness: a second force request while one is
+// queued is the same job.
 type RevokeArgs struct {
-	GrantID uuid.UUID `json:"grant_id" river:"unique"`
-	Op      string    `json:"op" river:"unique"`
+	GrantID  uuid.UUID  `json:"grant_id" river:"unique"`
+	Op       string     `json:"op" river:"unique"`
+	Force    bool       `json:"force,omitzero"`
+	Operator *uuid.UUID `json:"operator_id,omitzero"`
+	Reason   string     `json:"reason,omitzero"`
 }
 
 // Kind returns the River job kind.
 func (RevokeArgs) Kind() string { return "revoke_grant" }
 
-// InsertOpts sets priority 1 and uniqueness by args.
-func (RevokeArgs) InsertOpts() river.InsertOpts {
-	return river.InsertOpts{Priority: 1, UniqueOpts: river.UniqueOpts{ByArgs: true}}
+// InsertOpts sets priority 1 and uniqueness by args. Admin recovery jobs
+// (force, retry) are unique only while live, so a finished one never blocks
+// the next admin action.
+func (a RevokeArgs) InsertOpts() river.InsertOpts {
+	o := river.InsertOpts{Priority: 1, UniqueOpts: river.UniqueOpts{ByArgs: true}}
+	if a.Op == RevokeForce || a.Op == RevokeRetry {
+		o.UniqueOpts.ByState = liveStates
+	}
+	return o
 }
 
 // RecoverOperationArgs resumes an in-flight provider operation (readback first).
@@ -69,10 +92,7 @@ func (ReconcileArgs) Kind() string { return "reconcile" }
 // InsertOpts sets priority 1 and uniqueness only while a tick is pending
 // (River's default states include completed and would block later ticks).
 func (ReconcileArgs) InsertOpts() river.InsertOpts {
-	return river.InsertOpts{Priority: 1, UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: []rivertype.JobState{
-		rivertype.JobStateAvailable, rivertype.JobStatePending, rivertype.JobStateRunning,
-		rivertype.JobStateScheduled, rivertype.JobStateRetryable,
-	}}}
+	return river.InsertOpts{Priority: 1, UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: liveStates}}
 }
 
 // DiscoverArgs is the periodic discovery tick (discover_scope): every approved

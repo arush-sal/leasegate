@@ -3,11 +3,13 @@ package jobs_test
 import (
 	"context"
 	"encoding/json/v2"
+	"slices"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/rivertype"
 
 	"github.com/arush-sal/leasegate/internal/jobs"
 )
@@ -26,6 +28,9 @@ func TestArgsContract(t *testing.T) {
 	}{
 		{jobs.ProvisionArgs{GrantID: id}, "provision_grant", 2, `{"grant_id":"` + id.String() + `"}`},
 		{jobs.RevokeArgs{GrantID: id, Op: jobs.RevokeExpire}, "revoke_grant", 1, `{"grant_id":"` + id.String() + `","op":"expire"}`},
+		{jobs.RevokeArgs{GrantID: id, Op: jobs.RevokeForce, Force: true, Operator: &id, Reason: "incident"}, "revoke_grant", 1,
+			`{"grant_id":"` + id.String() + `","op":"force","force":true,"operator_id":"` + id.String() + `","reason":"incident"}`},
+		{jobs.RevokeArgs{GrantID: id, Op: jobs.RevokeRetry}, "revoke_grant", 1, `{"grant_id":"` + id.String() + `","op":"admin_retry"}`},
 		{jobs.RecoverOperationArgs{OperationID: id}, "recover_operation", 1, `{"operation_id":"` + id.String() + `"}`},
 		{jobs.ReconcileArgs{}, "reconcile", 1, `{}`},
 		{jobs.DiscoverArgs{}, "discover_scope", 3, `{}`},
@@ -43,6 +48,23 @@ func TestArgsContract(t *testing.T) {
 		if err != nil || string(b) != c.json {
 			t.Errorf("%T json %s %v, want %s", c.args, b, err, c.json)
 		}
+	}
+}
+
+// An admin recovery job (force, retry) dedupes only against a live job for
+// the grant: a finished one never blocks the next admin action. Ordinary
+// revoke jobs keep River's default (finished jobs dedupe too).
+func TestAdminRevokeJobsUniqueWhileLive(t *testing.T) {
+	id := uuid.New()
+	for _, op := range []string{jobs.RevokeForce, jobs.RevokeRetry} {
+		st := jobs.RevokeArgs{GrantID: id, Op: op}.InsertOpts().UniqueOpts.ByState
+		if len(st) == 0 || slices.Contains(st, rivertype.JobStateCompleted) || slices.Contains(st, rivertype.JobStateDiscarded) ||
+			slices.Contains(st, rivertype.JobStateCancelled) || !slices.Contains(st, rivertype.JobStateRunning) {
+			t.Errorf("%s unique states %v", op, st)
+		}
+	}
+	if st := (jobs.RevokeArgs{GrantID: id, Op: jobs.RevokeExpire}).InsertOpts().UniqueOpts.ByState; st != nil {
+		t.Errorf("expire unique states %v, want River's default", st)
 	}
 }
 
