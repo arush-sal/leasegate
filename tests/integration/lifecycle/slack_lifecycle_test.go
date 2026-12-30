@@ -62,7 +62,7 @@ func newChannelLifecycle(t *testing.T) *channelLifecycle {
 	cfg.Auth.ApproverGroups = []string{"platform-approvers@example.com"}
 	cfg.Auth.AuditorUsers = []string{"auditor@example.com"}
 	cfg.Slack.Enabled = true
-	cfg.Slack.SigningSecret = "slack-test-secret"
+	cfg.Slack.SigningSecret = "slack-test-secret" //nolint:gosec // G101: test-only signing secret
 	cfg.Slack.ReplayWindow = 5 * time.Minute
 	cfg.Jira.Enabled = true
 	cfg.Jira.WebhookSecret = "jira-test-secret"
