@@ -158,7 +158,12 @@ type Difference struct {
 // Provider is implemented by every adapter. Apply and Revoke must be
 // idempotent with readback: River is at-least-once (T-25).
 type Provider interface {
-	Discover(ctx context.Context, scope Scope) ([]Resource, error)
+	// Discover reads one chunk of a discovery pass over scope, starting at cursor ("" starts the pass), and
+	// returns the chunk's resources and the cursor of the next chunk ("" when the pass is complete). A chunk is
+	// bounded work (one provider listing page and its per-item reads) so the worker commits and checkpoints
+	// between chunks within its job timeout. Cursors are opaque and valid only for the same scope; an unusable
+	// cursor is ErrPermanent (the worker restarts the pass).
+	Discover(ctx context.Context, scope Scope, cursor string) (rs []Resource, next string, err error)
 	Inspect(ctx context.Context, target Target) (ObservedState, error)
 	Plan(ctx context.Context, req ApprovedRequest, observed ObservedState) (Plan, error)
 	Preflight(ctx context.Context, plan Plan) (Evidence, error)
@@ -172,6 +177,23 @@ type Provider interface {
 	// reads back (ObservedState.Invitation) before declaring it gone.
 	CancelInvitation(ctx context.Context, op Operation, invitationID string) (OperationResult, error)
 	Reconcile(ctx context.Context, scope Scope) ([]Difference, error)
+}
+
+// DiscoverAll reads a whole discovery pass, every chunk, in one call (CLI and tests; the worker checkpoints
+// per chunk instead).
+func DiscoverAll(ctx context.Context, p Provider, scope Scope) ([]Resource, error) {
+	var out []Resource
+	for cursor := ""; ; {
+		rs, next, err := p.Discover(ctx, scope, cursor)
+		if err != nil {
+			return out, err
+		}
+		out = append(out, rs...)
+		if next == "" {
+			return out, nil
+		}
+		cursor = next
+	}
 }
 
 // Registry maps provider kinds to adapters.

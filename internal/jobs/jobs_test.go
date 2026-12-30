@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/arush-sal/leasegate/internal/domain"
 	"github.com/arush-sal/leasegate/internal/guard"
 	"github.com/arush-sal/leasegate/internal/policy"
+	"github.com/arush-sal/leasegate/internal/storage/postgres"
 )
 
 func TestExpBackoffBounds(t *testing.T) {
@@ -133,5 +135,31 @@ func TestInviteTTLDefaultsTo24h(t *testing.T) {
 	}
 	if got := (&Worker{Options: Options{InviteTTL: time.Hour}}).inviteTTL(); got != time.Hour {
 		t.Fatalf("configured inviteTTL = %v, want 1h", got)
+	}
+}
+
+func TestDiscoveryBudget(t *testing.T) {
+	for _, c := range []struct {
+		o    Options
+		want time.Duration
+	}{
+		{Options{}, 40 * time.Second},
+		{Options{JobTimeout: time.Minute}, 40 * time.Second},
+		{Options{JobTimeout: 6 * time.Second}, 4 * time.Second},
+		{Options{JobTimeout: time.Minute, DiscoveryBudget: 10 * time.Second}, 10 * time.Second},
+	} {
+		if got := (&Worker{Options: c.o}).discoveryBudget(); got != c.want {
+			t.Errorf("%+v: budget %v, want %v", c.o, got, c.want)
+		}
+	}
+	pool, err := pgxpool.New(context.Background(), "postgres://nobody@127.0.0.1:1/none")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	w := &Worker{Store: &postgres.Store{Pool: pool}, Options: Options{JobTimeout: time.Minute, RescueAfter: 2 * time.Minute,
+		DiscoveryBudget: time.Minute}}
+	if _, err := w.NewClient(); err == nil {
+		t.Fatal("a discovery budget at the job timeout must be refused")
 	}
 }

@@ -34,6 +34,7 @@ rows by hand.
 - [Emergency revocation]({{< relref "emergency-revocation.md" >}})
 - [Drift review]({{< relref "drift-review.md" >}})
 - [Admin recovery: held revokes, force revoke, end all]({{< relref "admin-recovery.md" >}})
+- [Discovery status]({{< relref "discovery.md" >}})
 
 Commands below use an already configured operator environment. Run LeaseGate CLI checks with the target database and
 provider configuration; do not print configuration or credentials. SQL blocks are read-only and belong in an authenticated

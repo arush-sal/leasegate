@@ -23,7 +23,8 @@ import (
 // doctor checks the deployment and exits 1 on any failure: configuration
 // (which refuses production + mock), database, goose and River at head,
 // policy bundle loads with the build digest, database role (production must not
-// connect as a table owner), OIDC discovery, directory.
+// connect as a table owner), OIDC discovery, directory. Discovery status only
+// warns: a fresh install has not run discovery yet.
 func doctor(_ []string, stdout, _ io.Writer) int {
 	failed := false
 	report := func(name string, err error) {
@@ -63,6 +64,13 @@ func doctor(_ []string, stdout, _ io.Writer) int {
 			report("scopes", err)
 			if roots, cerr := db.New(st.Pool).SelectionConflictRoots(ctx); cerr == nil && len(roots) > 0 {
 				fmt.Fprintf(stdout, "WARN scopes: admin EXCLUDED selection blocks the scopes file's root_selection manageable on: %s (a human must resolve it)\n", strings.Join(roots, ", "))
+			}
+			warns, err = checkDiscovery(ctx, st.Pool)
+			for _, w := range warns {
+				fmt.Fprintf(stdout, "WARN discovery: %s\n", w)
+			}
+			if err != nil || len(warns) == 0 {
+				report("discovery", err)
 			}
 		}
 	}
@@ -198,4 +206,28 @@ func checkParentProtected(ctx context.Context, pool *pgxpool.Pool, production bo
 		return warns, fmt.Errorf("requestable scopes whose cluster carries the protect tag, so every grant is denied (pick a protect tag your IaC does not put on parent resources): %s", strings.Join(bad, ", "))
 	}
 	return warns, nil
+}
+
+// checkDiscovery warns for approved scopes whose last discovery chunk failed and for those without a completed
+// full discovery pass (their resources have no or stale evidence, so every grant on them fails closed).
+func checkDiscovery(ctx context.Context, pool *pgxpool.Pool) (warns []string, err error) {
+	rows, err := db.New(pool).ScopeDiscoveryStatus(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var never []string
+	for _, r := range rows {
+		key := r.Provider + "/" + r.ScopeKey
+		switch {
+		case r.LastError != nil:
+			at := ""
+			if r.LastErrorAt != nil {
+				at = " at " + r.LastErrorAt.UTC().Format(time.RFC3339)
+			}
+			warns = append(warns, fmt.Sprintf("%s: the last discovery chunk failed%s: %s", key, at, *r.LastError))
+		case r.LastPassCompletedAt == nil:
+			never = append(never, key+": never completed a full discovery pass (expected right after approval; grants in it fail closed until one does)")
+		}
+	}
+	return append(warns, never...), nil
 }

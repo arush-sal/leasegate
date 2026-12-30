@@ -77,6 +77,28 @@ func New(t testing.TB, mockPath string) *Env {
 	return e
 }
 
+// MockScope approves another mock scope (protect tag ProtectKey=ProtectValue) and returns its id.
+func (e *Env) MockScope(key string) uuid.UUID {
+	e.T.Helper()
+	if _, err := e.Pool.Exec(context.Background(), `INSERT INTO approved_provider_scopes (provider, scope_key, status, approved_by,
+		approved_at, protect_tag_key, protect_tag_value) VALUES ('mock', $1, 'approved', $2, now(), $3, $4)`, key, e.Admin,
+		ProtectKey, ProtectValue); err != nil {
+		e.T.Fatal(err)
+	}
+	return e.ScopeID(key)
+}
+
+// ScopeID returns the id of the mock scope key.
+func (e *Env) ScopeID(key string) uuid.UUID {
+	e.T.Helper()
+	var id uuid.UUID
+	if err := e.Pool.QueryRow(context.Background(), `SELECT id FROM approved_provider_scopes WHERE provider = 'mock' AND scope_key = $1`,
+		key).Scan(&id); err != nil {
+		e.T.Fatal(err)
+	}
+	return id
+}
+
 // Attach opens an Env on an existing, already seeded database (a helper
 // subprocess sharing the parent test's database and mock file).
 func Attach(t testing.TB, dsn, mockPath string) *Env {

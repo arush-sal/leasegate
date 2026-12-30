@@ -46,8 +46,8 @@ func TestUpDownUpPerStep(t *testing.T) {
 		t.Fatal(err)
 	}
 	sources := p.ListSources()
-	if len(sources) != 17 {
-		t.Fatalf("got %d migrations, want 17", len(sources))
+	if len(sources) != 18 {
+		t.Fatalf("got %d migrations, want 18", len(sources))
 	}
 	for _, s := range sources {
 		before := userTables(t, pool)

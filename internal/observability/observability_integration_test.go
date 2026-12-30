@@ -140,7 +140,7 @@ func TestDBCollectorFailsVisiblyWhenDBDown(t *testing.T) {
 func TestReadinessChecks(t *testing.T) {
 	ctx := context.Background()
 	pool := pgtest.Migrated(t)
-	latest := int64(17)
+	latest := int64(18)
 	if err := observability.DBCheck(pool)(ctx); err != nil {
 		t.Error(err)
 	}
@@ -193,3 +193,54 @@ func TestParentProtectedGauge(t *testing.T) {
 		t.Fatalf("%v", got)
 	}
 }
+
+func TestDiscoveryGauges(t *testing.T) {
+	pool := pgtest.Migrated(t)
+	mustExec(t, pool, `INSERT INTO identities (issuer, subject, connector_id, email) VALUES ('i','s','c','a@example.com')`)
+	done := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	for name, c := range map[string]struct {
+		row       bool
+		completed *time.Time
+		err       *string
+	}{"never": {}, "touched": {row: true}, "ok": {row: true, completed: &done}, "failing": {row: true, completed: &done, err: ptr("boom")}} {
+		mustExec(t, pool, `INSERT INTO approved_provider_scopes (provider, scope_key, status, approved_by, approved_at, protect_tag_key, protect_tag_value)
+			VALUES ('mock', $1, 'approved', (SELECT id FROM identities LIMIT 1), now(), 'k', 'v')`, name)
+		if c.row {
+			mustExec(t, pool, `INSERT INTO scope_discovery (scope_id, last_pass_completed_at, last_error, last_error_at)
+				SELECT id, $2, $3::text, CASE WHEN $3::text IS NOT NULL THEN now() END FROM approved_provider_scopes WHERE scope_key = $1`, name, c.completed, c.err)
+		}
+	}
+	mustExec(t, pool, `INSERT INTO approved_provider_scopes (provider, scope_key) VALUES ('github', 'pending-org')`) // not approved: no series
+	reg := prometheus.NewPedanticRegistry()
+	observability.RegisterDiscoveryCollector(reg, pool)
+	fams, err := reg.Gather()
+	if err != nil || len(fams) != 2 {
+		t.Fatalf("%v %d", err, len(fams))
+	}
+	got := map[string]float64{}
+	for _, f := range fams {
+		for _, m := range f.GetMetric() {
+			l := map[string]string{}
+			for _, p := range m.GetLabel() {
+				l[p.GetName()] = p.GetValue()
+			}
+			if l["provider"] != "mock" {
+				t.Fatalf("labels %v", l)
+			}
+			got[f.GetName()[len("leasegate_scope_discovery_"):]+"/"+l["scope"]] = m.GetGauge().GetValue()
+		}
+	}
+	ts := float64(done.Unix())
+	want := map[string]float64{"last_success_timestamp_seconds/never": 0, "last_success_timestamp_seconds/touched": 0,
+		"last_success_timestamp_seconds/ok": ts, "last_success_timestamp_seconds/failing": ts,
+		"failing/never": 0, "failing/touched": 0, "failing/ok": 0, "failing/failing": 1}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("got %v\nwant %v", got, want)
+	}
+	pool.Close()
+	if _, err := reg.Gather(); err == nil {
+		t.Error("scrape with DB down must error, not report zeros")
+	}
+}
+
+func ptr[T any](v T) *T { return &v }

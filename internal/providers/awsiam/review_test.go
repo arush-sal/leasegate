@@ -56,7 +56,7 @@ func reviewFromDiscovery(t *testing.T, rs []providers.Resource, edge string, ent
 func TestReviewSameEvidenceSameDigest(t *testing.T) {
 	ctx := context.Background()
 	x := newFixture(t)
-	rs, err := x.p.Discover(ctx, providers.Scope{Provider: domain.ProviderAWS, ScopeKey: acct})
+	rs, err := providers.DiscoverAll(ctx, x.p, providers.Scope{Provider: domain.ProviderAWS, ScopeKey: acct})
 	if err != nil {
 		t.Fatal(err)
 	}

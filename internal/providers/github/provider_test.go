@@ -536,7 +536,7 @@ func TestDiscover(t *testing.T) {
 	tempOp := x.op(github.Edge{Kind: github.EdgeTempTeamMember, Org: x.org, Repo: x.repo, Permission: "triage", User: x.alice},
 		tempEnt("triage"))
 	must(x.p.Apply(ctx(), tempOp))
-	rs := must(x.p.Discover(ctx(), providers.Scope{Provider: domain.ProviderGitHub, ScopeKey: github.OrgKey(x.org)}))
+	rs := must(providers.DiscoverAll(ctx(), x.p, providers.Scope{Provider: domain.ProviderGitHub, ScopeKey: github.OrgKey(x.org)}))
 	by := map[string]providers.Resource{}
 	for _, r := range rs {
 		by[r.Key] = r
@@ -579,5 +579,75 @@ func TestDiscover(t *testing.T) {
 			r.Metadata[github.MetaBrokerCreated] != "true" {
 			t.Fatalf("temp team not marked broker: %+v", r)
 		}
+	}
+}
+
+// counting counts the per-item reads and listings of each discovery chunk.
+type counting struct {
+	github.API
+	calls map[string]int
+}
+
+func (c *counting) Repos(ctx context.Context, org int64) ([]github.Repo, error) {
+	c.calls["Repos"]++
+	return c.API.Repos(ctx, org)
+}
+
+func (c *counting) Teams(ctx context.Context, org int64) ([]github.Team, error) {
+	c.calls["Teams"]++
+	return c.API.Teams(ctx, org)
+}
+
+func (c *counting) Collaborators(ctx context.Context, org, repo int64) ([]github.Collaborator, error) {
+	c.calls["Collaborators"]++
+	return c.API.Collaborators(ctx, org, repo)
+}
+
+func (c *counting) TeamMembers(ctx context.Context, org, team int64) ([]int64, error) {
+	c.calls["TeamMembers"]++
+	return c.API.TeamMembers(ctx, org, team)
+}
+
+// A large org is discovered in chunks of at most DiscoverPageSize repositories or teams; the cursor resumes
+// on a fresh adapter and the chunks add up to the whole org.
+func TestDiscoverPages(t *testing.T) {
+	x := newEnv(t)
+	const n = 2*github.DiscoverPageSize + 3
+	for i := range n - 1 { // newEnv added one repository
+		x.f.AddRepo(x.org, fmt.Sprintf("r%02d", i), nil, nil)
+	}
+	for i := range n {
+		x.f.AddTeam(x.org, fmt.Sprintf("t%02d", i), 0)
+	}
+	scope := providers.Scope{Provider: domain.ProviderGitHub, ScopeKey: github.OrgKey(x.org)}
+	seen := map[string]bool{}
+	cursor, chunks := "", 0
+	for {
+		c := &counting{API: x.c, calls: map[string]int{}}
+		rs, next, err := github.New(c).Discover(ctx(), scope, cursor)
+		if err != nil {
+			t.Fatalf("chunk %d: %v", chunks, err)
+		}
+		for _, r := range rs {
+			if seen[r.Key] {
+				t.Fatalf("chunk %d repeats %s", chunks, r.Key)
+			}
+			seen[r.Key] = true
+		}
+		if c.calls["Repos"]+c.calls["Teams"] != 1 || c.calls["Collaborators"] > github.DiscoverPageSize ||
+			c.calls["TeamMembers"] > github.DiscoverPageSize || (c.calls["Collaborators"] > 0) == (c.calls["TeamMembers"] > 0) {
+			t.Fatalf("chunk %d calls %v", chunks, c.calls)
+		}
+		chunks++
+		if next == "" {
+			break
+		}
+		cursor = next
+	}
+	if want := 1 + 2*n; len(seen) != want || chunks != 6 || !seen[github.OrgKey(x.org)] {
+		t.Fatalf("%d resources over %d chunks, want %d over 6", len(seen), chunks, want)
+	}
+	if _, _, err := x.p.Discover(ctx(), scope, "{"); !errors.Is(err, providers.ErrPermanent) {
+		t.Fatalf("bad cursor: %v, want permanent", err)
 	}
 }

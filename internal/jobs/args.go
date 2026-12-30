@@ -95,8 +95,8 @@ func (ReconcileArgs) InsertOpts() river.InsertOpts {
 	return river.InsertOpts{Priority: 1, UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: liveStates}}
 }
 
-// DiscoverArgs is the periodic discovery tick (discover_scope): every approved
-// scope is discovered and its tag observations refreshed (ADR-0012).
+// DiscoverArgs is the periodic discovery tick (discover_scope): it records GitHub
+// App installations and enqueues one DiscoverScopeArgs job per approved scope.
 type DiscoverArgs struct{}
 
 // Kind returns the River job kind.
@@ -104,6 +104,22 @@ func (DiscoverArgs) Kind() string { return "discover_scope" }
 
 // InsertOpts sets priority 3 and uniqueness only while a tick is pending.
 func (DiscoverArgs) InsertOpts() river.InsertOpts {
+	return river.InsertOpts{Priority: 3, UniqueOpts: ReconcileArgs{}.InsertOpts().UniqueOpts}
+}
+
+// DiscoverScopeArgs is one approved scope's discovery (discover_one_scope): the
+// next chunks of its current pass (ADR-0012), checkpointed, snoozed at the
+// discovery budget until the pass completes. Unique by scope while queued or
+// running, so a slow scope never piles up and scopes fail independently.
+type DiscoverScopeArgs struct {
+	ScopeID uuid.UUID `json:"scope_id" river:"unique"`
+}
+
+// Kind returns the River job kind.
+func (DiscoverScopeArgs) Kind() string { return "discover_one_scope" }
+
+// InsertOpts sets priority 3 and uniqueness by scope only while a job is pending.
+func (DiscoverScopeArgs) InsertOpts() river.InsertOpts {
 	return river.InsertOpts{Priority: 3, UniqueOpts: ReconcileArgs{}.InsertOpts().UniqueOpts}
 }
 

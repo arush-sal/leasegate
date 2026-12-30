@@ -3,6 +3,7 @@ package mock_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -129,9 +130,48 @@ func TestFileStateSharedAcrossInstances(t *testing.T) {
 	if b.Calls("Apply") != 1 {
 		t.Fatalf("apply count %d, want 1 across instances", b.Calls("Apply"))
 	}
-	rs, err := b.Discover(ctx, providers.Scope{Provider: domain.ProviderMock, ScopeKey: "s"})
-	if err != nil || len(rs) != 1 || rs[0].Tags["t"] != "v" {
-		t.Fatalf("discover %v %v", rs, err)
+	rs, next, err := b.Discover(ctx, providers.Scope{Provider: domain.ProviderMock, ScopeKey: "s"}, "")
+	if err != nil || next != "" || len(rs) != 1 || rs[0].Tags["t"] != "v" {
+		t.Fatalf("discover %v %q %v", rs, next, err)
+	}
+}
+
+// PageSize splits a scope's resources into chunks; the cursor resumes on another instance.
+func TestDiscoverPages(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "mock.json")
+	a := mock.New(path)
+	a.PageSize = 2
+	for i := range 5 {
+		a.AddResource("s", providers.Resource{Key: fmt.Sprintf("mock/s/r%d", i), Kind: "resource"})
+	}
+	scope := providers.Scope{Provider: domain.ProviderMock, ScopeKey: "s"}
+	var keys []string
+	cursor, chunks := "", 0
+	for {
+		rs, next, err := a.Discover(ctx, scope, cursor)
+		if err != nil || len(rs) > 2 {
+			t.Fatalf("chunk %d: %d resources, %v", chunks, len(rs), err)
+		}
+		for _, r := range rs {
+			keys = append(keys, r.Key)
+		}
+		chunks++
+		if next == "" {
+			break
+		}
+		cursor = next
+		a = mock.New(path) // a fresh instance resumes from the cursor
+		a.PageSize = 2
+	}
+	if chunks != 3 || len(keys) != 5 || keys[4] != "mock/s/r4" {
+		t.Fatalf("%d chunks, keys %v", chunks, keys)
+	}
+	if all, err := providers.DiscoverAll(ctx, mock.New(path), scope); err != nil || len(all) != 5 {
+		t.Fatalf("DiscoverAll %d %v", len(all), err)
+	}
+	if _, _, err := a.Discover(ctx, scope, "x"); !errors.Is(err, providers.ErrPermanent) {
+		t.Fatalf("bad cursor: %v, want permanent", err)
 	}
 }
 

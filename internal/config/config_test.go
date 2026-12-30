@@ -41,6 +41,7 @@ func TestDefaults(t *testing.T) {
 		{"Grace", c.Jobs.Grace, 5 * time.Minute},
 		{"OverdueEvery", c.Jobs.OverdueEvery, 30 * time.Second},
 		{"JobTimeout", c.Jobs.JobTimeout, time.Minute},
+		{"DiscoveryBudget", c.Jobs.DiscoveryBudget, time.Duration(0)}, // the worker derives 2/3 of JobTimeout
 		{"InviteTTL", c.Jobs.InviteTTL, 24 * time.Hour},
 		{"RescueAfter", c.Jobs.RescueAfter, 2 * time.Minute},
 		{"DiscardedRetention", c.Jobs.DiscardedRetention, 30 * 24 * time.Hour},
@@ -134,6 +135,7 @@ func TestRejects(t *testing.T) {
 		"relative public url":   {map[string]string{"LEASEGATE_PUBLIC_URL": "/x"}, "LEASEGATE_PUBLIC_URL"},
 		"evidence ttl > 24h":    {map[string]string{"LEASEGATE_GUARD_EVIDENCE_TTL": "25h"}, "LEASEGATE_GUARD_EVIDENCE_TTL"},
 		"job timeout >= rescue": {map[string]string{"LEASEGATE_JOBS_JOB_TIMEOUT": "2m"}, "LEASEGATE_JOBS_JOB_TIMEOUT"},
+		"budget >= job timeout": {map[string]string{"LEASEGATE_JOBS_DISCOVERY_BUDGET": "1m"}, "LEASEGATE_JOBS_DISCOVERY_BUDGET"},
 		"shutdown timeout zero": {map[string]string{"LEASEGATE_SHUTDOWN_TIMEOUT": "0s"}, "LEASEGATE_SHUTDOWN_TIMEOUT"},
 		"invite ttl zero":       {map[string]string{"LEASEGATE_JOBS_INVITE_TTL": "0s"}, "LEASEGATE_JOBS_INVITE_TTL"},
 		"invite ttl > 30d":      {map[string]string{"LEASEGATE_JOBS_INVITE_TTL": "721h"}, "LEASEGATE_JOBS_INVITE_TTL"},

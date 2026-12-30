@@ -101,3 +101,32 @@ func TestCheckParentProtected(t *testing.T) {
 		t.Fatalf("non-production: %v %v", w, err)
 	}
 }
+
+// Doctor warns (never fails: a fresh install has not discovered yet) for approved scopes without a full
+// discovery pass and for scopes whose last discovery chunk failed.
+func TestCheckDiscovery(t *testing.T) {
+	pool := pgtest.Migrated(t)
+	ctx := context.Background()
+	exec := func(q string, a ...any) {
+		if _, err := pool.Exec(ctx, q, a...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if w, err := checkDiscovery(ctx, pool); err != nil || len(w) != 0 {
+		t.Fatalf("nothing registered: %v %v", w, err)
+	}
+	exec(`INSERT INTO identities (issuer, subject, connector_id, email) VALUES ('i','s','c','a@example.com')`)
+	for _, key := range []string{"fresh", "done", "broken"} {
+		exec(`INSERT INTO approved_provider_scopes (provider, scope_key, status, approved_by, approved_at, protect_tag_key, protect_tag_value)
+			VALUES ('mock', $1, 'approved', (SELECT id FROM identities LIMIT 1), now(), 'k', 'v')`, key)
+	}
+	exec(`INSERT INTO approved_provider_scopes (provider, scope_key) VALUES ('github', 'pending-org')`) // not approved: ignored
+	exec(`INSERT INTO scope_discovery (scope_id, last_pass_completed_at) SELECT id, now() FROM approved_provider_scopes WHERE scope_key = 'done'`)
+	exec(`INSERT INTO scope_discovery (scope_id, last_pass_completed_at, last_error, last_error_at)
+		SELECT id, now() - interval '3 hours', 'access denied', now() FROM approved_provider_scopes WHERE scope_key = 'broken'`)
+	w, err := checkDiscovery(ctx, pool)
+	if err != nil || len(w) != 2 || !strings.Contains(w[0], "mock/broken") || !strings.Contains(w[0], "access denied") ||
+		!strings.Contains(w[1], "mock/fresh") || !strings.Contains(w[1], "never completed") {
+		t.Fatalf("warnings %q %v", w, err)
+	}
+}

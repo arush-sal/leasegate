@@ -94,3 +94,38 @@ tests:
           - exp_labels: {severity: warning}
             exp_annotations: {summary: "2 approved scope(s) not inspected by the drift scan: enable their provider adapters.", runbook: docs/content/docs/runbooks/drift-review.md}
       - {eval_time: 26m, alertname: LeaseGateReconcileScopesSkipped, exp_alerts: []}
+  - name: scope discovery never completed, stale or failing
+    interval: 1m
+    input_series:
+      # Values are unix seconds of the last completed pass (0: none); the test clock starts at 0.
+      - {series: 'leasegate_scope_discovery_last_success_timestamp_seconds{pod="worker",provider="aws",scope="never"}', values: '0x200'}
+      - {series: 'leasegate_scope_discovery_last_success_timestamp_seconds{pod="worker",provider="aws",scope="stale"}', values: '60x200'}
+      - {series: 'leasegate_scope_discovery_last_success_timestamp_seconds{pod="worker",provider="aws",scope="fresh"}', values: '60+60x200'}
+      - {series: 'leasegate_scope_discovery_failing{pod="worker",provider="eks",scope="c1"}', values: '0 1x40 0x10'}
+      - {series: 'leasegate_scope_discovery_failing{pod="worker",provider="eks",scope="c2"}', values: '0x60'}
+    alert_rule_test:
+      - {eval_time: 119m, alertname: LeaseGateScopeNeverDiscovered, exp_alerts: []}
+      - eval_time: 121m
+        alertname: LeaseGateScopeNeverDiscovered
+        exp_alerts:
+          - exp_labels: {severity: warning, provider: aws, scope: never}
+            exp_annotations:
+              summary: "Scope aws/never has not completed a discovery pass for 2h."
+              runbook: docs/content/docs/runbooks/discovery.md
+      - {eval_time: 125m, alertname: LeaseGateScopeDiscoveryStale, exp_alerts: []}
+      - eval_time: 130m
+        alertname: LeaseGateScopeDiscoveryStale
+        exp_alerts:
+          - exp_labels: {severity: warning, provider: aws, scope: stale}
+            exp_annotations:
+              summary: "Scope aws/stale last completed a discovery pass 2h 9m 0s ago."
+              runbook: docs/content/docs/runbooks/discovery.md
+      - {eval_time: 29m, alertname: LeaseGateScopeDiscoveryFailing, exp_alerts: []}
+      - eval_time: 35m
+        alertname: LeaseGateScopeDiscoveryFailing
+        exp_alerts:
+          - exp_labels: {severity: warning, provider: eks, scope: c1}
+            exp_annotations:
+              summary: "Discovery of scope eks/c1 has been failing for 30m."
+              runbook: docs/content/docs/runbooks/discovery.md
+      - {eval_time: 45m, alertname: LeaseGateScopeDiscoveryFailing, exp_alerts: []}
