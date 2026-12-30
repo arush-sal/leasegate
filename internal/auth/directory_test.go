@@ -62,3 +62,16 @@ func TestGoogleModeNeedsCredentials(t *testing.T) {
 		t.Error("google mode without credentials accepted")
 	}
 }
+
+// Mode none needs no credentials (also in production) and never confirms a membership.
+func TestNoneModeNeverConfirms(t *testing.T) {
+	var cfg config.Config
+	cfg.Directory.Mode, cfg.Env = "none", "production"
+	gv, err := NewGroupVerifier(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := gv.IsMember(context.Background(), "admins@example.com", "alice@example.com"); ok || err == nil {
+		t.Fatalf("none verifier answered %v, %v; want false with an error", ok, err)
+	}
+}

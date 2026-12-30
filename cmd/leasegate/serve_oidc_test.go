@@ -27,3 +27,11 @@ func TestAuthConfigModes(t *testing.T) {
 		t.Fatalf("several domains: no single hd hint, got %q", oc.HostedDomainHint)
 	}
 }
+
+func TestAuthConfigRequesterDomains(t *testing.T) {
+	var cfg config.Config
+	cfg.Auth.RequesterDomains = []string{"example.com"}
+	if _, pc := authConfig(cfg); !slices.Equal(pc.RequesterDomains, []string{"example.com"}) {
+		t.Fatalf("requester domains not wired: %+v", pc.RequesterDomains)
+	}
+}

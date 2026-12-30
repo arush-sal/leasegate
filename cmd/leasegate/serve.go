@@ -176,7 +176,7 @@ func authConfig(cfg config.Config) (oidc.Config, authpolicy.Config) {
 		}
 	}
 	return oc, authpolicy.Config{AllowedDomains: a.AllowedDomains, AllowedConnectors: a.AllowedConnectors, GoogleDirect: google, RequireHD: cfg.OIDC.RequireHostedDomain,
-		AllowAnyDomainUser: a.AllowAnyDomainUser, AllowedUsers: a.AllowedUsers, AllowedGroups: a.AllowedGroups,
+		AllowAnyDomainUser: a.AllowAnyDomainUser, RequesterDomains: a.RequesterDomains, AllowedUsers: a.AllowedUsers, AllowedGroups: a.AllowedGroups,
 		AdminUsers: a.AdminUsers, AdminGroups: a.AdminGroups, ApproverUsers: a.ApproverUsers, ApproverGroups: a.ApproverGroups,
 		AuditorUsers: a.AuditorUsers, AuditorGroups: a.AuditorGroups, SelfApproveUsers: a.SelfApproveUsers,
 		CacheTTL: a.GroupCacheTTL, StaleGrace: a.GroupStaleGrace}

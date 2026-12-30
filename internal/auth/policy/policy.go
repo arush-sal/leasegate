@@ -67,18 +67,23 @@ type Config struct {
 	// empty, lets any verified account in AllowedDomains log in as requester.
 	// Default false: empty allowlists deny all (fail closed, ID-001).
 	AllowAnyDomainUser bool
-	AllowedUsers       []string // requester login by email
-	AllowedGroups      []string // requester login by verified group
-	AdminUsers         []string
-	AdminGroups        []string
-	ApproverUsers      []string
-	ApproverGroups     []string
-	AuditorUsers       []string
-	AuditorGroups      []string
-	SelfApproveUsers   []string      // self_approver by email only; never grants login by itself
-	CacheTTL           time.Duration // default 60s
-	StaleGrace         time.Duration // requester-only stale fallback; default 0 = none
-	Now                func() time.Time
+	// RequesterDomains (a subset of AllowedDomains) lets any account whose
+	// signed hd claim is listed log in as requester, in addition to the exact
+	// user and group allowlists. Never matched on the email suffix: a token
+	// without hd never qualifies. Empty: no domain-wide requester login.
+	RequesterDomains []string
+	AllowedUsers     []string // requester login by email
+	AllowedGroups    []string // requester login by verified group
+	AdminUsers       []string
+	AdminGroups      []string
+	ApproverUsers    []string
+	ApproverGroups   []string
+	AuditorUsers     []string
+	AuditorGroups    []string
+	SelfApproveUsers []string      // self_approver by email only; never grants login by itself
+	CacheTTL         time.Duration // default 60s
+	StaleGrace       time.Duration // requester-only stale fallback; default 0 = none
+	Now              func() time.Time
 }
 
 // Decision is the outcome of evaluating an identity against the policy.
@@ -122,7 +127,7 @@ type entry struct {
 func New(cfg Config, gv GroupVerifier) *Policy {
 	for _, l := range []*[]string{&cfg.AllowedDomains, &cfg.AllowedUsers, &cfg.AllowedGroups,
 		&cfg.AdminUsers, &cfg.AdminGroups, &cfg.ApproverUsers, &cfg.ApproverGroups, &cfg.AuditorUsers, &cfg.AuditorGroups,
-		&cfg.SelfApproveUsers} {
+		&cfg.SelfApproveUsers, &cfg.RequesterDomains} {
 		n := make([]string, len(*l))
 		for i, x := range *l {
 			n[i] = strings.ToLower(strings.TrimSpace(x))
@@ -179,6 +184,8 @@ func (p *Policy) Evaluate(ctx context.Context, id *oidc.Identity) Decision {
 		d.Allowed, d.Requester, d.Reason = true, true, "user allowlist"
 	case p.anyGroup(ctx, p.cfg.AllowedGroups, email, true, v):
 		d.Allowed, d.Requester, d.Reason = true, true, "requester group"
+	case hd != "" && slices.Contains(p.cfg.RequesterDomains, hd):
+		d.Allowed, d.Requester, d.Reason = true, true, "requester domain (hd)"
 	case len(p.cfg.AllowedUsers) == 0 && len(p.cfg.AllowedGroups) == 0 && p.cfg.AllowAnyDomainUser:
 		d.Allowed, d.Requester, d.Reason = true, true, "domain-only mode (AllowAnyDomainUser)"
 	default:

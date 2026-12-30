@@ -18,7 +18,8 @@ import (
 
 // Overlay is the operator's policy data (LEASEGATE_POLICY_DATA_FILE, chart
 // policy.data), merged at load into data.data.limits. Approver lists hold
-// "group:<email>" or "user:<google_sub>" entries. required_approvers is the
+// "group:<email>", "user:<email>" (matched against the verified login email)
+// or "user:<google_sub>" entries; emails must be lowercase. required_approvers is the
 // most specific non-empty list (REPLACE): catalog item > scope > provider >
 // global ApproverGroups.
 type Overlay struct {
@@ -98,10 +99,10 @@ func validApprovers(where string, list []string) error {
 	for _, a := range list {
 		kind, id, ok := strings.Cut(a, ":")
 		if !ok || (kind != "group" && kind != "user") || id == "" || strings.ContainsAny(id, " \t\r\n") {
-			return fmt.Errorf("policy data: %s: %q must be group:<email> or user:<google_sub>", where, a)
+			return fmt.Errorf("policy data: %s: %q must be group:<email>, user:<email> or user:<google_sub>", where, a)
 		}
-		if kind == "group" && id != strings.ToLower(id) {
-			return fmt.Errorf("policy data: %s: %q must be lowercase (groups are matched lowercased)", where, a)
+		if (kind == "group" || strings.Contains(id, "@")) && id != strings.ToLower(id) {
+			return fmt.Errorf("policy data: %s: %q must be lowercase (emails and groups are matched lowercased)", where, a)
 		}
 		if seen[a] {
 			return fmt.Errorf("policy data: %s: duplicate %q", where, a)
@@ -168,6 +169,22 @@ func anyList(s []string) []any {
 // Groups lists every group the overlay names (without "group:", lowercased,
 // sorted, deduplicated).
 func (o Overlay) Groups() []string {
+	return o.principals(func(a string) (string, bool) { return strings.CutPrefix(a, "group:") })
+}
+
+// EmailUsers lists every "user:<email>" principal (without "user:", sorted,
+// deduplicated); "user:<google_sub>" entries are not emails and are skipped.
+func (o Overlay) EmailUsers() []string {
+	return o.principals(func(a string) (string, bool) {
+		u, ok := strings.CutPrefix(a, "user:")
+		return u, ok && strings.Contains(u, "@")
+	})
+}
+
+// HasGroups reports whether any approver rule names a group.
+func (o Overlay) HasGroups() bool { return len(o.Groups()) > 0 }
+
+func (o Overlay) principals(pick func(string) (string, bool)) []string {
 	lists := [][]string{o.ApproverGroups}
 	for _, rules := range []map[string][]string{o.ApproverGroupsByProvider, o.ApproverGroupsByScope, o.ApproverGroupsByCatalog} {
 		for _, l := range rules {
@@ -177,8 +194,8 @@ func (o Overlay) Groups() []string {
 	var out []string
 	for _, l := range lists {
 		for _, a := range l {
-			if g, ok := strings.CutPrefix(a, "group:"); ok {
-				out = append(out, strings.ToLower(g))
+			if v, ok := pick(a); ok {
+				out = append(out, strings.ToLower(v))
 			}
 		}
 	}
@@ -198,6 +215,23 @@ func UnconfiguredGroups(o Overlay, configured []string) []string {
 	for _, g := range o.Groups() {
 		if !known[g] {
 			out = append(out, g)
+		}
+	}
+	return out
+}
+
+// UnconfiguredUsers lists the overlay's "user:<email>" approvers missing from
+// configured (LEASEGATE_AUTH_APPROVER_USERS and _ADMIN_USERS): without the
+// approver role they can never approve.
+func UnconfiguredUsers(o Overlay, configured []string) []string {
+	known := map[string]bool{}
+	for _, u := range configured {
+		known[strings.ToLower(strings.TrimSpace(u))] = true
+	}
+	var out []string
+	for _, u := range o.EmailUsers() {
+		if !known[u] {
+			out = append(out, u)
 		}
 	}
 	return out

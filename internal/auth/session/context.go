@@ -5,6 +5,7 @@ package session
 import (
 	"context"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -44,5 +45,5 @@ func (p Principal) Actor() policy.Actor {
 	for i, r := range p.Roles {
 		roles[i] = string(r)
 	}
-	return policy.Actor{GoogleSub: p.Subject, Roles: roles, Groups: p.Groups, GroupsVerifiedAt: p.GroupsVerifiedAt}
+	return policy.Actor{GoogleSub: p.Subject, Email: strings.ToLower(p.Email), Roles: roles, Groups: p.Groups, GroupsVerifiedAt: p.GroupsVerifiedAt}
 }

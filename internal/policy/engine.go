@@ -94,6 +94,7 @@ type EmergencyContext struct {
 // Actor is the authenticated session principal.
 type Actor struct {
 	GoogleSub        string    `json:"google_sub"`
+	Email            string    `json:"email,omitempty"` // verified login email, lowercased ("user:<email>" approvers)
 	Roles            []string  `json:"roles"`
 	Groups           []string  `json:"groups"` // "group:<email>", directory-verified
 	GroupsVerifiedAt time.Time `json:"groups_verified_at"`
