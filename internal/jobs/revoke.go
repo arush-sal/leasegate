@@ -318,10 +318,22 @@ func (w *Worker) holdGuard(ctx context.Context, g db.Grant, gerr error) error {
 func (w *Worker) revokeUnowned(ctx context.Context, g db.Grant, p providers.Provider, t providers.Target, ent domain.Entitlement, f *force) error {
 	q := w.q()
 	applyOp, err := q.LatestOperation(ctx, db.LatestOperationParams{GrantID: g.ID, Kind: string(providers.OpApply)})
-	hasApply := err == nil && (applyOp.State == "INTENT" || applyOp.State == "SENT")
 	if err != nil && !noRows(err) {
 		return err
 	}
+	if err == nil {
+		// Every job rolling this grant back (rollback, invite expiry, an admin
+		// force) works under the APPLY operation's claim: the invitation is
+		// withdrawn and the edge adopted by one of them at a time, and the
+		// grant and operation are re-read under it.
+		c, release, cerr := w.claim(ctx, g, applyOp)
+		defer release()
+		if cerr != nil {
+			return cerr
+		}
+		applyOp = c
+	}
+	hasApply := err == nil && (applyOp.State == "INTENT" || applyOp.State == "SENT")
 	// Our recorded invitation is withdrawn whatever the op state, including
 	// AMBIGUOUS after an external edge appeared beside it: cancelling it never
 	// touches the edge, and leaving it live outlives the manual review.

@@ -3,8 +3,10 @@
 package riverit
 
 import (
+	"context"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -332,5 +334,60 @@ func TestDisabledBeneficiaryNeverProvisioned(t *testing.T) {
 	}
 	if n := e.Mock.Calls("Apply") + e.Mock.Calls("Inspect"); n != 0 {
 		t.Fatalf("%d provider calls for a disabled beneficiary", n)
+	}
+}
+
+// slowCancel holds CancelInvitation open so two jobs overlap on it.
+type slowCancel struct {
+	providers.Provider
+	calls *atomic.Int32
+}
+
+func (s slowCancel) CancelInvitation(c context.Context, op providers.Operation, id string) (providers.OperationResult, error) {
+	s.calls.Add(1)
+	time.Sleep(300 * time.Millisecond)
+	return s.Provider.CancelInvitation(c, op, id)
+}
+
+// A requester's rollback job and an admin force job on the same invited
+// grant serialize on the APPLY operation's claim: the invitation is withdrawn
+// at the provider once, never by both jobs at the same time.
+func TestForceAndRollbackSerializeOnInvitation(t *testing.T) {
+	e := jobstest.New(t, "")
+	w := e.Worker(jobstest.Fast)
+	id, _ := invite(t, e, w, "race")
+	var calls atomic.Int32
+	w.Providers[domain.ProviderMock] = slowCancel{Provider: e.Mock, calls: &calls}
+	if _, err := e.Pool.Exec(ctx, `UPDATE grants SET state = 'REVOKING', version = version + 1 WHERE id = $1`, id); err != nil {
+		t.Fatal(err)
+	}
+	run := func(fn func() error) chan error {
+		done := make(chan error, 1)
+		go func() {
+			var snooze *river.JobSnoozeError
+			for range 100 {
+				err := fn()
+				if !errors.As(err, &snooze) && !errors.Is(err, domain.ErrConcurrentStateChanged) {
+					done <- err
+					return
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
+			done <- errors.New("never settled")
+		}()
+		return done
+	}
+	a := run(func() error { return w.Revoke(ctx, id, jobs.RevokeRollback) })
+	b := run(func() error { return w.RevokeJob(ctx, forceArgs(e, id)) })
+	for _, ch := range []chan error{a, b} {
+		if err := <-ch; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if s, _ := e.State(id); s != string(domain.GrantRevoked) {
+		t.Fatalf("grant %s, want REVOKED", s)
+	}
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("CancelInvitation ran %d times, want once", n)
 	}
 }
