@@ -1,11 +1,13 @@
 -- name: ApproverRecipients :many
 -- Approvers for a request: identities whose latest-known session holds the
--- approver role and a required group, or a required "user:<sub>".
+-- approver role and a required group, a required "user:<sub>" or a required
+-- "user:<email>" (the identity's verified login email, lowercased).
 -- ponytail: group membership as of recent sessions (30 days); a directory lookup replaces this if approvers rarely log in.
 SELECT DISTINCT i.id FROM sessions s JOIN identities i ON i.id = s.identity_id
 WHERE i.status = 'active' AND s.revoked_at IS NULL AND s.absolute_expires_at > now() - interval '30 days'
   AND 'approver' = ANY(s.roles)
-  AND (s.groups && @approvers::text[] OR ('user:' || i.subject) = ANY(@approvers::text[]));
+  AND (s.groups && @approvers::text[] OR ('user:' || i.subject) = ANY(@approvers::text[])
+       OR ('user:' || lower(i.email)) = ANY(@approvers::text[]));
 
 -- name: AdminRecipients :many
 -- Admins (emergency.created): latest-known admin sessions within 30 days.

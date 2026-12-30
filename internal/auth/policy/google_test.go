@@ -100,3 +100,36 @@ func TestRequireHDToggle(t *testing.T) {
 		})
 	}
 }
+
+// RequesterDomains: any account whose signed hd is listed logs in as requester,
+// alongside (not instead of) the exact user and group allowlists. An external
+// domain admitted only through AllowedDomains still needs an exact user entry.
+func TestRequesterDomains(t *testing.T) {
+	g := func(email, hd string) *oidc.Identity {
+		return &oidc.Identity{Subject: "1077", Email: email, HostedDomain: hd}
+	}
+	tests := []struct {
+		name      string
+		id        *oidc.Identity
+		allowed   bool
+		requester bool
+	}{
+		{name: "hd in requester domains", id: g("anyone@example.com", "example.com"), allowed: true, requester: true},
+		{name: "exact external user still admitted", id: g("ext@acme.com", "acme.com"), allowed: true, requester: true},
+		{name: "external domain not domain-wide", id: g("other@acme.com", "acme.com")},
+		{name: "no hd never matches a requester domain", id: g("anyone@example.com", "")},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := base()
+			cfg.AllowedConnectors, cfg.GoogleDirect, cfg.RequireHD = nil, true, true
+			cfg.AllowedDomains = []string{"example.com", "acme.com"}
+			cfg.AllowedUsers = []string{"ext@acme.com"}
+			cfg.RequesterDomains = []string{"Example.com"}
+			d := New(cfg, &FakeGroupVerifier{}).Evaluate(context.Background(), tc.id)
+			if d.Allowed != tc.allowed || d.Requester != tc.requester {
+				t.Fatalf("got %+v, want allowed=%v requester=%v", d, tc.allowed, tc.requester)
+			}
+		})
+	}
+}

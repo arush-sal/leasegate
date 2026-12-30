@@ -340,6 +340,23 @@ func TestEKSBlockedTargets(t *testing.T) {
 	}
 }
 
+// The worker preflight refuses a cluster-scope grant for a policy outside cluster_scope_policy_arns.
+func TestEKSClusterScopePolicyNotListed(t *testing.T) {
+	x := newEKS(t, true, nil)
+	if _, err := x.Pool.Exec(context.Background(), `UPDATE approved_provider_scopes SET eks_config = eks_config ||
+		jsonb_build_object('allow_cluster_scope', false, 'cluster_scope_policy_arns', jsonb_build_array($1::text))
+		WHERE provider = 'eks'`, adminARN); err != nil {
+		t.Fatal(err)
+	}
+	before := x.f.Writes()
+	g := x.EKSGrant(assocKey("prod", viewARN), entCluster, time.Hour)
+	x.provision(g)
+	x.want(g.ID, domain.GrantBlocked, string(domain.ReasonScopeConflict))
+	if x.f.Writes() != before {
+		t.Fatalf("%d writes", x.f.Writes()-before)
+	}
+}
+
 // CORE-005 / T-26: readback lags every write; ACTIVE and REVOKED only once
 // readback shows the exact state.
 func TestEKSReadbackLag(t *testing.T) {

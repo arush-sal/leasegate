@@ -140,11 +140,14 @@ auth:
   auditorGroups: []
   selfApproveUsers: []
   allowAnyDomainUser: false
+  # Accounts whose signed Google hd claim is in this list log in as requester, in addition to allowedUsers/allowedGroups.
+  # Must be a subset of allowedDomains and needs oidc.requireHostedDomain (default on in google mode). Empty: none.
+  requesterDomains: []
 
 # Google Workspace group verification. The service-account key JSON comes from an existing Secret mounted as a file.
 # directory.mode "static" (a ConfigMap of {"group@x": ["member@x"]}) is allowed only with env=staging.
 directory:
-  mode: google        # google | static (staging only)
+  mode: google        # google | static (staging only) | none (no group rules anywhere: auth.*Groups empty, no group: in policy.data)
   static:
     existingConfigMap: ""
     key: groups.json

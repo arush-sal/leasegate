@@ -17,7 +17,8 @@
 //	eks:                                  # provider eks only, required
 //	  allowed_policy_arns: [arn:aws:eks::aws:cluster-access-policy/AmazonEKSViewPolicy]
 //	  allowed_namespaces: [dev]
-//	  allow_cluster_scope: false
+//	  allow_cluster_scope: false        # true: every allowed policy may be granted cluster-wide
+//	  cluster_scope_policy_arns: []     # or only these (subset of allowed_policy_arns); not with true
 //	protected_by_design: false            # optional; the parent carries the protect tag on purpose
 //	root_selection: manageable            # aws, eks; optional: manageable | excluded. Applies the admin
 //	                                      # ownership selection to the scope's root resource (aws: the account

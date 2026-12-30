@@ -53,6 +53,15 @@ func policyDataFindings(cfg config.Config, o policy.Overlay) (fails, warns []str
 		found = append(found, "policy data approver groups not in LEASEGATE_AUTH_APPROVER_GROUPS or LEASEGATE_AUTH_ADMIN_GROUPS "+
 			"(their members can never approve): "+strings.Join(missing, ", "))
 	}
+	users := append(append([]string{}, cfg.Auth.ApproverUsers...), cfg.Auth.AdminUsers...)
+	if missing := policy.UnconfiguredUsers(o, users); len(missing) > 0 {
+		found = append(found, "policy data approver users not in LEASEGATE_AUTH_APPROVER_USERS or LEASEGATE_AUTH_ADMIN_USERS "+
+			"(without the approver role they can never approve): "+strings.Join(missing, ", "))
+	}
+	if cfg.Directory.Mode == "none" && o.HasGroups() {
+		found = append(found, "policy data names approver groups but LEASEGATE_DIRECTORY_MODE=none cannot verify membership: "+
+			strings.Join(o.Groups(), ", "))
+	}
 	if cfg.Env == config.EnvDev {
 		return nil, found
 	}

@@ -263,3 +263,20 @@ func TestParseOverlayRejectsMixedCaseGroup(t *testing.T) {
 		t.Fatal("mixed-case group accepted")
 	}
 }
+
+func TestParseOverlayUserEmails(t *testing.T) {
+	if _, err := policy.ParseOverlay([]byte(`approver_groups: ["user:Approver@Example.com"]`)); err == nil {
+		t.Fatal("mixed-case user email accepted")
+	}
+	o, err := policy.ParseOverlay([]byte(`approver_groups: ["user:approver@example.com", "user:1077", "group:a@example.com"]
+approver_groups_by_scope: {"111122223333": ["user:lead@example.com"]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := policy.UnconfiguredUsers(o, []string{"Approver@example.com"}); len(got) != 1 || got[0] != "lead@example.com" {
+		t.Fatalf("UnconfiguredUsers = %q (sub principals are not emails and are not checked)", got)
+	}
+	if !o.HasGroups() || (policy.Overlay{ApproverGroups: []string{"user:a@example.com"}}).HasGroups() {
+		t.Fatal("HasGroups")
+	}
+}

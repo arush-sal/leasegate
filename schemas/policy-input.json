@@ -54,6 +54,11 @@
           "type": "string",
           "minLength": 1
         },
+        "email": {
+          "description": "Verified login email, lowercased; matched by user:<email> approver principals. Optional.",
+          "type": "string",
+          "pattern": "^[^A-Z]*@[^A-Z]*$"
+        },
         "roles": {
           "type": "array",
           "items": {

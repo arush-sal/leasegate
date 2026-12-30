@@ -85,3 +85,22 @@ func TestLoadPolicyWithDataFile(t *testing.T) {
 		t.Fatal("stale build digest accepted")
 	}
 }
+
+func TestPolicyDataFindingsUsersAndDirectoryNone(t *testing.T) {
+	var cfg config.Config
+	cfg.Env, cfg.Auth.ApproverUsers = config.EnvProduction, []string{"lead@example.com"}
+	o := policy.Overlay{ApproverGroups: []string{"user:lead@example.com", "user:other@example.com"}}
+	fails, _ := policyDataFindings(cfg, o)
+	if len(fails) != 1 || !strings.Contains(fails[0], "other@example.com") || !strings.Contains(fails[0], "LEASEGATE_AUTH_APPROVER_USERS") {
+		t.Fatalf("user consistency: %q", fails)
+	}
+	cfg.Auth.AdminUsers = []string{"other@example.com"}
+	if fails, _ = policyDataFindings(cfg, o); len(fails) != 0 {
+		t.Fatalf("admin user counts as configured: %q", fails)
+	}
+	cfg.Directory.Mode, cfg.Auth.ApproverGroups = "none", []string{"a@example.com"}
+	o.ApproverGroups = append(o.ApproverGroups, "group:a@example.com")
+	if fails, _ = policyDataFindings(cfg, o); len(fails) != 1 || !strings.Contains(fails[0], "LEASEGATE_DIRECTORY_MODE=none") {
+		t.Fatalf("directory none with group principals: %q", fails)
+	}
+}

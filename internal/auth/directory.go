@@ -4,6 +4,7 @@ package auth
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -25,9 +26,19 @@ func NewGroupVerifier(cfg config.Config) (authpolicy.GroupVerifier, error) {
 			return nil, fmt.Errorf("auth: static directory is dev-only")
 		}
 		return newStatic(cfg.Directory.StaticFile)
+	case "none":
+		return noDirectory{}, nil
 	default:
 		return nil, fmt.Errorf("auth: unknown directory mode %q", cfg.Directory.Mode)
 	}
+}
+
+// noDirectory backs LEASEGATE_DIRECTORY_MODE=none, which config validation
+// allows only when no group rule is configured: it never confirms a group.
+type noDirectory struct{}
+
+func (noDirectory) IsMember(context.Context, string, string) (bool, error) {
+	return false, errors.New("auth: no directory configured (LEASEGATE_DIRECTORY_MODE=none)")
 }
 
 // static is a JSON file {"group@x": ["member@x", ...]}, lowercased on load.

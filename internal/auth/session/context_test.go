@@ -32,3 +32,11 @@ func TestPrincipalContext(t *testing.T) {
 		t.Errorf("Actor = %+v", a)
 	}
 }
+
+// The policy actor carries the verified email, lowercased, for "user:<email>" approver rules.
+func TestActorEmailLowercased(t *testing.T) {
+	p := session.Principal{Subject: "sub-1", Email: "Approver@Example.com"}
+	if a := p.Actor(); a.Email != "approver@example.com" {
+		t.Fatalf("Actor.Email = %q", a.Email)
+	}
+}

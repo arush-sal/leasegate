@@ -562,6 +562,14 @@
         },
         "allowAnyDomainUser": {
           "type": "boolean"
+        },
+        "requesterDomains": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
         }
       }
     },
@@ -572,7 +580,8 @@
         "mode": {
           "enum": [
             "google",
-            "static"
+            "static",
+            "none"
           ]
         },
         "adminSubject": {
