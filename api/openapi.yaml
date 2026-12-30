@@ -490,7 +490,13 @@ components:
           type: array
           maxItems: 200
           items: {type: string, pattern: '^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$'}
-        allow_cluster_scope: {type: boolean}
+        allow_cluster_scope: {type: boolean, description: 'Every allowed policy may be granted cluster-wide. Not with cluster_scope_policy_arns.'}
+        cluster_scope_policy_arns:
+          type: array
+          maxItems: 50
+          uniqueItems: true
+          description: 'Only these allowed_policy_arns may be granted cluster-wide.'
+          items: {type: string, pattern: '^arn:aws:eks::aws:cluster-access-policy/[A-Za-z0-9]{1,128}$'}
     EKSCluster:
       type: object
       description: A registered, approved cluster a requester may target.

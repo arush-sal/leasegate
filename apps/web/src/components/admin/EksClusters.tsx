@@ -14,16 +14,19 @@ import { Button } from "@/components/ui/button";
 type Cfg = Schemas["EKSClusterConfig"];
 const split = (s: string) => s.split(/[,\n]/).map((x) => x.trim()).filter(Boolean);
 
+const clusterArns = (s: string) => (split(s).length ? { cluster_scope_policy_arns: split(s) } : {});
+
 function Allowlist({ id, cfg, csrf, onSaved }: { id: string; cfg: Cfg; csrf: string; onSaved: () => void }) {
   const [arns, setArns] = useState(cfg.allowed_policy_arns.join(", "));
   const [ns, setNs] = useState(cfg.allowed_namespaces.join(", "));
   const [cl, setCl] = useState(cfg.allow_cluster_scope);
+  const [wide, setWide] = useState((cfg.cluster_scope_policy_arns ?? []).join(", "));
   const [reason, setReason] = useState("");
   const [err, setErr] = useState("");
   const save = async () => {
     setErr("");
     try {
-      const eks: Cfg = { allowed_policy_arns: split(arns), allowed_namespaces: split(ns), allow_cluster_scope: cl };
+      const eks: Cfg = { allowed_policy_arns: split(arns), allowed_namespaces: split(ns), allow_cluster_scope: cl, ...clusterArns(wide) };
       await api("POST", `/api/v1/admin/scopes/${id}/eks-allowlist`, { csrf, body: { eks, reason } satisfies Schemas["EKSAllowlistUpdate"] });
       toast({ title: "Cluster configuration saved", tone: "success" });
       onSaved();
@@ -36,6 +39,7 @@ function Allowlist({ id, cfg, csrf, onSaved }: { id: string; cfg: Cfg; csrf: str
       <Field label={<>Policy ARNs</>}>{ids => <Input {...ids} value={arns} onChange={(e) => setArns(e.target.value)} />}</Field>
       <Field label={<>Namespaces</>}>{ids => <Input {...ids} value={ns} onChange={(e) => setNs(e.target.value)} />}</Field>
       <label className="flex items-center gap-2 text-sm"><Checkbox checked={cl} onChange={(e) => setCl(e.target.checked)} />Allow cluster scope</label>
+      <Field label={<>Cluster-scope policy ARNs (instead of the checkbox)</>}>{ids => <Input {...ids} value={wide} onChange={(e) => setWide(e.target.value)} />}</Field>
       <div className="space-y-1.5"><Label htmlFor="al-reason">Reason</Label><Input id="al-reason" value={reason} onChange={(e) => setReason(e.target.value)} /></div>
       {err && <Alert tone="danger" role="alert">{err}</Alert>}
       <Button disabled={!reason.trim()} onClick={() => void save()}>Save allowlist</Button>
@@ -46,7 +50,7 @@ function Allowlist({ id, cfg, csrf, onSaved }: { id: string; cfg: Cfg; csrf: str
 export function EksClusters({ csrf }: { csrf: string }) {
   const [items, setItems] = useState<Schemas["ProviderScope"][] | null>(null);
   const [edit, setEdit] = useState("");
-  const [f, setF] = useState({ account: "", region: "", name: "", tk: "", tv: "", arns: "", ns: "", cl: false, reason: "" });
+  const [f, setF] = useState({ account: "", region: "", name: "", tk: "", tv: "", arns: "", ns: "", cl: false, wide: "", reason: "" });
   const [err, setErr] = useState("");
   const load = useCallback(
     () =>
@@ -57,7 +61,7 @@ export function EksClusters({ csrf }: { csrf: string }) {
   );
   useEffect(() => void load(), [load]);
   const ok = /^[0-9]{12}$/.test(f.account) && f.region.trim() && f.name.trim() && f.tk.trim() && f.reason.trim() && split(f.arns).length > 0;
-  const set = (k: "account" | "region" | "name" | "tk" | "tv" | "arns" | "ns" | "reason") => (e: React.ChangeEvent<HTMLInputElement>) => setF({ ...f, [k]: e.target.value });
+  const set = (k: "account" | "region" | "name" | "tk" | "tv" | "arns" | "ns" | "wide" | "reason") => (e: React.ChangeEvent<HTMLInputElement>) => setF({ ...f, [k]: e.target.value });
   const register = async () => {
     setErr("");
     try {
@@ -66,7 +70,7 @@ export function EksClusters({ csrf }: { csrf: string }) {
         scope_key: `aws/${f.account}/eks/${f.region.trim()}/${f.name.trim()}`,
         protect_tag_key: f.tk.trim(),
         protect_tag_value: f.tv,
-        eks: { allowed_policy_arns: split(f.arns), allowed_namespaces: split(f.ns), allow_cluster_scope: f.cl },
+        eks: { allowed_policy_arns: split(f.arns), allowed_namespaces: split(f.ns), allow_cluster_scope: f.cl, ...clusterArns(f.wide) },
         reason: f.reason,
       };
       await api("POST", "/api/v1/admin/scopes", { csrf, body });
@@ -87,7 +91,7 @@ export function EksClusters({ csrf }: { csrf: string }) {
             <span className="break-all font-mono">{s.scope_key}</span> <Badge tone={s.status === "approved" ? "success" : "pending"}>{s.status}</Badge>
             {s.eks && (
               <p className="text-muted-foreground">
-                policies: {s.eks.allowed_policy_arns.join(", ") || "none"}; namespaces: {s.eks.allowed_namespaces.join(", ") || "none"}; cluster scope: {s.eks.allow_cluster_scope ? "allowed" : "denied"}
+                policies: {s.eks.allowed_policy_arns.join(", ") || "none"}; namespaces: {s.eks.allowed_namespaces.join(", ") || "none"}; cluster scope: {s.eks.cluster_scope_policy_arns?.join(", ") || (s.eks.allow_cluster_scope ? "allowed" : "denied")}
               </p>
             )}
             {s.eks && s.status === "approved" && (
@@ -108,6 +112,7 @@ export function EksClusters({ csrf }: { csrf: string }) {
       <div className="space-y-1.5"><Label htmlFor="reg-arns">Policy ARNs (comma separated)</Label><Input id="reg-arns" value={f.arns} onChange={set("arns")} /></div>
       <div className="space-y-1.5"><Label htmlFor="reg-ns">Namespaces (comma separated)</Label><Input id="reg-ns" value={f.ns} onChange={set("ns")} /></div>
       <label className="flex items-center gap-2 text-sm"><Checkbox checked={f.cl} onChange={(e) => setF({ ...f, cl: e.target.checked })} />Initial cluster scope allowed</label>
+      <div className="space-y-1.5"><Label htmlFor="reg-wide">Cluster-scope policy ARNs (instead of the checkbox)</Label><Input id="reg-wide" value={f.wide} onChange={set("wide")} /></div>
       <div className="space-y-1.5"><Label htmlFor="reg-reason">Reason</Label><Input id="reg-reason" value={f.reason} onChange={set("reason")} /></div>
       <Button disabled={!ok} onClick={() => void register()}>Register cluster</Button>
     </section>

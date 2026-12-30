@@ -265,12 +265,16 @@ func ScopeOf(ent domain.Entitlement) (Scope, error) {
 
 // ClusterConfig is a registered cluster's admin allowlist
 // (approved_provider_scopes.eks_config). A request is eligible only for an
-// allowlisted policy ARN, and for cluster scope only when AllowClusterScope,
-// and for namespace scope only with allowlisted namespaces.
+// allowlisted policy ARN, and for namespace scope only with allowlisted
+// namespaces. Cluster scope takes one of two forms, never both:
+// AllowClusterScope (every allowlisted policy) or ClusterScopePolicyARNs (only
+// those, a subset of AllowedPolicyARNs).
 type ClusterConfig struct {
 	AllowedPolicyARNs []string `json:"allowed_policy_arns"`
 	AllowedNamespaces []string `json:"allowed_namespaces"`
 	AllowClusterScope bool     `json:"allow_cluster_scope"`
+
+	ClusterScopePolicyARNs []string `json:"cluster_scope_policy_arns,omitempty"`
 }
 
 // Validate checks an allowlist before it is stored.
@@ -280,12 +284,19 @@ func (c ClusterConfig) Validate() error {
 		return fmt.Errorf("%w: 1-%d allowed_policy_arns required", ErrInvalidScope, MaxAllowedPolicyARNs)
 	case len(c.AllowedNamespaces) > MaxAllowedNamespaces:
 		return fmt.Errorf("%w: at most %d allowed_namespaces", ErrInvalidScope, MaxAllowedNamespaces)
-	case !c.AllowClusterScope && len(c.AllowedNamespaces) == 0:
+	case c.AllowClusterScope && len(c.ClusterScopePolicyARNs) > 0:
+		return fmt.Errorf("%w: set allow_cluster_scope or cluster_scope_policy_arns, not both", ErrInvalidScope)
+	case !c.AllowClusterScope && len(c.ClusterScopePolicyARNs) == 0 && len(c.AllowedNamespaces) == 0:
 		return fmt.Errorf("%w: allow cluster scope or at least one namespace", ErrInvalidScope)
 	}
 	for _, a := range c.AllowedPolicyARNs {
 		if !ValidPolicyARN(a) {
 			return fmt.Errorf("%w: policy ARN %q", ErrInvalidScope, a)
+		}
+	}
+	for i, a := range c.ClusterScopePolicyARNs {
+		if !slices.Contains(c.AllowedPolicyARNs, a) || slices.Contains(c.ClusterScopePolicyARNs[:i], a) {
+			return fmt.Errorf("%w: cluster_scope_policy_arns must be unique allowed_policy_arns: %q", ErrInvalidScope, a)
 		}
 	}
 	for _, n := range c.AllowedNamespaces {
@@ -304,6 +315,9 @@ func (c ClusterConfig) Allows(policyARN string, s Scope) bool {
 	}
 	switch s.Type {
 	case ScopeCluster:
+		if len(c.ClusterScopePolicyARNs) > 0 { // the list wins: never wider than it
+			return slices.Contains(c.ClusterScopePolicyARNs, policyARN)
+		}
 		return c.AllowClusterScope
 	case ScopeNamespace:
 		return len(s.Namespaces) > 0 && !slices.ContainsFunc(s.Namespaces, func(n string) bool {

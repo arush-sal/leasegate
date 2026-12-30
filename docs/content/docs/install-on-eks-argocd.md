@@ -126,6 +126,7 @@ scopes:
       allowed_policy_arns: [arn:aws:eks::aws:cluster-access-policy/AmazonEKSViewPolicy]
       allowed_namespaces: [dev]
       allow_cluster_scope: false
+      cluster_scope_policy_arns: [arn:aws:eks::aws:cluster-access-policy/AmazonEKSViewPolicy]
   - provider: github
     scope_key: github/<numeric-org-id>
     installation_id: "<app-installation-id>"
@@ -134,6 +135,10 @@ scopes:
     github:
       allowed_permissions: [read, write]
 ```
+
+For EKS, `allow_cluster_scope: true` lets every allowed policy be granted cluster-wide. To limit cluster scope to some
+of them, list those in `cluster_scope_policy_arns` (a subset of `allowed_policy_arns`) and leave `allow_cluster_scope`
+false or unset; setting both is rejected.
 
 Optional per entry: `allowed_catalogs` and `protected_by_design: true` (see below). The full field reference is the
 package documentation of `internal/scopes`.

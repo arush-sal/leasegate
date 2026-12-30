@@ -115,3 +115,17 @@ it("admin registers a cluster and updates an allowlist", async () => {
     reason: "widen",
   });
 });
+
+it("keeps cluster_scope_policy_arns when the allowlist is edited", async () => {
+  const eks = { ...cluster.allowlist, cluster_scope_policy_arns: [POLICY] };
+  const f = stub({
+    "GET /api/v1/admin/scopes": json(200, { items: [{ id: "s1", provider: "eks", scope_key: cluster.cluster_key, status: "approved", eks }] }),
+    "POST /api/v1/admin/scopes/s1/eks-allowlist": json(202, {}),
+  });
+  render(<EksClusters csrf="csrf" />);
+  fireEvent.click(await screen.findByRole("button", { name: /edit allowlist/i }));
+  fireEvent.change(screen.getByLabelText(/^reason/i, { selector: "#al-reason" }), { target: { value: "why" } });
+  fireEvent.click(screen.getByRole("button", { name: /save allowlist/i }));
+  await waitFor(() => expect(posted(f, "POST /api/v1/admin/scopes/s1/eks-allowlist")).toBeDefined());
+  expect(posted(f, "POST /api/v1/admin/scopes/s1/eks-allowlist")!.body).toEqual({ eks, reason: "why" });
+});
