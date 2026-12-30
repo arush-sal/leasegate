@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -455,10 +456,10 @@ func TestDiscover(t *testing.T) {
 	if _, err := x.p.Apply(ctx, op); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := x.p.Discover(ctx, providers.Scope{Provider: domain.ProviderAWS, ScopeKey: "444455556666"}); !permanent(err) {
+	if _, _, err := x.p.Discover(ctx, providers.Scope{Provider: domain.ProviderAWS, ScopeKey: "444455556666"}, ""); !permanent(err) {
 		t.Fatalf("other account: %v, want permanent", err)
 	}
-	rs, err := x.p.Discover(ctx, providers.Scope{Provider: domain.ProviderAWS, ScopeKey: acct})
+	rs, err := providers.DiscoverAll(ctx, x.p, providers.Scope{Provider: domain.ProviderAWS, ScopeKey: acct})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -509,6 +510,73 @@ func TestDiscover(t *testing.T) {
 	}
 	if g := m[awsiam.GroupKey(acct, "Devs")]; !strings.Contains(g.Metadata[awsiam.MetaInlinePolicies], "logs") {
 		t.Fatalf("group %+v", g)
+	}
+}
+
+// A realistically sized account is discovered in bounded chunks: each chunk is at most one IAM listing page
+// (DiscoverPageSize items plus their reads), the cursor resumes on a fresh adapter, and the chunks add up to the
+// whole account.
+func TestDiscoverPages(t *testing.T) {
+	ctx := context.Background()
+	f := iamfake.New(acct)
+	const n = 2*awsiam.DiscoverPageSize + 5
+	for i := range n {
+		u := f.AddUser(fmt.Sprintf("user%02d", i), nil)
+		g := f.AddGroup(fmt.Sprintf("group%02d", i))
+		f.AddRole(fmt.Sprintf("role%02d", i), "/", trustDoc(`{"Service":"ec2.amazonaws.com"}`), 3600)
+		p := f.AddPolicy(fmt.Sprintf("pol%02d", i), readS3, false)
+		f.Mutate(func(*iamfake.State) { g.Members, u.Attached = []string{u.Name}, []string{p.ARN} })
+	}
+	scope := providers.Scope{Provider: domain.ProviderAWS, ScopeKey: acct}
+	lists := []string{"ListUsers", "ListGroups", "ListRoles", "ListPolicies"}
+	calls := func() (c []int) {
+		for _, m := range lists {
+			c = append(c, f.Calls(m))
+		}
+		return c
+	}
+	seen := map[string]bool{}
+	cursor, chunks := "", 0
+	for {
+		before := calls()
+		rs, next, err := awsiam.New(acct, f).Discover(ctx, scope, cursor) // stateless: any adapter resumes the cursor
+		if err != nil {
+			t.Fatalf("chunk %d: %v", chunks, err)
+		}
+		listed := 0
+		for i, c := range calls() {
+			listed += c - before[i]
+		}
+		resources := 0
+		for _, r := range rs {
+			if seen[r.Key] {
+				t.Fatalf("chunk %d repeats %s", chunks, r.Key)
+			}
+			seen[r.Key] = true
+			if r.Kind == "resource" && r.Key != awsiam.AccountKey(acct) {
+				resources++
+			}
+		}
+		if listed != 1 || resources > awsiam.DiscoverPageSize {
+			t.Fatalf("chunk %d: %d listing calls, %d resources", chunks, listed, resources)
+		}
+		chunks++
+		if next == "" {
+			break
+		}
+		cursor = next
+	}
+	all, err := providers.DiscoverAll(ctx, awsiam.New(acct, f), scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 1 account + n each of users, groups, roles, policies; edges: n memberships + n user-policy attachments.
+	// Chunks: 3 pages of each of the four listings plus one (empty) page of attached AWS managed policies.
+	if want := 1 + 4*n + 2*n; len(all) != want || len(seen) != want || chunks != 4*3+1 {
+		t.Fatalf("%d resources in one pass, %d over %d chunks, want %d over 13", len(all), len(seen), chunks, want)
+	}
+	if _, _, err := awsiam.New(acct, f).Discover(ctx, scope, "not a cursor"); !permanent(err) {
+		t.Fatalf("bad cursor: %v, want permanent", err)
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 	"maps"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -335,33 +336,52 @@ func (f *Fake) GetUser(_ context.Context, in *iam.GetUserInput, _ ...func(*iam.O
 	return &iam.GetUserOutput{User: &t}, nil
 }
 
-// ListUsers implements awsiam.API (one page).
-func (f *Fake) ListUsers(context.Context, *iam.ListUsersInput, ...func(*iam.Options)) (*iam.ListUsersOutput, error) {
+// page returns the listing page at marker (an offset) of at most maxItems (nil: all) and the next page's
+// marker, like IAM's Marker/MaxItems/IsTruncated.
+func page[T any](items []T, marker *string, maxItems *int32) (out []T, truncated bool, next *string) {
+	from, _ := strconv.Atoi(aws.ToString(marker))
+	from = min(max(from, 0), len(items))
+	to := len(items)
+	if m := int(aws.ToInt32(maxItems)); m > 0 {
+		to = min(to, from+m)
+	}
+	if to < len(items) {
+		return items[from:to], true, aws.String(strconv.Itoa(to))
+	}
+	return items[from:to], false, nil
+}
+
+// ListUsers implements awsiam.API (Marker, MaxItems).
+func (f *Fake) ListUsers(_ context.Context, in *iam.ListUsersInput, _ ...func(*iam.Options)) (*iam.ListUsersOutput, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if err := f.call("ListUsers"); err != nil {
 		return nil, err
 	}
-	out := &iam.ListUsersOutput{}
+	var all []types.User
 	for _, k := range slices.Sorted(maps.Keys(f.s.Users)) {
 		t := f.userType(f.s.Users[k])
 		t.Tags = nil // ListUsers does not return tags
-		out.Users = append(out.Users, t)
+		all = append(all, t)
 	}
+	out := &iam.ListUsersOutput{}
+	out.Users, out.IsTruncated, out.Marker = page(all, in.Marker, in.MaxItems)
 	return out, nil
 }
 
-// ListGroups implements awsiam.API.
-func (f *Fake) ListGroups(context.Context, *iam.ListGroupsInput, ...func(*iam.Options)) (*iam.ListGroupsOutput, error) {
+// ListGroups implements awsiam.API (Marker, MaxItems).
+func (f *Fake) ListGroups(_ context.Context, in *iam.ListGroupsInput, _ ...func(*iam.Options)) (*iam.ListGroupsOutput, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if err := f.call("ListGroups"); err != nil {
 		return nil, err
 	}
-	out := &iam.ListGroupsOutput{}
+	var all []types.Group
 	for _, k := range slices.Sorted(maps.Keys(f.s.Groups)) {
-		out.Groups = append(out.Groups, f.groupType(f.s.Groups[k]))
+		all = append(all, f.groupType(f.s.Groups[k]))
 	}
+	out := &iam.ListGroupsOutput{}
+	out.Groups, out.IsTruncated, out.Marker = page(all, in.Marker, in.MaxItems)
 	return out, nil
 }
 
@@ -414,19 +434,21 @@ func (f *Fake) ListGroupsForUser(_ context.Context, in *iam.ListGroupsForUserInp
 	return out, nil
 }
 
-// ListRoles implements awsiam.API.
-func (f *Fake) ListRoles(context.Context, *iam.ListRolesInput, ...func(*iam.Options)) (*iam.ListRolesOutput, error) {
+// ListRoles implements awsiam.API (Marker, MaxItems).
+func (f *Fake) ListRoles(_ context.Context, in *iam.ListRolesInput, _ ...func(*iam.Options)) (*iam.ListRolesOutput, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if err := f.call("ListRoles"); err != nil {
 		return nil, err
 	}
-	out := &iam.ListRolesOutput{}
+	var all []types.Role
 	for _, k := range slices.Sorted(maps.Keys(f.s.Roles)) {
 		t := f.roleType(f.s.Roles[k])
 		t.Tags, t.PermissionsBoundary = nil, nil
-		out.Roles = append(out.Roles, t)
+		all = append(all, t)
 	}
+	out := &iam.ListRolesOutput{}
+	out.Roles, out.IsTruncated, out.Marker = page(all, in.Marker, in.MaxItems)
 	return out, nil
 }
 
@@ -445,14 +467,14 @@ func (f *Fake) GetRole(_ context.Context, in *iam.GetRoleInput, _ ...func(*iam.O
 	return &iam.GetRoleOutput{Role: &t}, nil
 }
 
-// ListPolicies implements awsiam.API (Scope, PathPrefix, OnlyAttached).
+// ListPolicies implements awsiam.API (Scope, PathPrefix, OnlyAttached, Marker, MaxItems).
 func (f *Fake) ListPolicies(_ context.Context, in *iam.ListPoliciesInput, _ ...func(*iam.Options)) (*iam.ListPoliciesOutput, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if err := f.call("ListPolicies"); err != nil {
 		return nil, err
 	}
-	out := &iam.ListPoliciesOutput{}
+	var all []types.Policy
 	for _, k := range slices.Sorted(maps.Keys(f.s.Policies)) {
 		p := f.s.Policies[k]
 		switch {
@@ -462,9 +484,11 @@ func (f *Fake) ListPolicies(_ context.Context, in *iam.ListPoliciesInput, _ ...f
 		default:
 			t := f.policyType(p)
 			t.Tags = nil
-			out.Policies = append(out.Policies, t)
+			all = append(all, t)
 		}
 	}
+	out := &iam.ListPoliciesOutput{}
+	out.Policies, out.IsTruncated, out.Marker = page(all, in.Marker, in.MaxItems)
 	return out, nil
 }
 

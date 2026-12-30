@@ -47,7 +47,7 @@ func (w *Worker) discoverScope(ctx context.Context, s db.ApprovedProviderScope) 
 	if s.ProtectTagKey == nil || s.ProtectTagValue == nil { // CHECKed for approved scopes; fail closed anyway
 		return errors.New("approved scope has no protect tag")
 	}
-	rs, err := p.Discover(ctx, providers.Scope{Provider: domain.ProviderKind(s.Provider), ScopeKey: s.ScopeKey})
+	rs, err := providers.DiscoverAll(ctx, p, providers.Scope{Provider: domain.ProviderKind(s.Provider), ScopeKey: s.ScopeKey})
 	if err != nil {
 		return err
 	}

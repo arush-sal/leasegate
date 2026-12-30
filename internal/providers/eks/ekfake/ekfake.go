@@ -12,6 +12,7 @@ import (
 	"maps"
 	"slices"
 	"sort"
+	"strconv"
 	"sync"
 	"time"
 
@@ -237,7 +238,7 @@ func (f *Fake) DescribeCluster(_ context.Context, in *eks.DescribeClusterInput, 
 		AccessConfig: &types.AccessConfigResponse{AuthenticationMode: types.AuthenticationMode(c.Mode)}}}, nil
 }
 
-// ListAccessEntries implements eks.API (one page).
+// ListAccessEntries implements eks.API (MaxResults, NextToken).
 func (f *Fake) ListAccessEntries(_ context.Context, in *eks.ListAccessEntriesInput, _ ...func(*eks.Options)) (*eks.ListAccessEntriesOutput, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -253,7 +254,22 @@ func (f *Fake) ListAccessEntries(_ context.Context, in *eks.ListAccessEntriesInp
 	}
 	ps := slices.Collect(maps.Keys(c.Entries))
 	sort.Strings(ps)
-	return &eks.ListAccessEntriesOutput{AccessEntries: ps}, nil
+	from := 0
+	if in.NextToken != nil {
+		if from, err = strconv.Atoi(*in.NextToken); err != nil || from < 0 {
+			return nil, &types.InvalidParameterException{Message: aws.String("invalid nextToken")}
+		}
+	}
+	from = min(from, len(ps))
+	to := len(ps)
+	if m := int(aws.ToInt32(in.MaxResults)); m > 0 {
+		to = min(to, from+m)
+	}
+	out := &eks.ListAccessEntriesOutput{AccessEntries: ps[from:to]}
+	if to < len(ps) {
+		out.NextToken = aws.String(strconv.Itoa(to))
+	}
+	return out, nil
 }
 
 // DescribeAccessEntry implements eks.API.

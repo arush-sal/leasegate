@@ -18,10 +18,10 @@ type flipDuring struct {
 	flip func()
 }
 
-func (f flipDuring) Discover(ctx context.Context, s providers.Scope) ([]providers.Resource, error) {
-	out, err := f.Provider.Discover(ctx, s)
+func (f flipDuring) Discover(ctx context.Context, s providers.Scope, cursor string) ([]providers.Resource, string, error) {
+	out, next, err := f.Provider.Discover(ctx, s, cursor)
 	f.flip()
-	return out, err
+	return out, next, err
 }
 
 // A discovery that read its selector before the protect tag changed must not write evidence

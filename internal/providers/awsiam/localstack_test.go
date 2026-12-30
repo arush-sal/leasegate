@@ -67,7 +67,7 @@ func TestLocalStackLifecycle(t *testing.T) {
 		AssumeRolePolicyDocument: aws.String(trustDoc(`{"AWS":"arn:aws:iam::` + localAccount + `:root"}`))}))
 
 	p := awsiam.New(localAccount, c)
-	rs, err := p.Discover(ctx, providers.Scope{Provider: domain.ProviderAWS, ScopeKey: localAccount})
+	rs, err := providers.DiscoverAll(ctx, p, providers.Scope{Provider: domain.ProviderAWS, ScopeKey: localAccount})
 	if err != nil {
 		t.Fatal(err)
 	}
