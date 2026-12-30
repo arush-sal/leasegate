@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+
+	"github.com/arush-sal/leasegate/internal/config"
 )
 
 // Without a valid configuration every operational subcommand fails closed
@@ -42,5 +44,18 @@ func TestDoctorRefusesProductionMock(t *testing.T) {
 	}
 	if !strings.Contains(o.String(), "FAIL config") || !strings.Contains(o.String(), "mock provider is not allowed in production") {
 		t.Fatalf("output %q", o.String())
+	}
+}
+
+// Directory mode none needs no credentials; doctor must not reject it (rc.5 regression).
+func TestCheckDirectoryNone(t *testing.T) {
+	var cfg config.Config
+	cfg.Directory.Mode = "none"
+	if err := checkDirectory(cfg); err != nil {
+		t.Fatalf("checkDirectory(none) = %v", err)
+	}
+	cfg.Directory.Mode = "ldap"
+	if err := checkDirectory(cfg); err == nil {
+		t.Fatal("unknown directory mode accepted")
 	}
 }
