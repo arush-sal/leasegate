@@ -161,6 +161,8 @@ func checkDirectory(cfg config.Config) error {
 		return readable(d.ServiceAccountFile)
 	case "static":
 		return readable(d.StaticFile)
+	case "none":
+		return nil // no directory: config validation already refuses any group rule
 	}
 	return fmt.Errorf("unknown directory mode %q", d.Mode)
 }
